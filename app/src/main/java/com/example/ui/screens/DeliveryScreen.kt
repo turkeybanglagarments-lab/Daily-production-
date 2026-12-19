@@ -28,12 +28,11 @@ import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,15 +56,26 @@ import com.example.data.model.DateKeyUtils
 import com.example.data.model.DeliveryRecord
 import com.example.data.model.DeliveryStatus
 import com.example.ui.components.EmptyLedgerCard
+import com.example.ui.components.GlassNeonCard
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.deliveryStatusColors
+import com.example.ui.theme.CosmicNavySurface
+import com.example.ui.theme.GlassNavyElevated
+import com.example.ui.theme.GlassNavySurface
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.NeonBlue
+import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.NeonEmerald
+import com.example.ui.theme.NeonRose
+import com.example.ui.theme.PrestigeGold
+import com.example.ui.theme.TextIcePrimary
+import com.example.ui.theme.TextNebulaMuted
 
 @Composable
 fun DeliveryScreen(
     deliveries: List<DeliveryRecord>,
     showDateBadge: Boolean,
-    onAddDelivery: () -> Unit,
+    onGoToProduction: () -> Unit,
     onEditDelivery: (DeliveryRecord) -> Unit,
     onUpdateStatus: (DeliveryRecord, DeliveryStatus) -> Unit,
     onDeleteDelivery: (String) -> Unit,
@@ -86,17 +96,17 @@ fun DeliveryScreen(
                 .padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            FilterChip(
+            DelivFilterChip(
                 selected = statusFilter == null,
                 onClick = { statusFilter = null },
-                label = { Text("All (${deliveries.size})") }
+                label = "All (${deliveries.size})"
             )
             DeliveryStatus.entries.forEach { st ->
                 val count = deliveries.count { it.deliveryStatus == st }
-                FilterChip(
+                DelivFilterChip(
                     selected = statusFilter == st,
                     onClick = { statusFilter = if (statusFilter == st) null else st },
-                    label = { Text("${st.label} ($count)") }
+                    label = "${st.label} ($count)"
                 )
             }
         }
@@ -104,16 +114,16 @@ fun DeliveryScreen(
         if (filtered.isEmpty()) {
             Box(modifier = Modifier.padding(16.dp)) {
                 EmptyLedgerCard(
-                    title = if (deliveries.isEmpty()) "No deliveries scheduled" else "No matching deliveries",
-                    subtitle = "Schedule daily dispatches, assign drivers, track COD amounts, and mark deliveries complete.",
-                    actionLabel = "Schedule Delivery",
-                    onActionClick = onAddDelivery
+                    title = if (deliveries.isEmpty()) "No auto-created deliveries yet" else "No matching deliveries",
+                    subtitle = "Deliveries are created automatically when you submit produced quantities in the Production section.",
+                    actionLabel = "Go to Production",
+                    onActionClick = onGoToProduction
                 )
             }
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 104.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 items(filtered, key = { it.id }) { delivery ->
@@ -132,15 +142,16 @@ fun DeliveryScreen(
     deliveryPendingDelete?.let { target ->
         AlertDialog(
             onDismissRequest = { deliveryPendingDelete = null },
-            title = { Text("Delete delivery record?") },
-            text = { Text("Remove delivery to ${target.customerName} permanently?") },
+            containerColor = CosmicNavySurface,
+            title = { Text("Delete delivery record?", color = TextIcePrimary) },
+            text = { Text("Remove delivery to ${target.customerName} permanently?", color = TextNebulaMuted) },
             confirmButton = {
                 Button(
                     onClick = {
                         onDeleteDelivery(target.id)
                         deliveryPendingDelete = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    colors = ButtonDefaults.buttonColors(containerColor = NeonRose)
                 ) {
                     Text("Delete")
                 }
@@ -155,6 +166,31 @@ fun DeliveryScreen(
 }
 
 @Composable
+private fun DelivFilterChip(
+    selected: Boolean,
+    onClick: () -> Unit,
+    label: String
+) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = { Text(label) },
+        colors = FilterChipDefaults.filterChipColors(
+            containerColor = GlassNavySurface.copy(alpha = 0.7f),
+            labelColor = TextNebulaMuted,
+            selectedContainerColor = NeonBlue.copy(alpha = 0.25f),
+            selectedLabelColor = NeonCyan
+        ),
+        border = FilterChipDefaults.filterChipBorder(
+            enabled = true,
+            selected = selected,
+            borderColor = GlassNavyElevated,
+            selectedBorderColor = NeonBlue
+        )
+    )
+}
+
+@Composable
 private fun DeliveryRecordCard(
     delivery: DeliveryRecord,
     showDateBadge: Boolean,
@@ -165,18 +201,17 @@ private fun DeliveryRecordCard(
     val (bg, fg) = deliveryStatusColors(delivery.deliveryStatus)
     var statusMenuExpanded by remember { mutableStateOf(false) }
 
-    Card(
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    GlassNeonCard(
+        cornerRadius = 20.dp,
+        borderStart = NeonBlue.copy(0.55f),
+        borderEnd = PrestigeGold.copy(0.45f),
+        contentPadding = PaddingValues(14.dp),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("delivery_card_${delivery.id}")
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
@@ -192,6 +227,7 @@ private fun DeliveryRecordCard(
                         Text(
                             text = delivery.customerName,
                             style = MaterialTheme.typography.titleMedium,
+                            color = TextIcePrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
@@ -199,11 +235,12 @@ private fun DeliveryRecordCard(
                         if (showDateBadge) {
                             Surface(
                                 shape = MaterialTheme.shapes.extraSmall,
-                                color = MaterialTheme.colorScheme.surfaceVariant
+                                color = GlassNavyElevated
                             ) {
                                 Text(
                                     text = delivery.dateKey,
                                     style = MaterialTheme.typography.labelSmall,
+                                    color = NeonCyan,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
                             }
@@ -217,14 +254,14 @@ private fun DeliveryRecordCard(
                             Icon(
                                 imageVector = Icons.Outlined.Phone,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = NeonCyan,
                                 modifier = Modifier.size(14.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = delivery.customerPhone,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = TextNebulaMuted
                             )
                         }
                     }
@@ -232,28 +269,31 @@ private fun DeliveryRecordCard(
                 StatusBadge(delivery.deliveryStatus.label, bg, fg)
             }
 
-            Row(verticalAlignment = Alignment.Top) {
-                Icon(
-                    imageVector = Icons.Outlined.LocationOn,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .padding(top = 2.dp)
-                        .size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = delivery.deliveryAddress,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+            if (delivery.deliveryAddress.isNotBlank()) {
+                Row(verticalAlignment = Alignment.Top) {
+                    Icon(
+                        imageVector = Icons.Outlined.LocationOn,
+                        contentDescription = null,
+                        tint = NeonCyan,
+                        modifier = Modifier
+                            .padding(top = 2.dp)
+                            .size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = delivery.deliveryAddress,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextIcePrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             Surface(
                 shape = MaterialTheme.shapes.small,
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                color = CosmicNavySurface.copy(alpha = 0.72f),
+                border = BorderStroke(0.8.dp, NeonBlue.copy(0.3f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -266,8 +306,9 @@ private fun DeliveryRecordCard(
                     Text(
                         text = delivery.itemsSummary,
                         style = MaterialTheme.typography.titleSmall,
+                        color = TextIcePrimary,
                         modifier = Modifier.weight(1f),
-                        maxLines = 2,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis
                     )
                     if (delivery.codAmount > 0.0) {
@@ -277,7 +318,7 @@ private fun DeliveryRecordCard(
                             style = MaterialTheme.typography.labelLarge,
                             fontFamily = JetBrainsMonoFamily,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.secondary
+                            color = PrestigeGold
                         )
                     }
                 }
@@ -293,14 +334,14 @@ private fun DeliveryRecordCard(
                             Icon(
                                 imageVector = Icons.Outlined.PersonOutline,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = NeonCyan,
                                 modifier = Modifier.size(14.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = delivery.driverName,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = TextNebulaMuted
                             )
                         }
                     }
@@ -309,14 +350,14 @@ private fun DeliveryRecordCard(
                             Icon(
                                 imageVector = Icons.Outlined.DirectionsCar,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = NeonBlue,
                                 modifier = Modifier.size(14.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = delivery.vehicleNote,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = TextNebulaMuted
                             )
                         }
                     }
@@ -325,7 +366,7 @@ private fun DeliveryRecordCard(
                             text = "Fee: ${DateKeyUtils.formatCurrency(delivery.deliveryFee)}",
                             style = MaterialTheme.typography.labelSmall,
                             fontFamily = JetBrainsMonoFamily,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = TextNebulaMuted
                         )
                     }
                 }
@@ -335,13 +376,13 @@ private fun DeliveryRecordCard(
                 Text(
                     text = "Note: ${delivery.notes}",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = TextNebulaMuted,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            HorizontalDivider(color = GlassNavyElevated)
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -352,9 +393,10 @@ private fun DeliveryRecordCard(
                     Box {
                         OutlinedButton(
                             onClick = { statusMenuExpanded = true },
+                            border = BorderStroke(1.dp, NeonCyan.copy(0.5f)),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                         ) {
-                            Text("Status", style = MaterialTheme.typography.labelMedium)
+                            Text("Status", style = MaterialTheme.typography.labelMedium, color = NeonCyan)
                         }
                         DropdownMenu(
                             expanded = statusMenuExpanded,
@@ -375,6 +417,10 @@ private fun DeliveryRecordCard(
                     if (delivery.deliveryStatus == DeliveryStatus.PENDING) {
                         FilledTonalButton(
                             onClick = { onUpdateStatus(DeliveryStatus.OUT_FOR_DELIVERY) },
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = NeonBlue.copy(0.24f),
+                                contentColor = NeonCyan
+                            ),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                         ) {
                             Icon(
@@ -386,8 +432,12 @@ private fun DeliveryRecordCard(
                             Text("Dispatch", style = MaterialTheme.typography.labelMedium)
                         }
                     } else if (delivery.deliveryStatus == DeliveryStatus.OUT_FOR_DELIVERY) {
-                        Button(
+                        FilledTonalButton(
                             onClick = { onUpdateStatus(DeliveryStatus.DELIVERED) },
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = NeonEmerald.copy(0.24f),
+                                contentColor = NeonEmerald
+                            ),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                         ) {
                             Icon(
@@ -406,6 +456,7 @@ private fun DeliveryRecordCard(
                         Icon(
                             imageVector = Icons.Outlined.Edit,
                             contentDescription = "Edit delivery",
+                            tint = NeonCyan,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -413,7 +464,7 @@ private fun DeliveryRecordCard(
                         Icon(
                             imageVector = Icons.Outlined.DeleteOutline,
                             contentDescription = "Delete delivery",
-                            tint = MaterialTheme.colorScheme.error,
+                            tint = NeonRose,
                             modifier = Modifier.size(20.dp)
                         )
                     }

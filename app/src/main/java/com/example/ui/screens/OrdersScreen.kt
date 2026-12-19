@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,18 +19,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.LocalShipping
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,10 +52,21 @@ import com.example.data.model.DateKeyUtils
 import com.example.data.model.OrderStatus
 import com.example.data.model.PaymentStatus
 import com.example.ui.components.EmptyLedgerCard
+import com.example.ui.components.GlassNeonCard
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.orderStatusColors
 import com.example.ui.components.paymentStatusColors
+import com.example.ui.theme.CosmicNavySurface
+import com.example.ui.theme.CyberPurple
+import com.example.ui.theme.GlassNavyElevated
+import com.example.ui.theme.GlassNavySurface
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.NeonBlue
+import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.NeonRose
+import com.example.ui.theme.PrestigeGold
+import com.example.ui.theme.TextIcePrimary
+import com.example.ui.theme.TextNebulaMuted
 
 @Composable
 fun OrdersScreen(
@@ -68,7 +75,6 @@ fun OrdersScreen(
     onAddOrder: () -> Unit,
     onEditOrder: (CustomerOrder) -> Unit,
     onUpdateOrderStatus: (CustomerOrder, OrderStatus, PaymentStatus) -> Unit,
-    onDispatchOrder: (CustomerOrder) -> Unit,
     onDeleteOrder: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -87,17 +93,17 @@ fun OrdersScreen(
                 .padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            FilterChip(
+            CyberFilterChip(
                 selected = statusFilter == null,
                 onClick = { statusFilter = null },
-                label = { Text("All (${orders.size})") }
+                label = "All (${orders.size})"
             )
             OrderStatus.entries.forEach { status ->
                 val count = orders.count { it.orderStatus == status }
-                FilterChip(
+                CyberFilterChip(
                     selected = statusFilter == status,
                     onClick = { statusFilter = if (statusFilter == status) null else status },
-                    label = { Text("${status.label} ($count)") }
+                    label = "${status.label} ($count)"
                 )
             }
         }
@@ -106,7 +112,7 @@ fun OrdersScreen(
             Box(modifier = Modifier.padding(16.dp)) {
                 EmptyLedgerCard(
                     title = if (orders.isEmpty()) "No customer orders yet" else "No matching orders",
-                    subtitle = "Tap below to record a customer's item, quantity, pricing, and delivery details.",
+                    subtitle = "Add a customer order with multiple items and payment details. New orders automatically go to Production.",
                     actionLabel = "New Customer Order",
                     onActionClick = onAddOrder
                 )
@@ -114,7 +120,7 @@ fun OrdersScreen(
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 104.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 items(filtered, key = { it.id }) { order ->
@@ -125,7 +131,6 @@ fun OrdersScreen(
                         onUpdateStatus = { newStatus, newPayment ->
                             onUpdateOrderStatus(order, newStatus, newPayment)
                         },
-                        onDispatch = { onDispatchOrder(order) },
                         onDeleteRequest = { orderPendingDelete = order }
                     )
                 }
@@ -136,15 +141,16 @@ fun OrdersScreen(
     orderPendingDelete?.let { target ->
         AlertDialog(
             onDismissRequest = { orderPendingDelete = null },
-            title = { Text("Delete order?") },
-            text = { Text("Remove ${target.customerName}'s order (${target.itemName}) permanently?") },
+            containerColor = CosmicNavySurface,
+            title = { Text("Delete order?", color = TextIcePrimary) },
+            text = { Text("Remove ${target.customerName}'s order (${target.itemName}) permanently?", color = TextNebulaMuted) },
             confirmButton = {
                 Button(
                     onClick = {
                         onDeleteOrder(target.id)
                         orderPendingDelete = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    colors = ButtonDefaults.buttonColors(containerColor = NeonRose)
                 ) {
                     Text("Delete")
                 }
@@ -159,30 +165,54 @@ fun OrdersScreen(
 }
 
 @Composable
+private fun CyberFilterChip(
+    selected: Boolean,
+    onClick: () -> Unit,
+    label: String
+) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = { Text(label) },
+        colors = FilterChipDefaults.filterChipColors(
+            containerColor = GlassNavySurface.copy(alpha = 0.7f),
+            labelColor = TextNebulaMuted,
+            selectedContainerColor = NeonCyan.copy(alpha = 0.22f),
+            selectedLabelColor = NeonCyan
+        ),
+        border = FilterChipDefaults.filterChipBorder(
+            enabled = true,
+            selected = selected,
+            borderColor = GlassNavyElevated,
+            selectedBorderColor = NeonCyan
+        )
+    )
+}
+
+@Composable
 private fun CustomerOrderCard(
     order: CustomerOrder,
     showDateBadge: Boolean,
     onEdit: () -> Unit,
     onUpdateStatus: (OrderStatus, PaymentStatus) -> Unit,
-    onDispatch: () -> Unit,
     onDeleteRequest: () -> Unit
 ) {
     val (statusBg, statusFg) = orderStatusColors(order.orderStatus)
     val (payBg, payFg) = paymentStatusColors(order.paymentState)
     var statusMenuExpanded by remember { mutableStateOf(false) }
+    val itemsList = order.effectiveItems
 
-    Card(
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    GlassNeonCard(
+        cornerRadius = 20.dp,
+        borderStart = NeonCyan.copy(0.55f),
+        borderEnd = CyberPurple.copy(0.45f),
+        contentPadding = PaddingValues(14.dp),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("order_card_${order.id}")
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
@@ -198,6 +228,7 @@ private fun CustomerOrderCard(
                         Text(
                             text = order.customerName,
                             style = MaterialTheme.typography.titleMedium,
+                            color = TextIcePrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
@@ -205,11 +236,12 @@ private fun CustomerOrderCard(
                         if (showDateBadge) {
                             Surface(
                                 shape = MaterialTheme.shapes.extraSmall,
-                                color = MaterialTheme.colorScheme.surfaceVariant
+                                color = GlassNavyElevated
                             ) {
                                 Text(
                                     text = order.dateKey,
                                     style = MaterialTheme.typography.labelSmall,
+                                    color = NeonCyan,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
                             }
@@ -223,53 +255,81 @@ private fun CustomerOrderCard(
                             Icon(
                                 imageVector = Icons.Outlined.Phone,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = NeonCyan,
                                 modifier = Modifier.size(14.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = order.customerPhone,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = TextNebulaMuted
                             )
                         }
                     }
                 }
 
-                Text(
-                    text = DateKeyUtils.formatCurrency(order.totalAmount),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontFamily = JetBrainsMonoFamily,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = DateKeyUtils.formatCurrency(order.totalAmount),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.Bold,
+                        color = NeonCyan
+                    )
+                    if (order.paymentState == PaymentStatus.PARTIAL) {
+                        Text(
+                            text = "Paid ${DateKeyUtils.formatCurrency(order.effectivePaidAmount)} • Due ${DateKeyUtils.formatCurrency(order.dueAmount)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFamily,
+                            color = PrestigeGold
+                        )
+                    } else if (order.paymentState == PaymentStatus.UNPAID && order.totalAmount > 0.0) {
+                        Text(
+                            text = "Due ${DateKeyUtils.formatCurrency(order.dueAmount)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFamily,
+                            color = NeonRose
+                        )
+                    }
+                }
             }
 
             Surface(
                 shape = MaterialTheme.shapes.small,
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                color = CosmicNavySurface.copy(alpha = 0.72f),
+                border = BorderStroke(0.8.dp, NeonBlue.copy(0.28f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(
-                        text = order.itemName,
-                        style = MaterialTheme.typography.titleSmall,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "${DateKeyUtils.formatQty(order.quantity)} ${order.unit}",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontFamily = JetBrainsMonoFamily,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    itemsList.forEachIndexed { idx, line ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${idx + 1}. ${line.itemName}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = TextIcePrimary,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "${DateKeyUtils.formatQty(line.quantity)} ${line.unit} • ${DateKeyUtils.formatCurrency(line.lineTotal)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = JetBrainsMonoFamily,
+                                color = NeonCyan
+                            )
+                        }
+                    }
                 }
             }
 
@@ -278,7 +338,7 @@ private fun CustomerOrderCard(
                     Icon(
                         imageVector = Icons.Outlined.LocationOn,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = NeonBlue,
                         modifier = Modifier
                             .padding(top = 2.dp)
                             .size(15.dp)
@@ -287,7 +347,7 @@ private fun CustomerOrderCard(
                     Text(
                         text = order.deliveryAddress,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = TextNebulaMuted,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -298,7 +358,7 @@ private fun CustomerOrderCard(
                 Text(
                     text = "Note: ${order.notes}",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = TextNebulaMuted,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -312,65 +372,49 @@ private fun CustomerOrderCard(
                 StatusBadge("Pay: ${order.paymentState.label}", payBg, payFg)
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            HorizontalDivider(color = GlassNavyElevated)
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (order.orderStatus != OrderStatus.CANCELLED) {
-                        Box {
-                            OutlinedButton(
-                                onClick = { statusMenuExpanded = true },
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Text("Status", style = MaterialTheme.typography.labelMedium)
-                            }
-                            DropdownMenu(
-                                expanded = statusMenuExpanded,
-                                onDismissRequest = { statusMenuExpanded = false }
-                            ) {
-                                if (order.orderStatus != OrderStatus.DELIVERED) {
-                                    OrderStatus.entries.forEach { st ->
-                                        DropdownMenuItem(
-                                            text = { Text("Order: ${st.label}") },
-                                            onClick = {
-                                                statusMenuExpanded = false
-                                                onUpdateStatus(st, order.paymentState)
-                                            }
-                                        )
-                                    }
-                                    HorizontalDivider()
-                                }
-                                PaymentStatus.entries.forEach { pay ->
-                                    DropdownMenuItem(
-                                        text = { Text("Payment: ${pay.label}") },
-                                        onClick = {
-                                            statusMenuExpanded = false
-                                            onUpdateStatus(order.orderStatus, pay)
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (order.orderStatus != OrderStatus.DELIVERED && order.orderStatus != OrderStatus.CANCELLED) {
-                        FilledTonalButton(
-                            onClick = onDispatch,
+                if (order.orderStatus != OrderStatus.CANCELLED) {
+                    Box {
+                        OutlinedButton(
+                            onClick = { statusMenuExpanded = true },
+                            border = BorderStroke(1.dp, NeonCyan.copy(0.5f)),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.LocalShipping,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text("Delivery", style = MaterialTheme.typography.labelMedium)
+                            Text("Update Status", style = MaterialTheme.typography.labelMedium, color = NeonCyan)
+                        }
+                        DropdownMenu(
+                            expanded = statusMenuExpanded,
+                            onDismissRequest = { statusMenuExpanded = false }
+                        ) {
+                            OrderStatus.entries.forEach { st ->
+                                DropdownMenuItem(
+                                    text = { Text("Order: ${st.label}") },
+                                    onClick = {
+                                        statusMenuExpanded = false
+                                        onUpdateStatus(st, order.paymentState)
+                                    }
+                                )
+                            }
+                            HorizontalDivider()
+                            PaymentStatus.entries.forEach { pay ->
+                                DropdownMenuItem(
+                                    text = { Text("Payment: ${pay.label}") },
+                                    onClick = {
+                                        statusMenuExpanded = false
+                                        onUpdateStatus(order.orderStatus, pay)
+                                    }
+                                )
+                            }
                         }
                     }
+                } else {
+                    Spacer(modifier = Modifier.width(1.dp))
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -378,6 +422,7 @@ private fun CustomerOrderCard(
                         Icon(
                             imageVector = Icons.Outlined.Edit,
                             contentDescription = "Edit order",
+                            tint = NeonCyan,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -385,7 +430,7 @@ private fun CustomerOrderCard(
                         Icon(
                             imageVector = Icons.Outlined.DeleteOutline,
                             contentDescription = "Delete order",
-                            tint = MaterialTheme.colorScheme.error,
+                            tint = NeonRose,
                             modifier = Modifier.size(20.dp)
                         )
                     }

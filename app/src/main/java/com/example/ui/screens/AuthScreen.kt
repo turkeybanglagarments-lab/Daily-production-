@@ -1,10 +1,12 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -18,17 +20,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
-import androidx.compose.material.icons.outlined.Factory
-import androidx.compose.material.icons.outlined.LocalShipping
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -37,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -45,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -58,6 +59,21 @@ import com.example.BuildConfig
 import com.example.R
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.onGoogleSignInClicked
+import com.example.ui.components.Floating3DIconBadge
+import com.example.ui.components.FuturisticGradientButton
+import com.example.ui.components.GlassNeonCard
+import com.example.ui.components.HolographicScannerRing
+import com.example.ui.components.SecureConnectionBadge
+import com.example.ui.components.SpaceCyberBackdrop
+import com.example.ui.theme.CyberPurple
+import com.example.ui.theme.ErrorContainerDark
+import com.example.ui.theme.NeonBlue
+import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.OnErrorContainerDark
+import com.example.ui.theme.PrestigeGold
+import com.example.ui.theme.TextIcePrimary
+import com.example.ui.theme.TextNebulaMuted
+import kotlinx.coroutines.delay
 
 @Composable
 fun AuthScreen(
@@ -70,6 +86,8 @@ fun AuthScreen(
     var isCheckingAutoSignIn by remember { mutableStateOf(true) }
     var isSigningIn by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var previewScanProgress by remember { mutableFloatStateOf(0.72f) }
+    var isScannerPulse by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         attemptAutoSignIn(
@@ -86,255 +104,250 @@ fun AuthScreen(
         )
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        MaterialTheme.colorScheme.background,
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                        MaterialTheme.colorScheme.background
-                    )
-                )
-            )
-            .windowInsetsPadding(WindowInsets.safeDrawing),
-        contentAlignment = Alignment.Center
+    LaunchedEffect(isScannerPulse) {
+        if (isScannerPulse) {
+            for (step in 1..16) {
+                delay(40L)
+                previewScanProgress = step / 16f
+            }
+            isScannerPulse = false
+        }
+    }
+
+    SpaceCyberBackdrop(
+        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
-        Column(
-            modifier = Modifier
-                .widthIn(max = 520.dp)
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
         ) {
-            Spacer(modifier = Modifier.height(8.dp))
-
             Column(
+                modifier = Modifier
+                    .widthIn(max = 540.dp)
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.fillMaxWidth()
+                verticalArrangement = Arrangement.SpaceBetween
             ) {
-                Surface(
-                    shape = RoundedCornerShape(100.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                ) {
-                    Text(
-                        text = "DAILY BUSINESS LEDGER",
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                Text(
-                    text = "DailyOps",
-                    style = MaterialTheme.typography.displaySmall,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    textAlign = TextAlign.Center
-                )
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                Text(
-                    text = "Track daily customer orders, production batches, and delivery dispatches in one synced workspace.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
-
-                Spacer(modifier = Modifier.height(22.dp))
-
-                Card(
-                    shape = MaterialTheme.shapes.large,
-                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_ops_hero),
-                        contentDescription = "Daily operations workshop and delivery illustration",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(190.dp)
-                            .clip(MaterialTheme.shapes.large)
+                    SecureConnectionBadge(label = "SECURE LINK • CLOUD ENCRYPTED")
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // 3D Holographic Scanner Ring + Robot Mascot Orb
+                    Box(contentAlignment = Alignment.Center) {
+                        HolographicScannerRing(
+                            progress = previewScanProgress,
+                            isScanning = isScannerPulse || isSigningIn,
+                            isVerified = false,
+                            isFaceMode = false,
+                            onTapScan = { isScannerPulse = true },
+                            ringSize = 184.dp
+                        )
+                        Image(
+                            painter = painterResource(id = R.drawable.img_robot_mascot_1797676447046),
+                            contentDescription = "3D DailyOps Robot Mascot",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(58.dp)
+                                .clip(CircleShape)
+                                .border(
+                                    width = 1.5.dp,
+                                    brush = Brush.linearGradient(listOf(NeonCyan, CyberPurple)),
+                                    shape = CircleShape
+                                )
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Text(
+                        text = "DailyOps",
+                        style = MaterialTheme.typography.displaySmall,
+                        color = TextIcePrimary,
+                        textAlign = TextAlign.Center
                     )
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Text(
+                        text = "Futuristic 3D command center for customer orders, production batches, delivery tracking & AI ops.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextNebulaMuted,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(modifier = Modifier.height(18.dp))
+
+                    GlassNeonCard(
+                        cornerRadius = 22.dp,
+                        borderStart = NeonCyan.copy(0.6f),
+                        borderEnd = CyberPurple.copy(0.6f),
+                        contentPadding = PaddingValues(14.dp)
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            AuthCyberFeatureRow(
+                                icon = Icons.Outlined.Fingerprint,
+                                glowColor = NeonBlue,
+                                title = "3D Holographic Access Vault",
+                                subtitle = "Fingerprint, Face ID, PIN & Password protection inside"
+                            )
+                            AuthCyberFeatureRow(
+                                icon = Icons.Outlined.AutoAwesome,
+                                glowColor = CyberPurple,
+                                title = "AI Robot Ops Assistant",
+                                subtitle = "Live Gemini briefs, batch plans & customer follow-ups"
+                            )
+                            AuthCyberFeatureRow(
+                                icon = Icons.AutoMirrored.Outlined.ReceiptLong,
+                                glowColor = PrestigeGold,
+                                title = "Orders -> Production -> Delivery",
+                                subtitle = "Automated workflow pipeline synced in real time"
+                            )
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(20.dp))
 
                 Column(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    AuthFeatureRow(
-                        icon = Icons.AutoMirrored.Outlined.ReceiptLong,
-                        title = "Daily Customer Orders",
-                        subtitle = "Log buyer details, quantities, totals & payment status"
-                    )
-                    AuthFeatureRow(
-                        icon = Icons.Outlined.Factory,
-                        title = "Daily Production Details",
-                        subtitle = "Monitor batch targets, output progress & shift notes"
-                    )
-                    AuthFeatureRow(
-                        icon = Icons.Outlined.LocalShipping,
-                        title = "Daily Delivery Tracking",
-                        subtitle = "Assign drivers, track COD amounts & dispatch status"
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                if (!errorMessage.isNullOrBlank()) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                        shape = MaterialTheme.shapes.small,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 12.dp)
-                    ) {
-                        Text(
-                            text = errorMessage.orEmpty(),
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(12.dp)
-                        )
+                    if (!errorMessage.isNullOrBlank()) {
+                        Surface(
+                            color = ErrorContainerDark,
+                            contentColor = OnErrorContainerDark,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(0.6f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 12.dp)
+                        ) {
+                            Text(
+                                text = errorMessage.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
                     }
-                }
 
-                Button(
-                    onClick = {
-                        errorMessage = null
-                        isSigningIn = true
-                        onGoogleSignInClicked(
-                            context = context,
-                            credentialManager = credentialManager,
-                            onAuthSuccess = {
-                                isSigningIn = false
-                                onAuthSuccess()
-                            },
-                            onAuthError = { msg ->
-                                isSigningIn = false
-                                errorMessage = msg
-                            },
-                            scope = scope,
-                            onAuthCancelled = { msg ->
-                                isSigningIn = false
-                                errorMessage = msg
-                            }
-                        )
-                    },
-                    enabled = !isSigningIn && !isCheckingAutoSignIn,
-                    shape = MaterialTheme.shapes.medium,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(54.dp)
-                        .testTag("google_sign_in_button")
-                ) {
                     if (isSigningIn || isCheckingAutoSignIn) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(22.dp),
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            strokeWidth = 2.dp
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = if (isCheckingAutoSignIn) "Checking session..." else "Signing in...",
-                            style = MaterialTheme.typography.labelLarge
-                        )
+                        GlassNeonCard(
+                            cornerRadius = 18.dp,
+                            contentPadding = PaddingValues(vertical = 14.dp, horizontal = 18.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(22.dp),
+                                    color = NeonCyan,
+                                    strokeWidth = 2.5.dp
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(
+                                    text = if (isCheckingAutoSignIn) "Verifying encrypted session..." else "Authenticating with Google...",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = TextIcePrimary
+                                )
+                            }
+                        }
                     } else {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Login,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
+                        FuturisticGradientButton(
                             text = "Sign in with Google",
-                            style = MaterialTheme.typography.labelLarge
+                            icon = Icons.AutoMirrored.Filled.Login,
+                            gradientColors = listOf(NeonBlue, CyberPurple, NeonCyan),
+                            contentColor = Color.White,
+                            cornerRadius = 18.dp,
+                            onClick = {
+                                errorMessage = null
+                                isSigningIn = true
+                                onGoogleSignInClicked(
+                                    context = context,
+                                    credentialManager = credentialManager,
+                                    onAuthSuccess = {
+                                        isSigningIn = false
+                                        onAuthSuccess()
+                                    },
+                                    onAuthError = { msg ->
+                                        isSigningIn = false
+                                        errorMessage = msg
+                                    },
+                                    scope = scope,
+                                    onAuthCancelled = { msg ->
+                                        isSigningIn = false
+                                        errorMessage = msg
+                                    }
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("google_sign_in_button")
                         )
                     }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Text(
+                        text = "Your daily records are privately synced to your Google account.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextNebulaMuted,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = NeonCyan.copy(alpha = 0.85f),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.testTag("auth_version_text")
+                    )
                 }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Text(
-                    text = "Your daily records are privately synced to your account.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.testTag("auth_version_text")
-                )
             }
         }
     }
 }
 
 @Composable
-private fun AuthFeatureRow(
+private fun AuthCyberFeatureRow(
     icon: ImageVector,
+    glowColor: Color,
     title: String,
     subtitle: String
 ) {
-    Surface(
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp,
-        modifier = Modifier.fillMaxWidth()
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+        Floating3DIconBadge(
+            icon = icon,
+            size = 42.dp,
+            primaryGlow = glowColor,
+            secondaryGlow = CyberPurple,
+            animateFloat = false
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = TextIcePrimary
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = TextNebulaMuted
+            )
         }
     }
 }

@@ -3,6 +3,7 @@ package com.example.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,18 +21,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Logout
-import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Assessment
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -65,24 +68,35 @@ import com.example.data.model.DeliveryStatus
 import com.example.data.model.OrderStatus
 import com.example.data.model.PaymentStatus
 import com.example.data.model.ProductionStatus
-import com.example.ui.theme.StatusDangerBgLight
-import com.example.ui.theme.StatusDangerFgLight
-import com.example.ui.theme.StatusInfoBgLight
-import com.example.ui.theme.StatusInfoFgLight
-import com.example.ui.theme.StatusSuccessBgLight
-import com.example.ui.theme.StatusSuccessFgLight
-import com.example.ui.theme.StatusWarningBgLight
-import com.example.ui.theme.StatusWarningFgLight
+import com.example.ui.theme.CosmicNavySurface
+import com.example.ui.theme.CyberPurple
+import com.example.ui.theme.GlassNavyElevated
+import com.example.ui.theme.GlassNavySurface
+import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.NeonBlue
+import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.StatusDangerBg
+import com.example.ui.theme.StatusDangerFg
+import com.example.ui.theme.StatusInfoBg
+import com.example.ui.theme.StatusInfoFg
+import com.example.ui.theme.StatusSuccessBg
+import com.example.ui.theme.StatusSuccessFg
+import com.example.ui.theme.StatusWarningBg
+import com.example.ui.theme.StatusWarningFg
+import com.example.ui.theme.TextIcePrimary
+import com.example.ui.theme.TextNebulaMuted
 
 @Composable
 fun DailyOpsTopHeader(
     userEmail: String?,
     userName: String?,
+    onOpenReports: () -> Unit,
+    onOpenAiHub: () -> Unit,
+    onOpenSecurityVault: () -> Unit,
     onSignOutConfirmed: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showSignOutDialog by remember { mutableStateOf(false) }
-    val initial = (userName?.firstOrNull() ?: userEmail?.firstOrNull() ?: 'D').uppercaseChar()
 
     Row(
         modifier = modifier
@@ -99,12 +113,13 @@ fun DailyOpsTopHeader(
                 Text(
                     text = "DailyOps",
                     style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onBackground
+                    color = TextIcePrimary
                 )
                 Surface(
                     shape = RoundedCornerShape(100.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = NeonBlue.copy(alpha = 0.22f),
+                    border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.5f)),
+                    contentColor = NeonCyan
                 ) {
                     Text(
                         text = "v${BuildConfig.VERSION_NAME}",
@@ -116,29 +131,101 @@ fun DailyOpsTopHeader(
                 }
             }
             Text(
-                text = userName?.takeIf { it.isNotBlank() } ?: userEmail ?: "Operations Ledger",
+                text = userName?.takeIf { it.isNotBlank() } ?: userEmail ?: "Cyber Operations Hub",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = TextNebulaMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
 
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            // Reports & Export Hub IconButton (48dp touch target)
+            IconButton(
+                onClick = onOpenReports,
+                modifier = Modifier.testTag("header_reports_button")
             ) {
-                Text(
-                    text = initial.toString(),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                )
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.linearGradient(
+                                listOf(NeonCyan.copy(0.24f), NeonBlue.copy(0.24f))
+                            )
+                        )
+                        .border(1.dp, NeonCyan.copy(alpha = 0.65f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Assessment,
+                        contentDescription = "Open Reports & Export",
+                        tint = NeonCyan,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
             }
-            Spacer(modifier = Modifier.width(4.dp))
+
+            // AI Tools Hub Quick Trigger (48dp touch target)
+            Surface(
+                onClick = onOpenAiHub,
+                shape = RoundedCornerShape(14.dp),
+                color = CyberPurple.copy(alpha = 0.24f),
+                border = BorderStroke(
+                    1.dp,
+                    Brush.linearGradient(listOf(NeonCyan.copy(0.75f), CyberPurple.copy(0.85f)))
+                ),
+                modifier = Modifier.testTag("header_ai_hub_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AutoAwesome,
+                        contentDescription = "Open AI Tools Hub",
+                        tint = NeonCyan,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "AI",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = TextIcePrimary
+                    )
+                }
+            }
+
+            // 3D Holographic Security Vault IconButton (48dp touch target)
+            IconButton(
+                onClick = onOpenSecurityVault,
+                modifier = Modifier.testTag("header_security_vault_button")
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.linearGradient(
+                                listOf(NeonBlue.copy(0.28f), CyberPurple.copy(0.28f))
+                            )
+                        )
+                        .border(1.dp, NeonCyan.copy(alpha = 0.6f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Fingerprint,
+                        contentDescription = "Open 3D Security Vault",
+                        tint = NeonCyan,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
             IconButton(
                 onClick = { showSignOutDialog = true },
                 modifier = Modifier.testTag("sign_out_button")
@@ -146,8 +233,8 @@ fun DailyOpsTopHeader(
                 Icon(
                     imageVector = Icons.AutoMirrored.Outlined.Logout,
                     contentDescription = "Sign out",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(22.dp)
+                    tint = TextNebulaMuted,
+                    modifier = Modifier.size(21.dp)
                 )
             }
         }
@@ -156,9 +243,13 @@ fun DailyOpsTopHeader(
     if (showSignOutDialog) {
         AlertDialog(
             onDismissRequest = { showSignOutDialog = false },
-            title = { Text("Sign out of DailyOps?") },
+            containerColor = CosmicNavySurface,
+            title = { Text("Sign out of DailyOps?", color = TextIcePrimary) },
             text = {
-                Text("Your orders, production batches, and delivery records stay safely synced in the cloud.")
+                Text(
+                    "Your orders, production batches, and delivery records stay safely encrypted and synced in the cloud.",
+                    color = TextNebulaMuted
+                )
             },
             confirmButton = {
                 Button(
@@ -202,8 +293,11 @@ fun DateNavigatorBar(
     ) {
         Surface(
             shape = MaterialTheme.shapes.medium,
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            color = GlassNavySurface.copy(alpha = 0.78f),
+            border = BorderStroke(
+                1.dp,
+                Brush.linearGradient(listOf(NeonBlue.copy(0.45f), CyberPurple.copy(0.45f)))
+            ),
             modifier = Modifier.weight(1f)
         ) {
             Row(
@@ -218,6 +312,7 @@ fun DateNavigatorBar(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                         contentDescription = "Previous day",
+                        tint = NeonCyan,
                         modifier = Modifier.size(22.dp)
                     )
                 }
@@ -235,14 +330,14 @@ fun DateNavigatorBar(
                     Icon(
                         imageVector = Icons.Outlined.CalendarMonth,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = NeonCyan,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = if (showAllDates) "All Dates" else DateKeyUtils.formatDisplay(selectedDateKey),
                         style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = TextIcePrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -255,6 +350,7 @@ fun DateNavigatorBar(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                         contentDescription = "Next day",
+                        tint = NeonCyan,
                         modifier = Modifier.size(22.dp)
                     )
                 }
@@ -265,6 +361,18 @@ fun DateNavigatorBar(
             selected = showAllDates,
             onClick = onToggleAllDates,
             label = { Text("All", style = MaterialTheme.typography.labelMedium) },
+            colors = FilterChipDefaults.filterChipColors(
+                containerColor = GlassNavySurface.copy(alpha = 0.78f),
+                labelColor = TextNebulaMuted,
+                selectedContainerColor = NeonCyan.copy(alpha = 0.22f),
+                selectedLabelColor = NeonCyan
+            ),
+            border = FilterChipDefaults.filterChipBorder(
+                enabled = true,
+                selected = showAllDates,
+                borderColor = GlassNavyElevated,
+                selectedBorderColor = NeonCyan
+            ),
             modifier = Modifier.testTag("toggle_all_dates_chip")
         )
     }
@@ -312,6 +420,7 @@ fun SearchFieldBar(
             Text(
                 text = placeholder,
                 style = MaterialTheme.typography.bodyMedium,
+                color = TextNebulaMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -320,6 +429,7 @@ fun SearchFieldBar(
             Icon(
                 imageVector = Icons.Outlined.Search,
                 contentDescription = null,
+                tint = NeonCyan,
                 modifier = Modifier.size(20.dp)
             )
         },
@@ -329,6 +439,7 @@ fun SearchFieldBar(
                     Icon(
                         imageVector = Icons.Outlined.Close,
                         contentDescription = "Clear search",
+                        tint = TextNebulaMuted,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -337,9 +448,12 @@ fun SearchFieldBar(
         singleLine = true,
         shape = MaterialTheme.shapes.medium,
         colors = OutlinedTextFieldDefaults.colors(
-            focusedContainerColor = MaterialTheme.colorScheme.surface,
-            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+            focusedContainerColor = GlassNavySurface.copy(alpha = 0.8f),
+            unfocusedContainerColor = CosmicNavySurface.copy(alpha = 0.78f),
+            focusedBorderColor = NeonCyan,
+            unfocusedBorderColor = GlassNavyElevated,
+            focusedTextColor = TextIcePrimary,
+            unfocusedTextColor = TextIcePrimary
         ),
         modifier = modifier
             .fillMaxWidth()
@@ -359,6 +473,7 @@ fun StatusBadge(
         shape = RoundedCornerShape(100.dp),
         color = bgColor,
         contentColor = fgColor,
+        border = BorderStroke(0.8.dp, fgColor.copy(alpha = 0.45f)),
         modifier = modifier
     ) {
         Text(
@@ -371,33 +486,32 @@ fun StatusBadge(
 
 @Composable
 fun orderStatusColors(status: OrderStatus): Pair<Color, Color> = when (status) {
-    OrderStatus.PENDING -> StatusWarningBgLight to StatusWarningFgLight
-    OrderStatus.IN_PRODUCTION -> StatusInfoBgLight to StatusInfoFgLight
-    OrderStatus.READY -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
-    OrderStatus.DELIVERED -> StatusSuccessBgLight to StatusSuccessFgLight
-    OrderStatus.CANCELLED -> StatusDangerBgLight to StatusDangerFgLight
+    OrderStatus.PENDING -> StatusWarningBg to StatusWarningFg
+    OrderStatus.IN_PRODUCTION -> StatusInfoBg to StatusInfoFg
+    OrderStatus.READY -> StatusSuccessBg to StatusSuccessFg
+    OrderStatus.CANCELLED -> StatusDangerBg to StatusDangerFg
 }
 
 @Composable
 fun paymentStatusColors(status: PaymentStatus): Pair<Color, Color> = when (status) {
-    PaymentStatus.UNPAID -> StatusDangerBgLight to StatusDangerFgLight
-    PaymentStatus.PARTIAL -> StatusWarningBgLight to StatusWarningFgLight
-    PaymentStatus.PAID -> StatusSuccessBgLight to StatusSuccessFgLight
+    PaymentStatus.UNPAID -> StatusDangerBg to StatusDangerFg
+    PaymentStatus.PARTIAL -> StatusWarningBg to StatusWarningFg
+    PaymentStatus.PAID -> StatusSuccessBg to StatusSuccessFg
 }
 
 @Composable
 fun productionStatusColors(status: ProductionStatus): Pair<Color, Color> = when (status) {
-    ProductionStatus.PLANNED -> StatusWarningBgLight to StatusWarningFgLight
-    ProductionStatus.IN_PROGRESS -> StatusInfoBgLight to StatusInfoFgLight
-    ProductionStatus.COMPLETED -> StatusSuccessBgLight to StatusSuccessFgLight
+    ProductionStatus.PLANNED -> StatusWarningBg to StatusWarningFg
+    ProductionStatus.IN_PROGRESS -> StatusInfoBg to StatusInfoFg
+    ProductionStatus.COMPLETED -> StatusSuccessBg to StatusSuccessFg
 }
 
 @Composable
 fun deliveryStatusColors(status: DeliveryStatus): Pair<Color, Color> = when (status) {
-    DeliveryStatus.PENDING -> StatusWarningBgLight to StatusWarningFgLight
-    DeliveryStatus.OUT_FOR_DELIVERY -> StatusInfoBgLight to StatusInfoFgLight
-    DeliveryStatus.DELIVERED -> StatusSuccessBgLight to StatusSuccessFgLight
-    DeliveryStatus.FAILED -> StatusDangerBgLight to StatusDangerFgLight
+    DeliveryStatus.PENDING -> StatusWarningBg to StatusWarningFg
+    DeliveryStatus.OUT_FOR_DELIVERY -> StatusInfoBg to StatusInfoFg
+    DeliveryStatus.DELIVERED -> StatusSuccessBg to StatusSuccessFg
+    DeliveryStatus.FAILED -> StatusDangerBg to StatusDangerFg
 }
 
 @Composable
@@ -408,55 +522,51 @@ fun EmptyLedgerCard(
     onActionClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Card(
-        shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = modifier.fillMaxWidth()
+    GlassNeonCard(
+        modifier = modifier.fillMaxWidth(),
+        borderStart = NeonCyan.copy(alpha = 0.55f),
+        borderEnd = CyberPurple.copy(alpha = 0.55f)
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(20.dp),
+            modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Image(
-                painter = painterResource(id = R.drawable.img_empty_ledger),
-                contentDescription = "Empty daily ledger illustration",
+                painter = painterResource(id = R.drawable.img_cyber_hero_1797676445946),
+                contentDescription = "Futuristic operations workspace",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(150.dp)
+                    .height(145.dp)
                     .clip(MaterialTheme.shapes.medium)
+                    .border(
+                        1.dp,
+                        NeonCyan.copy(alpha = 0.35f),
+                        MaterialTheme.shapes.medium
+                    )
             )
             Spacer(modifier = Modifier.height(16.dp))
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = TextIcePrimary,
                 textAlign = TextAlign.Center
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = TextNebulaMuted,
                 textAlign = TextAlign.Center
             )
             Spacer(modifier = Modifier.height(16.dp))
-            Button(
+            FuturisticGradientButton(
+                text = actionLabel,
                 onClick = onActionClick,
-                shape = MaterialTheme.shapes.medium,
-                modifier = Modifier.testTag("empty_state_add_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Add,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(actionLabel)
-            }
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("empty_state_add_button")
+            )
         }
     }
 }

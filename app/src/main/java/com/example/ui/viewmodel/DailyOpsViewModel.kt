@@ -3,14 +3,20 @@ package com.example.ui.viewmodel
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.model.CustomerIdentityUtils
 import com.example.data.model.CustomerOrder
+import com.example.data.model.CustomerProductionDueSummary
+import com.example.data.model.CustomerProfile
 import com.example.data.model.DailySummary
 import com.example.data.model.DateKeyUtils
 import com.example.data.model.DeliveryRecord
 import com.example.data.model.DeliveryStatus
+import com.example.data.model.OrderLineItem
 import com.example.data.model.OrderStatus
 import com.example.data.model.PaymentStatus
+import com.example.data.model.PreviousCustomerDueItem
 import com.example.data.model.ProductionBatch
+import com.example.data.model.ProductionLineItem
 import com.example.data.model.ProductionStatus
 import com.example.data.repository.DailyOpsRepository
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -41,6 +47,12 @@ data class DailyOpsDashboardUi(
     val orders: List<CustomerOrder> = emptyList(),
     val productions: List<ProductionBatch> = emptyList(),
     val deliveries: List<DeliveryRecord> = emptyList(),
+    val customers: List<CustomerProfile> = emptyList(),
+    val allOrders: List<CustomerOrder> = emptyList(),
+    val allProductions: List<ProductionBatch> = emptyList(),
+    val allDeliveries: List<DeliveryRecord> = emptyList(),
+    val allCustomers: List<CustomerProfile> = emptyList(),
+    val customerPrevDueMap: Map<String, CustomerProductionDueSummary> = emptyMap(),
     val summary: DailySummary = DailySummary()
 )
 
@@ -63,6 +75,23 @@ class DailyOpsViewModel(
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
+
+    val customersState: StateFlow<UiState<List<CustomerProfile>>> = repository.observeCustomers(currentUserId)
+        .map<List<CustomerProfile>, UiState<List<CustomerProfile>>> { UiState.Success(it) }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            val rootError = firestoreError ?: error
+            Log.w(TAG, "Error observing customers", rootError)
+            emit(UiState.Error(rootError.localizedMessage ?: "Failed to load customer directory"))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = UiState.Loading
+        )
 
     val ordersState: StateFlow<UiState<List<CustomerOrder>>> = repository.observeOrders(currentUserId)
         .map<List<CustomerOrder>, UiState<List<CustomerOrder>>> { UiState.Success(it) }
@@ -119,16 +148,18 @@ class DailyOpsViewModel(
         ordersState,
         productionsState,
         deliveriesState,
+        customersState,
         combine(_selectedDateKey, _showAllDates, _searchQuery) { date, allDates, query ->
             Triple(date, allDates, query)
         }
-    ) { ordersUi, prodUi, delivUi, filterTriple ->
+    ) { ordersUi, prodUi, delivUi, custUi, filterTriple ->
         val (dateKey, allDates, rawQuery) = filterTriple
         val query = rawQuery.trim().lowercase()
 
         val firstError = (ordersUi as? UiState.Error)?.message
             ?: (prodUi as? UiState.Error)?.message
             ?: (delivUi as? UiState.Error)?.message
+            ?: (custUi as? UiState.Error)?.message
 
         if (firstError != null) {
             UiState.Error(firstError)
@@ -138,22 +169,26 @@ class DailyOpsViewModel(
             val allOrders = (ordersUi as? UiState.Success)?.data.orEmpty()
             val allProds = (prodUi as? UiState.Success)?.data.orEmpty()
             val allDelivs = (delivUi as? UiState.Success)?.data.orEmpty()
+            val allCustomers = (custUi as? UiState.Success)?.data.orEmpty()
 
             val dateOrders = if (allDates) allOrders else allOrders.filter { it.dateKey == dateKey }
             val dateProds = if (allDates) allProds else allProds.filter { it.dateKey == dateKey }
             val dateDelivs = if (allDates) allDelivs else allDelivs.filter { it.dateKey == dateKey }
 
-            val filteredOrders = if (query.isEmpty()) dateOrders else dateOrders.filter {
-                it.customerName.lowercase().contains(query) ||
-                    it.itemName.lowercase().contains(query) ||
-                    it.customerPhone.lowercase().contains(query) ||
-                    it.deliveryAddress.lowercase().contains(query)
+            val filteredOrders = if (query.isEmpty()) dateOrders else dateOrders.filter { order ->
+                order.customerName.lowercase().contains(query) ||
+                    order.itemName.lowercase().contains(query) ||
+                    order.items.any { it.itemName.lowercase().contains(query) } ||
+                    order.customerPhone.lowercase().contains(query) ||
+                    order.deliveryAddress.lowercase().contains(query)
             }
-            val filteredProds = if (query.isEmpty()) dateProds else dateProds.filter {
-                it.productName.lowercase().contains(query) ||
-                    it.batchCode.lowercase().contains(query) ||
-                    it.supervisor.lowercase().contains(query) ||
-                    it.shiftOrLine.lowercase().contains(query)
+            val filteredProds = if (query.isEmpty()) dateProds else dateProds.filter { batch ->
+                batch.productName.lowercase().contains(query) ||
+                    batch.customerName.lowercase().contains(query) ||
+                    batch.batchCode.lowercase().contains(query) ||
+                    batch.supervisor.lowercase().contains(query) ||
+                    batch.shiftOrLine.lowercase().contains(query) ||
+                    batch.items.any { it.itemName.lowercase().contains(query) }
             }
             val filteredDelivs = if (query.isEmpty()) dateDelivs else dateDelivs.filter {
                 it.customerName.lowercase().contains(query) ||
@@ -161,6 +196,12 @@ class DailyOpsViewModel(
                     it.driverName.lowercase().contains(query) ||
                     it.deliveryAddress.lowercase().contains(query) ||
                     it.customerPhone.lowercase().contains(query)
+            }
+            val filteredCustomers = if (query.isEmpty()) allCustomers else allCustomers.filter {
+                it.name.lowercase().contains(query) ||
+                    it.phone.lowercase().contains(query) ||
+                    it.address.lowercase().contains(query) ||
+                    it.notes.lowercase().contains(query)
             }
 
             val nonCancelledOrders = dateOrders.filter { it.orderStatus != OrderStatus.CANCELLED }
@@ -171,6 +212,7 @@ class DailyOpsViewModel(
                 },
                 readyOrders = dateOrders.count { it.orderStatus == OrderStatus.READY },
                 totalOrderValue = nonCancelledOrders.sumOf { it.totalAmount },
+                totalPaidValue = nonCancelledOrders.sumOf { it.effectivePaidAmount },
                 paidOrdersCount = nonCancelledOrders.count { it.paymentState == PaymentStatus.PAID },
                 totalBatches = dateProds.size,
                 completedBatches = dateProds.count { it.productionStatus == ProductionStatus.COMPLETED },
@@ -181,7 +223,14 @@ class DailyOpsViewModel(
                 deliveredCount = dateDelivs.count { it.deliveryStatus == DeliveryStatus.DELIVERED },
                 pendingCodAmount = dateDelivs
                     .filter { it.deliveryStatus == DeliveryStatus.PENDING || it.deliveryStatus == DeliveryStatus.OUT_FOR_DELIVERY }
-                    .sumOf { it.codAmount }
+                    .sumOf { it.codAmount },
+                totalCustomers = allCustomers.size
+            )
+
+            val customerPrevDueMap = computeCustomerPrevDueMap(
+                allOrders = allOrders,
+                allProds = allProds,
+                allDelivs = allDelivs
             )
 
             UiState.Success(
@@ -192,6 +241,12 @@ class DailyOpsViewModel(
                     orders = filteredOrders,
                     productions = filteredProds,
                     deliveries = filteredDelivs,
+                    customers = filteredCustomers,
+                    allOrders = allOrders,
+                    allProductions = allProds,
+                    allDeliveries = allDelivs,
+                    allCustomers = allCustomers,
+                    customerPrevDueMap = customerPrevDueMap,
                     summary = summary
                 )
             )
@@ -220,20 +275,63 @@ class DailyOpsViewModel(
         _searchQuery.value = query
     }
 
+    // --- Customer Directory ---
+
+    fun saveCustomer(
+        existingCustomer: CustomerProfile?,
+        name: String,
+        phone: String,
+        address: String,
+        notes: String,
+        onSaved: () -> Unit
+    ) {
+        viewModelScope.launch {
+            _isSaving.value = true
+            val result = repository.saveCustomer(
+                userId = currentUserId,
+                existingCustomerId = existingCustomer?.id?.takeIf { it.isNotBlank() },
+                name = name,
+                phone = phone,
+                address = address,
+                notes = notes
+            )
+            _isSaving.value = false
+            result.onSuccess {
+                _messages.tryEmit(if (existingCustomer == null) "Customer saved" else "Customer updated")
+                onSaved()
+            }.onFailure { err ->
+                _messages.tryEmit(err.localizedMessage ?: "Failed to save customer")
+            }
+        }
+    }
+
+    fun deleteCustomer(customerId: String) {
+        viewModelScope.launch {
+            val result = repository.deleteCustomer(currentUserId, customerId)
+            result.onSuccess {
+                _messages.tryEmit("Customer deleted")
+            }.onFailure { err ->
+                _messages.tryEmit(err.localizedMessage ?: "Could not delete customer")
+            }
+        }
+    }
+
+    // --- Customer Orders ---
+
     fun saveOrder(
         existingOrder: CustomerOrder?,
         dateKey: String,
+        customerId: String,
         customerName: String,
         customerPhone: String,
-        itemName: String,
-        quantity: Double,
-        unit: String,
-        unitPrice: Double,
+        items: List<OrderLineItem>,
         totalAmount: Double,
+        paidAmount: Double,
         deliveryAddress: String,
         notes: String,
         status: OrderStatus,
         paymentStatus: PaymentStatus,
+        saveCustomerToDirectory: Boolean,
         onSaved: () -> Unit
     ) {
         viewModelScope.launch {
@@ -243,21 +341,24 @@ class DailyOpsViewModel(
                 existingOrderId = existingOrder?.id?.takeIf { it.isNotBlank() },
                 existingStatus = existingOrder?.orderStatus,
                 dateKey = dateKey,
+                customerId = customerId,
                 customerName = customerName,
                 customerPhone = customerPhone,
-                itemName = itemName,
-                quantity = quantity,
-                unit = unit,
-                unitPrice = unitPrice,
+                items = items,
                 totalAmount = totalAmount,
+                paidAmount = paidAmount,
                 deliveryAddress = deliveryAddress,
                 notes = notes,
                 status = status,
-                paymentStatus = paymentStatus
+                paymentStatus = paymentStatus,
+                saveCustomerToDirectory = saveCustomerToDirectory
             )
             _isSaving.value = false
             result.onSuccess {
-                _messages.tryEmit(if (existingOrder == null) "Order added" else "Order updated")
+                _messages.tryEmit(
+                    if (existingOrder == null) "Order saved & added to Production"
+                    else "Order updated"
+                )
                 onSaved()
             }.onFailure { err ->
                 _messages.tryEmit(err.localizedMessage ?: "Failed to save order")
@@ -267,7 +368,12 @@ class DailyOpsViewModel(
 
     fun updateOrderStatus(order: CustomerOrder, newStatus: OrderStatus, newPayment: PaymentStatus) {
         viewModelScope.launch {
-            val result = repository.updateOrderStatus(currentUserId, order.id, newStatus, newPayment)
+            val nextPaid = when (newPayment) {
+                PaymentStatus.PAID -> order.totalAmount
+                PaymentStatus.UNPAID -> 0.0
+                PaymentStatus.PARTIAL -> order.effectivePaidAmount
+            }
+            val result = repository.updateOrderStatus(currentUserId, order.id, newStatus, newPayment, nextPaid)
             result.onSuccess {
                 _messages.tryEmit("Order marked ${newStatus.label}")
             }.onFailure { err ->
@@ -287,6 +393,8 @@ class DailyOpsViewModel(
         }
     }
 
+    // --- Production & Auto-Delivery Submit ---
+
     fun saveProduction(
         existingBatch: ProductionBatch?,
         dateKey: String,
@@ -299,13 +407,14 @@ class DailyOpsViewModel(
         supervisor: String,
         rawMaterialNotes: String,
         status: ProductionStatus,
+        items: List<ProductionLineItem> = existingBatch?.items.orEmpty(),
         onSaved: () -> Unit
     ) {
         viewModelScope.launch {
             _isSaving.value = true
             val result = repository.saveProduction(
                 userId = currentUserId,
-                existingBatchId = existingBatch?.id?.takeIf { it.isNotBlank() },
+                existingBatch = existingBatch,
                 dateKey = dateKey,
                 productName = productName,
                 batchCode = batchCode,
@@ -315,7 +424,8 @@ class DailyOpsViewModel(
                 shiftOrLine = shiftOrLine,
                 supervisor = supervisor,
                 rawMaterialNotes = rawMaterialNotes,
-                status = status
+                status = status,
+                items = items
             )
             _isSaving.value = false
             result.onSuccess {
@@ -335,25 +445,57 @@ class DailyOpsViewModel(
                 updatedQty > 0.0 -> ProductionStatus.IN_PROGRESS
                 else -> ProductionStatus.PLANNED
             }
-            val result = repository.updateProductionProgress(currentUserId, batch.id, updatedQty, autoStatus)
+            val updatedItems = if (batch.items.size == 1) {
+                listOf(batch.items.first().copy(producedQty = updatedQty))
+            } else {
+                batch.items
+            }
+            val result = repository.updateProductionProgress(currentUserId, batch, updatedQty, autoStatus, updatedItems)
             result.onFailure { err ->
                 _messages.tryEmit(err.localizedMessage ?: "Failed to update batch")
             }
         }
     }
 
-    fun updateProductionStatus(batch: ProductionBatch, status: ProductionStatus) {
+    fun submitProductionToDelivery(
+        batch: ProductionBatch,
+        producedQty: Double,
+        updatedItems: List<ProductionLineItem>,
+        customerName: String,
+        customerPhone: String,
+        deliveryAddress: String,
+        driverName: String,
+        vehicleNote: String,
+        codAmount: Double,
+        deliveryFee: Double,
+        notes: String,
+        onSubmitted: () -> Unit
+    ) {
         viewModelScope.launch {
-            val targetReachedQty = if (status == ProductionStatus.COMPLETED && batch.producedQty < batch.targetQty) {
-                batch.targetQty
-            } else {
-                batch.producedQty
-            }
-            val result = repository.updateProductionProgress(currentUserId, batch.id, targetReachedQty, status)
+            _isSaving.value = true
+            val result = repository.submitProductionToDelivery(
+                userId = currentUserId,
+                batch = batch,
+                producedQty = producedQty,
+                updatedItems = updatedItems,
+                customerName = customerName,
+                customerPhone = customerPhone,
+                deliveryAddress = deliveryAddress,
+                driverName = driverName,
+                vehicleNote = vehicleNote,
+                codAmount = codAmount,
+                deliveryFee = deliveryFee,
+                notes = notes
+            )
+            _isSaving.value = false
             result.onSuccess {
-                _messages.tryEmit("Batch marked ${status.label}")
+                _messages.tryEmit(
+                    if (batch.isSubmittedToDelivery) "Production & Delivery updated"
+                    else "Production submitted to Delivery"
+                )
+                onSubmitted()
             }.onFailure { err ->
-                _messages.tryEmit(err.localizedMessage ?: "Failed to update batch")
+                _messages.tryEmit(err.localizedMessage ?: "Failed to submit to delivery")
             }
         }
     }
@@ -369,10 +511,10 @@ class DailyOpsViewModel(
         }
     }
 
-    fun saveDelivery(
-        existingDelivery: DeliveryRecord?,
-        dateKey: String,
-        orderId: String,
+    // --- Delivery ---
+
+    fun updateExistingDelivery(
+        delivery: DeliveryRecord,
         customerName: String,
         customerPhone: String,
         deliveryAddress: String,
@@ -387,11 +529,9 @@ class DailyOpsViewModel(
     ) {
         viewModelScope.launch {
             _isSaving.value = true
-            val result = repository.saveDelivery(
+            val result = repository.updateExistingDelivery(
                 userId = currentUserId,
-                existingDeliveryId = existingDelivery?.id?.takeIf { it.isNotBlank() },
-                dateKey = dateKey,
-                orderId = orderId,
+                delivery = delivery,
                 customerName = customerName,
                 customerPhone = customerPhone,
                 deliveryAddress = deliveryAddress,
@@ -405,10 +545,10 @@ class DailyOpsViewModel(
             )
             _isSaving.value = false
             result.onSuccess {
-                _messages.tryEmit(if (existingDelivery == null) "Delivery scheduled" else "Delivery updated")
+                _messages.tryEmit("Delivery updated")
                 onSaved()
             }.onFailure { err ->
-                _messages.tryEmit(err.localizedMessage ?: "Failed to save delivery")
+                _messages.tryEmit(err.localizedMessage ?: "Failed to update delivery")
             }
         }
     }
@@ -433,6 +573,105 @@ class DailyOpsViewModel(
                 _messages.tryEmit(err.localizedMessage ?: "Failed to delete delivery")
             }
         }
+    }
+
+    private fun computeCustomerPrevDueMap(
+        allOrders: List<CustomerOrder>,
+        allProds: List<ProductionBatch>,
+        allDelivs: List<DeliveryRecord>
+    ): Map<String, CustomerProductionDueSummary> {
+        if (allProds.size < 2) return emptyMap()
+
+        val ordersById = allOrders.associateBy { it.id }
+        val deliveriesById = allDelivs.associateBy { it.id }
+        val deliveriesByProdId = allDelivs.filter { it.productionId.isNotBlank() }.associateBy { it.productionId }
+        val deliveriesByOrderId = allDelivs.filter { it.orderId.isNotBlank() }.associateBy { it.orderId }
+
+        fun resolveDelivery(batch: ProductionBatch): DeliveryRecord? {
+            return batch.deliveryId.takeIf { it.isNotBlank() }?.let { deliveriesById[it] }
+                ?: deliveriesByProdId[batch.id]
+                ?: batch.orderId.takeIf { it.isNotBlank() }?.let { deliveriesByOrderId[it] }
+        }
+
+        val batchesByCustomer = mutableMapOf<String, MutableList<ProductionBatch>>()
+        allProds.forEach { batch ->
+            val linkedOrder = batch.orderId.takeIf { it.isNotBlank() }?.let { ordersById[it] }
+            if (linkedOrder?.orderStatus == OrderStatus.CANCELLED) return@forEach
+
+            val resolvedName = batch.customerName.ifBlank { linkedOrder?.customerName.orEmpty() }
+            val resolvedPhone = batch.customerPhone.ifBlank { linkedOrder?.customerPhone.orEmpty() }
+            val key = CustomerIdentityUtils.normalizeKey(resolvedName, resolvedPhone)
+            if (key.isNotBlank()) {
+                batchesByCustomer.getOrPut(key) { mutableListOf() }.add(batch)
+            }
+        }
+
+        val result = mutableMapOf<String, CustomerProductionDueSummary>()
+        batchesByCustomer.forEach { (customerKey, group) ->
+            if (group.size < 2) return@forEach
+            val sorted = group.sortedWith(
+                compareBy<ProductionBatch> { it.dateKey }
+                    .thenBy { it.createdAt?.seconds ?: Long.MAX_VALUE }
+                    .thenBy { it.id }
+            )
+
+            sorted.forEachIndexed { idx, current ->
+                if (idx == 0) return@forEachIndexed
+                val prevDueItems = mutableListOf<PreviousCustomerDueItem>()
+                for (j in 0 until idx) {
+                    val prevBatch = sorted[j]
+                    val prevDelivery = resolveDelivery(prevBatch)
+                    val isDelivered = prevDelivery?.deliveryStatus == DeliveryStatus.DELIVERED
+                    val remProd = (prevBatch.targetQty - prevBatch.producedQty).coerceAtLeast(0.0)
+                    // Include previous order/batch whenever full delivery is not yet completed or production remains
+                    if (!isDelivered || remProd > 0.0) {
+                        val linkedOrder = prevBatch.orderId.takeIf { it.isNotBlank() }?.let { ordersById[it] }
+                        val codDue = linkedOrder?.dueAmount ?: prevBatch.codAmount
+                        val deliveryLabel = prevDelivery?.deliveryStatus?.label ?: "Not Sent to Delivery"
+                        prevDueItems.add(
+                            PreviousCustomerDueItem(
+                                batchId = prevBatch.id,
+                                orderId = prevBatch.orderId,
+                                dateKey = prevBatch.dateKey,
+                                productName = prevBatch.productName,
+                                batchCode = prevBatch.batchCode,
+                                targetQty = prevBatch.targetQty,
+                                producedQty = prevBatch.producedQty,
+                                remainingProductionQty = remProd,
+                                unit = prevBatch.unit,
+                                deliveryStatusLabel = deliveryLabel,
+                                codDueAmount = codDue
+                            )
+                        )
+                    }
+                }
+
+                if (prevDueItems.isNotEmpty()) {
+                    val prevTarget = prevDueItems.sumOf { it.targetQty }
+                    val prevProduced = prevDueItems.sumOf { it.producedQty }
+                    val prevRemaining = prevDueItems.sumOf { it.remainingProductionQty }
+                    val currentRemaining = (current.targetQty - current.producedQty).coerceAtLeast(0.0)
+                    val currentOrder = current.orderId.takeIf { it.isNotBlank() }?.let { ordersById[it] }
+                    val currentCod = currentOrder?.dueAmount ?: current.codAmount
+                    val displayName = current.customerName.ifBlank { currentOrder?.customerName.orEmpty() }
+
+                    result[current.id] = CustomerProductionDueSummary(
+                        customerKey = customerKey,
+                        customerDisplayName = displayName,
+                        totalCustomerBatches = sorted.size,
+                        previousPendingCount = prevDueItems.size,
+                        previousTargetQty = prevTarget,
+                        previousProducedQty = prevProduced,
+                        previousRemainingProductionQty = prevRemaining,
+                        currentRemainingQty = currentRemaining,
+                        combinedRemainingQty = prevRemaining + currentRemaining,
+                        previousUndeliveredItems = prevDueItems,
+                        totalPendingCodDue = prevDueItems.sumOf { it.codDueAmount } + currentCod
+                    )
+                }
+            }
+        }
+        return result
     }
 
     private companion object {

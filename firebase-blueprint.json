@@ -1,8 +1,54 @@
 {
   "entities": {
+    "CustomerProfile": {
+      "title": "CustomerProfile",
+      "description": "A saved customer contact and delivery directory record.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "name": {
+          "type": "string",
+          "description": "Customer display name."
+        },
+        "phone": {
+          "type": "string",
+          "description": "Customer phone number."
+        },
+        "address": {
+          "type": "string",
+          "description": "Customer default delivery address."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional customer notes."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "phone",
+        "address",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "CustomerOrder": {
       "title": "CustomerOrder",
-      "description": "A daily customer order record belonging to a business owner.",
+      "description": "A daily customer order record with line items and payment tracking.",
       "type": "object",
       "properties": {
         "userId": {
@@ -12,6 +58,10 @@
         "dateKey": {
           "type": "string",
           "description": "Business day key in YYYY-MM-DD format."
+        },
+        "customerId": {
+          "type": "string",
+          "description": "Optional saved CustomerProfile document ID."
         },
         "customerName": {
           "type": "string",
@@ -23,23 +73,31 @@
         },
         "itemName": {
           "type": "string",
-          "description": "Ordered product or item description."
+          "description": "Summary label for ordered items."
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded list of ordered line items (max 50)."
         },
         "quantity": {
           "type": "number",
-          "description": "Ordered quantity."
+          "description": "Total ordered quantity across line items."
         },
         "unit": {
           "type": "string",
-          "description": "Quantity unit (e.g., pcs, kg, box, L)."
+          "description": "Primary quantity unit (e.g., pcs, kg, box, L)."
         },
         "unitPrice": {
           "type": "number",
-          "description": "Price per unit."
+          "description": "Primary or average unit price."
         },
         "totalAmount": {
           "type": "number",
           "description": "Total order value."
+        },
+        "paidAmount": {
+          "type": "number",
+          "description": "Amount already paid by customer (for paid or partial payment)."
         },
         "deliveryAddress": {
           "type": "string",
@@ -52,7 +110,7 @@
         "status": {
           "type": "string",
           "enum": ["PENDING", "IN_PRODUCTION", "READY", "DELIVERED", "CANCELLED"],
-          "description": "Current fulfillment status of the order."
+          "description": "Current production fulfillment status of the order."
         },
         "paymentStatus": {
           "type": "string",
@@ -73,13 +131,16 @@
       "required": [
         "userId",
         "dateKey",
+        "customerId",
         "customerName",
         "customerPhone",
         "itemName",
+        "items",
         "quantity",
         "unit",
         "unitPrice",
         "totalAmount",
+        "paidAmount",
         "deliveryAddress",
         "notes",
         "status",
@@ -90,7 +151,7 @@
     },
     "ProductionBatch": {
       "title": "ProductionBatch",
-      "description": "A daily production batch record tracking planned vs produced quantities.",
+      "description": "A daily production batch linked optionally to a customer order and auto-submitted delivery.",
       "type": "object",
       "properties": {
         "userId": {
@@ -101,9 +162,37 @@
           "type": "string",
           "description": "Business day key in YYYY-MM-DD format."
         },
+        "orderId": {
+          "type": "string",
+          "description": "Optional linked CustomerOrder document ID."
+        },
+        "customerName": {
+          "type": "string",
+          "description": "Customer name for order-linked production."
+        },
+        "customerPhone": {
+          "type": "string",
+          "description": "Customer phone for order-linked production."
+        },
+        "deliveryAddress": {
+          "type": "string",
+          "description": "Delivery address for order-linked production."
+        },
+        "codAmount": {
+          "type": "number",
+          "description": "Remaining due amount to collect upon delivery."
+        },
+        "deliveryId": {
+          "type": "string",
+          "description": "Linked DeliveryRecord document ID created when submitted."
+        },
         "productName": {
           "type": "string",
-          "description": "Product or item produced."
+          "description": "Product or items summary."
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded list of item production targets and produced counts."
         },
         "batchCode": {
           "type": "string",
@@ -152,7 +241,14 @@
       "required": [
         "userId",
         "dateKey",
+        "orderId",
+        "customerName",
+        "customerPhone",
+        "deliveryAddress",
+        "codAmount",
+        "deliveryId",
         "productName",
+        "items",
         "batchCode",
         "targetQty",
         "producedQty",
@@ -167,7 +263,7 @@
     },
     "DeliveryRecord": {
       "title": "DeliveryRecord",
-      "description": "A daily dispatch and delivery record.",
+      "description": "A daily dispatch record automatically created from submitted production output.",
       "type": "object",
       "properties": {
         "userId": {
@@ -181,6 +277,10 @@
         "orderId": {
           "type": "string",
           "description": "Optional linked CustomerOrder document ID."
+        },
+        "productionId": {
+          "type": "string",
+          "description": "Linked ProductionBatch document ID."
         },
         "customerName": {
           "type": "string",
@@ -196,7 +296,7 @@
         },
         "itemsSummary": {
           "type": "string",
-          "description": "Summary of items or packages dispatched."
+          "description": "Summary of produced items dispatched."
         },
         "driverName": {
           "type": "string",
@@ -238,6 +338,7 @@
         "userId",
         "dateKey",
         "orderId",
+        "productionId",
         "customerName",
         "customerPhone",
         "deliveryAddress",
@@ -254,6 +355,10 @@
     }
   },
   "firestore": {
+    "/users/{userId}/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/CustomerProfile" },
+      "description": "Saved customer profiles scoped to each authenticated user."
+    },
     "/users/{userId}/orders/{orderId}": {
       "schema": { "$ref": "#/entities/CustomerOrder" },
       "description": "Daily customer order records scoped to each authenticated user."

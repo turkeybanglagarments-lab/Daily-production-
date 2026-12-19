@@ -35,16 +35,37 @@ service cloud.firestore {
     }
 
     // --- Entity Validation Helpers ---
+    function isValidCustomer(data, userId) {
+      return data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.phone is string && data.phone.size() <= 30 &&
+             data.address is string && data.address.size() <= 200 &&
+             data.notes is string && data.notes.size() <= 300 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     function isValidOrder(data, userId) {
       return data.userId == userId &&
              isValidDateKey(data.dateKey) &&
+             (!('customerId' in data) || (data.customerId is string && data.customerId.size() <= 128)) &&
              data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 80 &&
              data.customerPhone is string && data.customerPhone.size() <= 30 &&
              data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 100 &&
+             (!('items' in data) || (
+               data.items is list &&
+               data.items.size() >= 1 &&
+               data.items.size() <= 50 &&
+               data.items[0] is map &&
+               data.items[0].itemName is string &&
+               data.items[0].itemName.size() >= 1 &&
+               data.items[0].itemName.size() <= 100
+             )) &&
              data.quantity is number && data.quantity > 0 && data.quantity <= 1000000 &&
              data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 20 &&
              data.unitPrice is number && data.unitPrice >= 0 && data.unitPrice <= 10000000 &&
              data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 100000000 &&
+             (!('paidAmount' in data) || (data.paidAmount is number && data.paidAmount >= 0 && data.paidAmount <= 100000000)) &&
              data.deliveryAddress is string && data.deliveryAddress.size() <= 200 &&
              data.notes is string && data.notes.size() <= 300 &&
              data.status in ['PENDING', 'IN_PRODUCTION', 'READY', 'DELIVERED', 'CANCELLED'] &&
@@ -56,7 +77,23 @@ service cloud.firestore {
     function isValidProduction(data, userId) {
       return data.userId == userId &&
              isValidDateKey(data.dateKey) &&
+             (!('orderId' in data) || (data.orderId is string && data.orderId.size() <= 128)) &&
+             (!('customerName' in data) || (data.customerName is string && data.customerName.size() <= 80)) &&
+             (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 30)) &&
+             (!('deliveryAddress' in data) || (data.deliveryAddress is string && data.deliveryAddress.size() <= 200)) &&
+             (!('codAmount' in data) || (data.codAmount is number && data.codAmount >= 0 && data.codAmount <= 100000000)) &&
+             (!('deliveryId' in data) || (data.deliveryId is string && data.deliveryId.size() <= 128)) &&
              data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 100 &&
+             (!('items' in data) || (
+               data.items is list &&
+               data.items.size() <= 50 &&
+               (data.items.size() == 0 || (
+                 data.items[0] is map &&
+                 data.items[0].itemName is string &&
+                 data.items[0].itemName.size() >= 1 &&
+                 data.items[0].itemName.size() <= 100
+               ))
+             )) &&
              data.batchCode is string && data.batchCode.size() <= 40 &&
              data.targetQty is number && data.targetQty > 0 && data.targetQty <= 1000000 &&
              data.producedQty is number && data.producedQty >= 0 && data.producedQty <= 1000000 &&
@@ -73,9 +110,10 @@ service cloud.firestore {
       return data.userId == userId &&
              isValidDateKey(data.dateKey) &&
              data.orderId is string && data.orderId.size() <= 128 &&
+             (!('productionId' in data) || (data.productionId is string && data.productionId.size() <= 128)) &&
              data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 80 &&
              data.customerPhone is string && data.customerPhone.size() <= 30 &&
-             data.deliveryAddress is string && data.deliveryAddress.size() >= 1 && data.deliveryAddress.size() <= 200 &&
+             data.deliveryAddress is string && data.deliveryAddress.size() <= 200 &&
              data.itemsSummary is string && data.itemsSummary.size() >= 1 && data.itemsSummary.size() <= 200 &&
              data.driverName is string && data.driverName.size() <= 60 &&
              data.vehicleNote is string && data.vehicleNote.size() <= 60 &&
@@ -91,6 +129,34 @@ service cloud.firestore {
     match /users/{userId} {
       allow read, write: if false;
 
+      match /customers/{customerId} {
+        allow get: if isOwner(userId) && isValidId(customerId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(customerId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'name', 'phone', 'address', 'notes',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'name', 'phone', 'address', 'notes',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidCustomer(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(customerId) &&
+                         isValidCustomer(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'phone', 'address', 'notes', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(customerId);
+      }
+
       match /orders/{orderId} {
         allow get: if isOwner(userId) && isValidId(orderId);
         allow list: if isOwner(userId);
@@ -98,16 +164,16 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
                          isValidId(orderId) &&
                          incoming().keys().hasAll([
-                           'userId', 'dateKey', 'customerName', 'customerPhone',
-                           'itemName', 'quantity', 'unit', 'unitPrice', 'totalAmount',
-                           'deliveryAddress', 'notes', 'status', 'paymentStatus',
-                           'createdAt', 'updatedAt'
+                           'userId', 'dateKey', 'customerId', 'customerName', 'customerPhone',
+                           'itemName', 'items', 'quantity', 'unit', 'unitPrice',
+                           'totalAmount', 'paidAmount', 'deliveryAddress', 'notes',
+                           'status', 'paymentStatus', 'createdAt', 'updatedAt'
                          ]) &&
                          incoming().keys().hasOnly([
-                           'userId', 'dateKey', 'customerName', 'customerPhone',
-                           'itemName', 'quantity', 'unit', 'unitPrice', 'totalAmount',
-                           'deliveryAddress', 'notes', 'status', 'paymentStatus',
-                           'createdAt', 'updatedAt'
+                           'userId', 'dateKey', 'customerId', 'customerName', 'customerPhone',
+                           'itemName', 'items', 'quantity', 'unit', 'unitPrice',
+                           'totalAmount', 'paidAmount', 'deliveryAddress', 'notes',
+                           'status', 'paymentStatus', 'createdAt', 'updatedAt'
                          ]) &&
                          isValidOrder(incoming(), userId);
 
@@ -119,18 +185,23 @@ service cloud.firestore {
                          existing().status != 'CANCELLED' &&
                          (
                            // Action: Quick status or payment transition
-                           (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'updatedAt'])) ||
+                           (incoming().diff(existing()).affectedKeys().hasOnly([
+                             'status', 'paymentStatus', 'paidAmount', 'updatedAt'
+                           ])) ||
                            // Action: Full order details edit (blocked once delivered except payment/notes)
                            (existing().status != 'DELIVERED' &&
                             incoming().diff(existing()).affectedKeys().hasOnly([
-                              'dateKey', 'customerName', 'customerPhone', 'itemName',
-                              'quantity', 'unit', 'unitPrice', 'totalAmount',
-                              'deliveryAddress', 'notes', 'status', 'paymentStatus', 'updatedAt'
+                              'dateKey', 'customerId', 'customerName', 'customerPhone',
+                              'itemName', 'items', 'quantity', 'unit', 'unitPrice',
+                              'totalAmount', 'paidAmount', 'deliveryAddress', 'notes',
+                              'status', 'paymentStatus', 'updatedAt'
                             ])) ||
                            // Action: Post-delivery payment & notes update
                            (existing().status == 'DELIVERED' &&
                             incoming().status == existing().status &&
-                            incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'notes', 'updatedAt']))
+                            incoming().diff(existing()).affectedKeys().hasOnly([
+                              'paymentStatus', 'paidAmount', 'notes', 'updatedAt'
+                            ]))
                          );
 
         allow delete: if isOwner(userId) && isValidId(orderId);
@@ -143,16 +214,16 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
                          isValidId(productionId) &&
                          incoming().keys().hasAll([
-                           'userId', 'dateKey', 'productName', 'batchCode',
-                           'targetQty', 'producedQty', 'unit', 'shiftOrLine',
-                           'supervisor', 'rawMaterialNotes', 'status',
-                           'createdAt', 'updatedAt'
+                           'userId', 'dateKey', 'orderId', 'customerName', 'customerPhone',
+                           'deliveryAddress', 'codAmount', 'deliveryId', 'productName', 'items',
+                           'batchCode', 'targetQty', 'producedQty', 'unit', 'shiftOrLine',
+                           'supervisor', 'rawMaterialNotes', 'status', 'createdAt', 'updatedAt'
                          ]) &&
                          incoming().keys().hasOnly([
-                           'userId', 'dateKey', 'productName', 'batchCode',
-                           'targetQty', 'producedQty', 'unit', 'shiftOrLine',
-                           'supervisor', 'rawMaterialNotes', 'status',
-                           'createdAt', 'updatedAt'
+                           'userId', 'dateKey', 'orderId', 'customerName', 'customerPhone',
+                           'deliveryAddress', 'codAmount', 'deliveryId', 'productName', 'items',
+                           'batchCode', 'targetQty', 'producedQty', 'unit', 'shiftOrLine',
+                           'supervisor', 'rawMaterialNotes', 'status', 'createdAt', 'updatedAt'
                          ]) &&
                          isValidProduction(incoming(), userId);
 
@@ -162,13 +233,17 @@ service cloud.firestore {
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
                          (
-                           // Action: Update production progress / status
-                           (incoming().diff(existing()).affectedKeys().hasOnly(['producedQty', 'status', 'updatedAt'])) ||
+                           // Action: Update production progress / submit to delivery
+                           (incoming().diff(existing()).affectedKeys().hasOnly([
+                             'producedQty', 'items', 'status', 'deliveryId',
+                             'customerName', 'customerPhone', 'deliveryAddress', 'updatedAt'
+                           ])) ||
                            // Action: Full batch edit
                            (incoming().diff(existing()).affectedKeys().hasOnly([
-                             'dateKey', 'productName', 'batchCode', 'targetQty',
-                             'producedQty', 'unit', 'shiftOrLine', 'supervisor',
-                             'rawMaterialNotes', 'status', 'updatedAt'
+                             'dateKey', 'orderId', 'customerName', 'customerPhone',
+                             'deliveryAddress', 'codAmount', 'deliveryId', 'productName', 'items',
+                             'batchCode', 'targetQty', 'producedQty', 'unit', 'shiftOrLine',
+                             'supervisor', 'rawMaterialNotes', 'status', 'updatedAt'
                            ]))
                          );
 
@@ -182,13 +257,13 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
                          isValidId(deliveryId) &&
                          incoming().keys().hasAll([
-                           'userId', 'dateKey', 'orderId', 'customerName',
+                           'userId', 'dateKey', 'orderId', 'productionId', 'customerName',
                            'customerPhone', 'deliveryAddress', 'itemsSummary',
                            'driverName', 'vehicleNote', 'codAmount', 'deliveryFee',
                            'notes', 'status', 'createdAt', 'updatedAt'
                          ]) &&
                          incoming().keys().hasOnly([
-                           'userId', 'dateKey', 'orderId', 'customerName',
+                           'userId', 'dateKey', 'orderId', 'productionId', 'customerName',
                            'customerPhone', 'deliveryAddress', 'itemsSummary',
                            'driverName', 'vehicleNote', 'codAmount', 'deliveryFee',
                            'notes', 'status', 'createdAt', 'updatedAt'
@@ -203,9 +278,9 @@ service cloud.firestore {
                          (
                            // Action: Quick dispatch status / notes update
                            (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt'])) ||
-                           // Action: Full delivery record edit
+                           // Action: Full delivery record edit or sync from production submit
                            (incoming().diff(existing()).affectedKeys().hasOnly([
-                             'dateKey', 'orderId', 'customerName', 'customerPhone',
+                             'dateKey', 'orderId', 'productionId', 'customerName', 'customerPhone',
                              'deliveryAddress', 'itemsSummary', 'driverName', 'vehicleNote',
                              'codAmount', 'deliveryFee', 'notes', 'status', 'updatedAt'
                            ]))

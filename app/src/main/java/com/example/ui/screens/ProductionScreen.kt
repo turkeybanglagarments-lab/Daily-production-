@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -22,15 +23,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.LocalShipping
+import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -38,6 +43,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -48,37 +55,130 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.CustomerProductionDueSummary
 import com.example.data.model.DateKeyUtils
 import com.example.data.model.ProductionBatch
 import com.example.data.model.ProductionStatus
 import com.example.ui.components.EmptyLedgerCard
+import com.example.ui.components.FuturisticGradientButton
+import com.example.ui.components.GlassNeonCard
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.productionStatusColors
+import com.example.ui.theme.CosmicNavySurface
+import com.example.ui.theme.CyberPurple
+import com.example.ui.theme.GlassNavyElevated
+import com.example.ui.theme.GlassNavySurface
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.NeonBlue
+import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.NeonEmerald
+import com.example.ui.theme.NeonRose
+import com.example.ui.theme.PrestigeGold
+import com.example.ui.theme.StatusSuccessBg
+import com.example.ui.theme.StatusSuccessFg
+import com.example.ui.theme.TextIcePrimary
+import com.example.ui.theme.TextNebulaMuted
 
 @Composable
 fun ProductionScreen(
     batches: List<ProductionBatch>,
+    customerPrevDueMap: Map<String, CustomerProductionDueSummary>,
     showDateBadge: Boolean,
     onAddBatch: () -> Unit,
     onEditBatch: (ProductionBatch) -> Unit,
     onStepBatch: (ProductionBatch, Double) -> Unit,
-    onMarkCompleted: (ProductionBatch) -> Unit,
+    onSubmitToDelivery: (ProductionBatch) -> Unit,
     onDeleteBatch: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var statusFilter by remember { mutableStateOf<ProductionStatus?>(null) }
+    var onlyWithPrevDue by remember { mutableStateOf(false) }
+    var showPrevDueOption by remember { mutableStateOf(true) }
     var batchPendingDelete by remember { mutableStateOf<ProductionBatch?>(null) }
 
-    val filtered = remember(batches, statusFilter) {
-        if (statusFilter == null) batches else batches.filter { it.productionStatus == statusFilter }
+    val prevDueCount = remember(batches, customerPrevDueMap) {
+        batches.count { customerPrevDueMap.containsKey(it.id) }
+    }
+
+    val filtered = remember(batches, statusFilter, onlyWithPrevDue, customerPrevDueMap) {
+        batches.filter { batch ->
+            val statusMatches = statusFilter == null || batch.productionStatus == statusFilter
+            val prevDueMatches = !onlyWithPrevDue || customerPrevDueMap.containsKey(batch.id)
+            statusMatches && prevDueMatches
+        }
     }
 
     Column(modifier = modifier.fillMaxSize()) {
+        // Option toggle strip: Show previous customer production due for multi-order customers
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = if (showPrevDueOption) PrestigeGold.copy(alpha = 0.12f) else GlassNavySurface.copy(alpha = 0.72f),
+            border = BorderStroke(
+                1.dp,
+                if (showPrevDueOption) PrestigeGold.copy(alpha = 0.5f) else GlassNavyElevated
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.History,
+                        contentDescription = null,
+                        tint = if (showPrevDueOption) PrestigeGold else TextNebulaMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Show Previous Customer Due",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = TextIcePrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (prevDueCount > 0) {
+                                "$prevDueCount batch(es) have prior undelivered customer orders"
+                            } else {
+                                "Displays prior undelivered production due for repeat customers"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (prevDueCount > 0 && showPrevDueOption) PrestigeGold else TextNebulaMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Switch(
+                    checked = showPrevDueOption,
+                    onCheckedChange = { showPrevDueOption = it },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = DeepSwitchThumb,
+                        checkedTrackColor = PrestigeGold,
+                        uncheckedThumbColor = TextNebulaMuted,
+                        uncheckedTrackColor = GlassNavyElevated
+                    ),
+                    modifier = Modifier.testTag("toggle_prev_customer_due_switch")
+                )
+            }
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -86,17 +186,30 @@ fun ProductionScreen(
                 .padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            FilterChip(
-                selected = statusFilter == null,
-                onClick = { statusFilter = null },
-                label = { Text("All (${batches.size})") }
+            ProdFilterChip(
+                selected = statusFilter == null && !onlyWithPrevDue,
+                onClick = {
+                    statusFilter = null
+                    onlyWithPrevDue = false
+                },
+                label = "All (${batches.size})"
             )
+            if (prevDueCount > 0) {
+                ProdFilterChip(
+                    selected = onlyWithPrevDue,
+                    onClick = {
+                        onlyWithPrevDue = !onlyWithPrevDue
+                        if (onlyWithPrevDue) showPrevDueOption = true
+                    },
+                    label = "Prev Due ($prevDueCount)"
+                )
+            }
             ProductionStatus.entries.forEach { st ->
                 val count = batches.count { it.productionStatus == st }
-                FilterChip(
+                ProdFilterChip(
                     selected = statusFilter == st,
                     onClick = { statusFilter = if (statusFilter == st) null else st },
-                    label = { Text("${st.label} ($count)") }
+                    label = "${st.label} ($count)"
                 )
             }
         }
@@ -105,7 +218,7 @@ fun ProductionScreen(
             Box(modifier = Modifier.padding(16.dp)) {
                 EmptyLedgerCard(
                     title = if (batches.isEmpty()) "No production batches logged" else "No matching batches",
-                    subtitle = "Track daily production targets, completed output, shift lines, and raw material notes.",
+                    subtitle = "New customer orders appear here automatically. Enter produced quantities and submit to send to Delivery.",
                     actionLabel = "Add Production Batch",
                     onActionClick = onAddBatch
                 )
@@ -113,16 +226,18 @@ fun ProductionScreen(
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 104.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 items(filtered, key = { it.id }) { batch ->
                     ProductionBatchCard(
                         batch = batch,
+                        prevDue = customerPrevDueMap[batch.id],
+                        showPrevDueOption = showPrevDueOption,
                         showDateBadge = showDateBadge,
                         onEdit = { onEditBatch(batch) },
                         onStep = { delta -> onStepBatch(batch, delta) },
-                        onComplete = { onMarkCompleted(batch) },
+                        onSubmitToDelivery = { onSubmitToDelivery(batch) },
                         onDeleteRequest = { batchPendingDelete = batch }
                     )
                 }
@@ -133,15 +248,16 @@ fun ProductionScreen(
     batchPendingDelete?.let { target ->
         AlertDialog(
             onDismissRequest = { batchPendingDelete = null },
-            title = { Text("Delete production batch?") },
-            text = { Text("Remove ${target.productName} batch permanently?") },
+            containerColor = CosmicNavySurface,
+            title = { Text("Delete production batch?", color = TextIcePrimary) },
+            text = { Text("Remove ${target.productName} batch permanently?", color = TextNebulaMuted) },
             confirmButton = {
                 Button(
                     onClick = {
                         onDeleteBatch(target.id)
                         batchPendingDelete = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    colors = ButtonDefaults.buttonColors(containerColor = NeonRose)
                 ) {
                     Text("Delete")
                 }
@@ -156,29 +272,58 @@ fun ProductionScreen(
 }
 
 @Composable
+private fun ProdFilterChip(
+    selected: Boolean,
+    onClick: () -> Unit,
+    label: String
+) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = { Text(label) },
+        colors = FilterChipDefaults.filterChipColors(
+            containerColor = GlassNavySurface.copy(alpha = 0.7f),
+            labelColor = TextNebulaMuted,
+            selectedContainerColor = CyberPurple.copy(alpha = 0.28f),
+            selectedLabelColor = NeonCyan
+        ),
+        border = FilterChipDefaults.filterChipBorder(
+            enabled = true,
+            selected = selected,
+            borderColor = GlassNavyElevated,
+            selectedBorderColor = CyberPurple
+        )
+    )
+}
+
+private val DeepSwitchThumb = Color(0xFF060B1E)
+
+@Composable
 private fun ProductionBatchCard(
     batch: ProductionBatch,
+    prevDue: CustomerProductionDueSummary?,
+    showPrevDueOption: Boolean,
     showDateBadge: Boolean,
     onEdit: () -> Unit,
     onStep: (Double) -> Unit,
-    onComplete: () -> Unit,
+    onSubmitToDelivery: () -> Unit,
     onDeleteRequest: () -> Unit
 ) {
     val (bg, fg) = productionStatusColors(batch.productionStatus)
     val percent = (batch.progressFraction * 100).toInt()
+    var expandPrevDue by remember(batch.id) { mutableStateOf(false) }
 
-    Card(
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    GlassNeonCard(
+        cornerRadius = 20.dp,
+        borderStart = CyberPurple.copy(0.6f),
+        borderEnd = NeonBlue.copy(0.55f),
+        contentPadding = PaddingValues(14.dp),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("production_card_${batch.id}")
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
@@ -194,6 +339,7 @@ private fun ProductionBatchCard(
                         Text(
                             text = batch.productName,
                             style = MaterialTheme.typography.titleMedium,
+                            color = TextIcePrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
@@ -201,12 +347,13 @@ private fun ProductionBatchCard(
                         if (batch.batchCode.isNotBlank()) {
                             Surface(
                                 shape = MaterialTheme.shapes.extraSmall,
-                                color = MaterialTheme.colorScheme.secondaryContainer
+                                color = CyberPurple.copy(0.25f),
+                                border = BorderStroke(0.8.dp, CyberPurple.copy(0.55f))
                             ) {
                                 Text(
                                     text = batch.batchCode,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    color = NeonCyan,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
                             }
@@ -216,11 +363,214 @@ private fun ProductionBatchCard(
                         Text(
                             text = batch.dateKey,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = TextNebulaMuted
                         )
                     }
                 }
                 StatusBadge(batch.productionStatus.label, bg, fg)
+            }
+
+            if (batch.customerName.isNotBlank()) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = NeonBlue.copy(alpha = 0.16f),
+                    border = BorderStroke(0.8.dp, NeonCyan.copy(0.32f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Order: ${batch.customerName}" +
+                                    if (batch.customerPhone.isNotBlank()) " • ${batch.customerPhone}" else "",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = TextIcePrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (batch.codAmount > 0.0) {
+                                Text(
+                                    text = "Due ${DateKeyUtils.formatCurrency(batch.codAmount)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    color = PrestigeGold
+                                )
+                            }
+                        }
+                        if (batch.deliveryAddress.isNotBlank()) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Outlined.LocationOn,
+                                    contentDescription = null,
+                                    tint = NeonCyan,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = batch.deliveryAddress,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextNebulaMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (showPrevDueOption && prevDue != null && prevDue.previousPendingCount > 0) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = PrestigeGold.copy(alpha = 0.13f),
+                    border = BorderStroke(1.dp, PrestigeGold.copy(alpha = 0.58f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("prev_customer_due_banner_${batch.id}")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.History,
+                                    contentDescription = null,
+                                    tint = PrestigeGold,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Prev Production Due (${prevDue.previousPendingCount} pending order${if (prevDue.previousPendingCount > 1) "s" else ""})",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = PrestigeGold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "Prev Rem: ${DateKeyUtils.formatQty(prevDue.previousRemainingProductionQty)} qty • Combined Rem: ${DateKeyUtils.formatQty(prevDue.combinedRemainingQty)} qty",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = TextIcePrimary
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { expandPrevDue = !expandPrevDue },
+                                modifier = Modifier.testTag("expand_prev_due_${batch.id}")
+                            ) {
+                                Icon(
+                                    imageVector = if (expandPrevDue) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                    contentDescription = if (expandPrevDue) "Hide previous due details" else "Show previous due details",
+                                    tint = PrestigeGold,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+
+                        AnimatedVisibility(visible = expandPrevDue) {
+                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                HorizontalDivider(color = PrestigeGold.copy(alpha = 0.28f))
+                                prevDue.previousUndeliveredItems.forEach { item ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "${item.dateKey} • ${item.productName}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.Medium,
+                                                color = TextIcePrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "Produced ${DateKeyUtils.formatQty(item.producedQty)}/${DateKeyUtils.formatQty(item.targetQty)} ${item.unit} • ${item.deliveryStatusLabel}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = TextNebulaMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Rem ${DateKeyUtils.formatQty(item.remainingProductionQty)} ${item.unit}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            color = PrestigeGold
+                                        )
+                                    }
+                                }
+                                if (prevDue.totalPendingCodDue > 0.0) {
+                                    Text(
+                                        text = "Total Customer Payment Due: ${DateKeyUtils.formatCurrency(prevDue.totalPendingCodDue)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = NeonCyan
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (batch.items.isNotEmpty()) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = CosmicNavySurface.copy(alpha = 0.72f),
+                    border = BorderStroke(0.8.dp, CyberPurple.copy(0.3f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        batch.items.forEachIndexed { idx, line ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${idx + 1}. ${line.itemName}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = TextIcePrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "${DateKeyUtils.formatQty(line.producedQty)} / ${DateKeyUtils.formatQty(line.targetQty)} ${line.unit}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    color = NeonCyan
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             Row(
@@ -229,18 +579,26 @@ private fun ProductionBatchCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "${DateKeyUtils.formatQty(batch.producedQty)} / ${DateKeyUtils.formatQty(batch.targetQty)} ${batch.unit}",
+                    text = "Produced: ${DateKeyUtils.formatQty(batch.producedQty)} / ${DateKeyUtils.formatQty(batch.targetQty)} ${batch.unit}",
                     style = MaterialTheme.typography.titleSmall,
                     fontFamily = JetBrainsMonoFamily,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
+                    color = NeonCyan
                 )
-                Text(
-                    text = "$percent%",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontFamily = JetBrainsMonoFamily,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (batch.isSubmittedToDelivery) {
+                        StatusBadge("Sent to Delivery", StatusSuccessBg, StatusSuccessFg)
+                    }
+                    Text(
+                        text = "$percent%",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontFamily = JetBrainsMonoFamily,
+                        color = TextNebulaMuted
+                    )
+                }
             }
 
             LinearProgressIndicator(
@@ -249,8 +607,8 @@ private fun ProductionBatchCard(
                     .fillMaxWidth()
                     .height(8.dp)
                     .clip(RoundedCornerShape(100.dp)),
-                color = MaterialTheme.colorScheme.primary,
-                trackColor = MaterialTheme.colorScheme.surfaceVariant
+                color = NeonCyan,
+                trackColor = GlassNavyElevated
             )
 
             if (batch.shiftOrLine.isNotBlank() || batch.supervisor.isNotBlank()) {
@@ -263,14 +621,14 @@ private fun ProductionBatchCard(
                             Icon(
                                 imageVector = Icons.Outlined.Schedule,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = NeonCyan,
                                 modifier = Modifier.size(14.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = batch.shiftOrLine,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = TextNebulaMuted
                             )
                         }
                     }
@@ -279,14 +637,14 @@ private fun ProductionBatchCard(
                             Icon(
                                 imageVector = Icons.Outlined.PersonOutline,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = CyberPurple,
                                 modifier = Modifier.size(14.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = batch.supervisor,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = TextNebulaMuted
                             )
                         }
                     }
@@ -295,15 +653,15 @@ private fun ProductionBatchCard(
 
             if (batch.rawMaterialNotes.isNotBlank()) {
                 Text(
-                    text = "Materials/Notes: ${batch.rawMaterialNotes}",
+                    text = "Notes: ${batch.rawMaterialNotes}",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = TextNebulaMuted,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            HorizontalDivider(color = GlassNavyElevated)
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -314,33 +672,27 @@ private fun ProductionBatchCard(
                     OutlinedButton(
                         onClick = { onStep(-1.0) },
                         enabled = batch.producedQty > 0.0,
+                        border = BorderStroke(1.dp, GlassNavyElevated),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                     ) {
-                        Text("-1")
+                        Text("-1", color = TextIcePrimary)
                     }
                     OutlinedButton(
                         onClick = { onStep(1.0) },
+                        border = BorderStroke(1.dp, NeonCyan.copy(0.55f)),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                     ) {
-                        Text("+1")
+                        Text("+1", color = NeonCyan)
                     }
                     FilledTonalButton(
                         onClick = { onStep(10.0) },
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = CyberPurple.copy(0.24f),
+                            contentColor = TextIcePrimary
+                        ),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                     ) {
                         Text("+10")
-                    }
-                    if (batch.productionStatus != ProductionStatus.COMPLETED) {
-                        FilledTonalButton(
-                            onClick = onComplete,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.CheckCircle,
-                                contentDescription = "Mark completed",
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
                     }
                 }
 
@@ -349,6 +701,7 @@ private fun ProductionBatchCard(
                         Icon(
                             imageVector = Icons.Outlined.Edit,
                             contentDescription = "Edit batch",
+                            tint = NeonCyan,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -356,12 +709,32 @@ private fun ProductionBatchCard(
                         Icon(
                             imageVector = Icons.Outlined.DeleteOutline,
                             contentDescription = "Delete batch",
-                            tint = MaterialTheme.colorScheme.error,
+                            tint = NeonRose,
                             modifier = Modifier.size(20.dp)
                         )
                     }
                 }
             }
+
+            FuturisticGradientButton(
+                text = if (batch.isSubmittedToDelivery) {
+                    "Update Delivery (${DateKeyUtils.formatQty(batch.producedQty)} ${batch.unit})"
+                } else {
+                    "Submit Produced Qty to Delivery"
+                },
+                icon = if (batch.isSubmittedToDelivery) Icons.Outlined.CheckCircle else Icons.Outlined.LocalShipping,
+                gradientColors = if (batch.isSubmittedToDelivery) {
+                    listOf(NeonEmerald, NeonCyan)
+                } else {
+                    listOf(NeonBlue, CyberPurple, NeonCyan)
+                },
+                contentColor = Color.White,
+                cornerRadius = 14.dp,
+                onClick = onSubmitToDelivery,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("submit_production_delivery_${batch.id}")
+            )
         }
     }
 }

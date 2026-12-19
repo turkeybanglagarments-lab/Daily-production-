@@ -5,11 +5,15 @@ import com.example.R
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.handleFirestoreError
 import com.example.data.model.CustomerOrder
+import com.example.data.model.CustomerProfile
+import com.example.data.model.DateKeyUtils
 import com.example.data.model.DeliveryRecord
 import com.example.data.model.DeliveryStatus
+import com.example.data.model.OrderLineItem
 import com.example.data.model.OrderStatus
 import com.example.data.model.PaymentStatus
 import com.example.data.model.ProductionBatch
+import com.example.data.model.ProductionLineItem
 import com.example.data.model.ProductionStatus
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
@@ -56,6 +60,32 @@ class DailyOpsRepository(
     }
 
     // --- Real-Time Observation Streams ---
+
+    fun observeCustomers(userId: String): Flow<List<CustomerProfile>> = flow {
+        val uid = requireMatchingUser(userId)
+        val path = "users/$uid/customers"
+        emitAll(
+            db.collection("users").document(uid).collection("customers")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        CustomerProfile::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedBy { it.name.lowercase() }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
 
     fun observeOrders(userId: String): Flow<List<CustomerOrder>> = flow {
         val uid = requireMatchingUser(userId)
@@ -135,24 +165,103 @@ class DailyOpsRepository(
         )
     }
 
-    // --- Customer Orders CRUD ---
+    // --- Saved Customers CRUD ---
+
+    suspend fun saveCustomer(
+        userId: String,
+        existingCustomerId: String?,
+        name: String,
+        phone: String,
+        address: String,
+        notes: String
+    ): Result<String> {
+        var docPath = "users/$userId/customers"
+        return try {
+            val uid = requireMatchingUser(userId)
+            val cleanName = name.trim().take(80)
+            val cleanPhone = phone.trim().take(30)
+            val cleanAddress = address.trim().take(200)
+            val cleanNotes = notes.trim().take(300)
+
+            require(cleanName.isNotEmpty()) { "Customer name is required." }
+
+            val col = db.collection("users").document(uid).collection("customers")
+            if (existingCustomerId.isNullOrBlank()) {
+                val docRef = col.document()
+                docPath = docRef.path
+                docRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "name" to cleanName,
+                        "phone" to cleanPhone,
+                        "address" to cleanAddress,
+                        "notes" to cleanNotes,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                Result.success(docRef.id)
+            } else {
+                val docRef = col.document(existingCustomerId)
+                docPath = docRef.path
+                docRef.update(
+                    mapOf(
+                        "name" to cleanName,
+                        "phone" to cleanPhone,
+                        "address" to cleanAddress,
+                        "notes" to cleanNotes,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                Result.success(existingCustomerId)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(
+                e,
+                if (existingCustomerId.isNullOrBlank()) OperationType.CREATE else OperationType.UPDATE,
+                docPath
+            )
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteCustomer(userId: String, customerId: String): Result<Unit> {
+        var docPath = "users/$userId/customers/$customerId"
+        return try {
+            val uid = requireMatchingUser(userId)
+            require(customerId.isNotBlank()) { "Customer ID is required." }
+            val docRef = db.collection("users").document(uid).collection("customers").document(customerId)
+            docPath = docRef.path
+            docRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // --- Customer Orders CRUD (Auto-Creates Production Entry on New Order) ---
 
     suspend fun saveOrder(
         userId: String,
         existingOrderId: String?,
         existingStatus: OrderStatus?,
         dateKey: String,
+        customerId: String,
         customerName: String,
         customerPhone: String,
-        itemName: String,
-        quantity: Double,
-        unit: String,
-        unitPrice: Double,
+        items: List<OrderLineItem>,
         totalAmount: Double,
+        paidAmount: Double,
         deliveryAddress: String,
         notes: String,
         status: OrderStatus,
-        paymentStatus: PaymentStatus
+        paymentStatus: PaymentStatus,
+        saveCustomerToDirectory: Boolean
     ): Result<Unit> {
         var docPath = "users/$userId/orders"
         return try {
@@ -160,31 +269,93 @@ class DailyOpsRepository(
             validateDateKey(dateKey)
             val cleanCustomer = customerName.trim().take(80)
             val cleanPhone = customerPhone.trim().take(30)
-            val cleanItem = itemName.trim().take(100)
-            val cleanUnit = unit.trim().ifBlank { "pcs" }.take(20)
             val cleanAddress = deliveryAddress.trim().take(200)
             val cleanNotes = notes.trim().take(300)
 
             require(cleanCustomer.isNotEmpty()) { "Customer name is required." }
-            require(cleanItem.isNotEmpty()) { "Item name is required." }
-            require(quantity > 0.0 && quantity <= 1_000_000.0) { "Quantity must be greater than 0." }
-            require(unitPrice >= 0.0 && unitPrice <= 10_000_000.0) { "Unit price is out of range." }
-            require(totalAmount >= 0.0 && totalAmount <= 100_000_000.0) { "Total amount is out of range." }
+            require(items.isNotEmpty() && items.size <= 50) { "Order must contain 1 to 50 items." }
 
-            val ordersCol = db.collection("users").document(uid).collection("orders")
+            val sanitizedItems = items.map { line ->
+                val itemTitle = line.itemName.trim().take(100)
+                require(itemTitle.isNotEmpty()) { "Every item must have a name." }
+                require(line.quantity > 0.0 && line.quantity <= 1_000_000.0) { "Item quantity must be greater than 0." }
+                require(line.unitPrice >= 0.0 && line.unitPrice <= 10_000_000.0) { "Unit price is out of range." }
+                val cleanUnit = line.unit.trim().ifBlank { "pcs" }.take(20)
+                val computedLineTotal = (line.quantity * line.unitPrice).coerceAtLeast(0.0)
+                OrderLineItem(
+                    itemName = itemTitle,
+                    quantity = line.quantity,
+                    unit = cleanUnit,
+                    unitPrice = line.unitPrice,
+                    lineTotal = computedLineTotal
+                )
+            }
+
+            val totalQty = sanitizedItems.sumOf { it.quantity }.coerceIn(0.01, 1_000_000.0)
+            val primaryItem = sanitizedItems.first()
+            val summaryTitle = if (sanitizedItems.size == 1) {
+                primaryItem.itemName.take(100)
+            } else {
+                val suffix = " (+${sanitizedItems.size - 1} more)"
+                "${primaryItem.itemName.take((100 - suffix.length).coerceAtLeast(10))}$suffix"
+            }
+
+            require(totalAmount >= 0.0 && totalAmount <= 100_000_000.0) { "Total amount is out of range." }
+            val resolvedPaid = when (paymentStatus) {
+                PaymentStatus.PAID -> totalAmount
+                PaymentStatus.UNPAID -> 0.0
+                PaymentStatus.PARTIAL -> paidAmount.coerceIn(0.0, totalAmount)
+            }
+            val dueAmount = (totalAmount - resolvedPaid).coerceAtLeast(0.0)
+
+            val itemMapList = sanitizedItems.map { line ->
+                mapOf(
+                    "itemName" to line.itemName,
+                    "quantity" to line.quantity,
+                    "unit" to line.unit,
+                    "unitPrice" to line.unitPrice,
+                    "lineTotal" to line.lineTotal
+                )
+            }
+
+            val userDoc = db.collection("users").document(uid)
+            val ordersCol = userDoc.collection("orders")
+
             if (existingOrderId.isNullOrBlank()) {
-                val docRef = ordersCol.document()
-                docPath = docRef.path
-                val payload = mapOf(
+                val batch = db.batch()
+                var resolvedCustomerId = customerId.trim().take(128)
+                if (saveCustomerToDirectory && resolvedCustomerId.isBlank()) {
+                    val custRef = userDoc.collection("customers").document()
+                    resolvedCustomerId = custRef.id
+                    batch.set(
+                        custRef,
+                        mapOf(
+                            "userId" to uid,
+                            "name" to cleanCustomer,
+                            "phone" to cleanPhone,
+                            "address" to cleanAddress,
+                            "notes" to "",
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+
+                val orderRef = ordersCol.document()
+                docPath = orderRef.path
+                val orderPayload = mapOf(
                     "userId" to uid,
                     "dateKey" to dateKey,
+                    "customerId" to resolvedCustomerId,
                     "customerName" to cleanCustomer,
                     "customerPhone" to cleanPhone,
-                    "itemName" to cleanItem,
-                    "quantity" to quantity,
-                    "unit" to cleanUnit,
-                    "unitPrice" to unitPrice,
+                    "itemName" to summaryTitle,
+                    "items" to itemMapList,
+                    "quantity" to totalQty,
+                    "unit" to primaryItem.unit,
+                    "unitPrice" to primaryItem.unitPrice,
                     "totalAmount" to totalAmount,
+                    "paidAmount" to resolvedPaid,
                     "deliveryAddress" to cleanAddress,
                     "notes" to cleanNotes,
                     "status" to status.name,
@@ -192,37 +363,70 @@ class DailyOpsRepository(
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                docRef.set(payload).await()
+                batch.set(orderRef, orderPayload)
+
+                // Automatically create linked Production entry from new Customer Order
+                val prodRef = userDoc.collection("productions").document()
+                val prodItemsMap = sanitizedItems.map { line ->
+                    mapOf(
+                        "itemName" to line.itemName,
+                        "targetQty" to line.quantity,
+                        "producedQty" to 0.0,
+                        "unit" to line.unit
+                    )
+                }
+                val prodBatchCode = "ORD-${orderRef.id.takeLast(4).uppercase()}"
+                val prodPayload = mapOf(
+                    "userId" to uid,
+                    "dateKey" to dateKey,
+                    "orderId" to orderRef.id,
+                    "customerName" to cleanCustomer,
+                    "customerPhone" to cleanPhone,
+                    "deliveryAddress" to cleanAddress,
+                    "codAmount" to dueAmount,
+                    "deliveryId" to "",
+                    "productName" to summaryTitle,
+                    "items" to prodItemsMap,
+                    "batchCode" to prodBatchCode,
+                    "targetQty" to totalQty,
+                    "producedQty" to 0.0,
+                    "unit" to primaryItem.unit,
+                    "shiftOrLine" to "",
+                    "supervisor" to "",
+                    "rawMaterialNotes" to cleanNotes,
+                    "status" to ProductionStatus.PLANNED.name,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                batch.set(prodRef, prodPayload)
+
+                batch.commit().await()
             } else {
                 require(existingStatus != OrderStatus.CANCELLED) {
                     "Cancelled orders cannot be modified."
                 }
                 val docRef = ordersCol.document(existingOrderId)
                 docPath = docRef.path
-                val updatePayload = if (existingStatus == OrderStatus.DELIVERED) {
-                    mapOf(
-                        "paymentStatus" to paymentStatus.name,
-                        "notes" to cleanNotes,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                } else {
+                docRef.update(
                     mapOf(
                         "dateKey" to dateKey,
+                        "customerId" to customerId.trim().take(128),
                         "customerName" to cleanCustomer,
                         "customerPhone" to cleanPhone,
-                        "itemName" to cleanItem,
-                        "quantity" to quantity,
-                        "unit" to cleanUnit,
-                        "unitPrice" to unitPrice,
+                        "itemName" to summaryTitle,
+                        "items" to itemMapList,
+                        "quantity" to totalQty,
+                        "unit" to primaryItem.unit,
+                        "unitPrice" to primaryItem.unitPrice,
                         "totalAmount" to totalAmount,
+                        "paidAmount" to resolvedPaid,
                         "deliveryAddress" to cleanAddress,
                         "notes" to cleanNotes,
                         "status" to status.name,
                         "paymentStatus" to paymentStatus.name,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
-                }
-                docRef.update(updatePayload).await()
+                ).await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -241,7 +445,8 @@ class DailyOpsRepository(
         userId: String,
         orderId: String,
         status: OrderStatus,
-        paymentStatus: PaymentStatus
+        paymentStatus: PaymentStatus,
+        paidAmount: Double
     ): Result<Unit> {
         var docPath = "users/$userId/orders/$orderId"
         return try {
@@ -253,6 +458,7 @@ class DailyOpsRepository(
                 mapOf(
                     "status" to status.name,
                     "paymentStatus" to paymentStatus.name,
+                    "paidAmount" to paidAmount.coerceIn(0.0, 100_000_000.0),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -282,11 +488,11 @@ class DailyOpsRepository(
         }
     }
 
-    // --- Production Batches CRUD ---
+    // --- Production Batches CRUD & Auto-Submit to Delivery ---
 
     suspend fun saveProduction(
         userId: String,
-        existingBatchId: String?,
+        existingBatch: ProductionBatch?,
         dateKey: String,
         productName: String,
         batchCode: String,
@@ -296,7 +502,8 @@ class DailyOpsRepository(
         shiftOrLine: String,
         supervisor: String,
         rawMaterialNotes: String,
-        status: ProductionStatus
+        status: ProductionStatus,
+        items: List<ProductionLineItem> = emptyList()
     ): Result<Unit> {
         var docPath = "users/$userId/productions"
         return try {
@@ -313,14 +520,30 @@ class DailyOpsRepository(
             require(targetQty > 0.0 && targetQty <= 1_000_000.0) { "Target quantity must be greater than 0." }
             require(producedQty >= 0.0 && producedQty <= 1_000_000.0) { "Produced quantity must be 0 or more." }
 
+            val itemsMap = items.take(50).map { line ->
+                mapOf(
+                    "itemName" to line.itemName.trim().take(100),
+                    "targetQty" to line.targetQty.coerceIn(0.01, 1_000_000.0),
+                    "producedQty" to line.producedQty.coerceIn(0.0, 1_000_000.0),
+                    "unit" to line.unit.trim().ifBlank { "pcs" }.take(20)
+                )
+            }
+
             val col = db.collection("users").document(uid).collection("productions")
-            if (existingBatchId.isNullOrBlank()) {
+            if (existingBatch == null || existingBatch.id.isBlank()) {
                 val docRef = col.document()
                 docPath = docRef.path
                 val payload = mapOf(
                     "userId" to uid,
                     "dateKey" to dateKey,
+                    "orderId" to "",
+                    "customerName" to "",
+                    "customerPhone" to "",
+                    "deliveryAddress" to "",
+                    "codAmount" to 0.0,
+                    "deliveryId" to "",
                     "productName" to cleanProduct,
+                    "items" to itemsMap,
                     "batchCode" to cleanBatch,
                     "targetQty" to targetQty,
                     "producedQty" to producedQty,
@@ -334,12 +557,19 @@ class DailyOpsRepository(
                 )
                 docRef.set(payload).await()
             } else {
-                val docRef = col.document(existingBatchId)
+                val docRef = col.document(existingBatch.id)
                 docPath = docRef.path
                 docRef.update(
                     mapOf(
                         "dateKey" to dateKey,
+                        "orderId" to existingBatch.orderId,
+                        "customerName" to existingBatch.customerName,
+                        "customerPhone" to existingBatch.customerPhone,
+                        "deliveryAddress" to existingBatch.deliveryAddress,
+                        "codAmount" to existingBatch.codAmount,
+                        "deliveryId" to existingBatch.deliveryId,
                         "productName" to cleanProduct,
+                        "items" to itemsMap,
                         "batchCode" to cleanBatch,
                         "targetQty" to targetQty,
                         "producedQty" to producedQty,
@@ -358,7 +588,7 @@ class DailyOpsRepository(
         } catch (e: Exception) {
             handleFirestoreError(
                 e,
-                if (existingBatchId.isNullOrBlank()) OperationType.CREATE else OperationType.UPDATE,
+                if (existingBatch == null) OperationType.CREATE else OperationType.UPDATE,
                 docPath
             )
             Result.failure(e)
@@ -367,21 +597,35 @@ class DailyOpsRepository(
 
     suspend fun updateProductionProgress(
         userId: String,
-        productionId: String,
+        batch: ProductionBatch,
         producedQty: Double,
-        status: ProductionStatus
+        status: ProductionStatus,
+        updatedItems: List<ProductionLineItem> = batch.items
     ): Result<Unit> {
-        var docPath = "users/$userId/productions/$productionId"
+        var docPath = "users/$userId/productions/${batch.id}"
         return try {
             val uid = requireMatchingUser(userId)
-            require(productionId.isNotBlank()) { "Production ID is required." }
+            require(batch.id.isNotBlank()) { "Production ID is required." }
             require(producedQty >= 0.0 && producedQty <= 1_000_000.0) { "Produced quantity must be 0 or more." }
-            val docRef = db.collection("users").document(uid).collection("productions").document(productionId)
+            val docRef = db.collection("users").document(uid).collection("productions").document(batch.id)
             docPath = docRef.path
+            val itemsMap = updatedItems.take(50).map { line ->
+                mapOf(
+                    "itemName" to line.itemName.trim().take(100),
+                    "targetQty" to line.targetQty.coerceIn(0.01, 1_000_000.0),
+                    "producedQty" to line.producedQty.coerceIn(0.0, 1_000_000.0),
+                    "unit" to line.unit.trim().ifBlank { "pcs" }.take(20)
+                )
+            }
             docRef.update(
                 mapOf(
                     "producedQty" to producedQty,
+                    "items" to itemsMap,
                     "status" to status.name,
+                    "deliveryId" to batch.deliveryId,
+                    "customerName" to batch.customerName,
+                    "customerPhone" to batch.customerPhone,
+                    "deliveryAddress" to batch.deliveryAddress,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -390,6 +634,170 @@ class DailyOpsRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun submitProductionToDelivery(
+        userId: String,
+        batch: ProductionBatch,
+        producedQty: Double,
+        updatedItems: List<ProductionLineItem>,
+        customerName: String,
+        customerPhone: String,
+        deliveryAddress: String,
+        driverName: String,
+        vehicleNote: String,
+        codAmount: Double,
+        deliveryFee: Double,
+        notes: String
+    ): Result<Unit> {
+        var docPath = "users/$userId/deliveries"
+        return try {
+            val uid = requireMatchingUser(userId)
+            require(batch.id.isNotBlank()) { "Production batch ID is required." }
+            require(producedQty > 0.0 && producedQty <= 1_000_000.0) {
+                "Produced quantity must be greater than 0 to send to delivery."
+            }
+            val cleanCustomer = customerName.trim().take(80)
+            require(cleanCustomer.isNotEmpty()) { "Customer / Recipient name is required for delivery." }
+            val cleanPhone = customerPhone.trim().take(30)
+            val cleanAddress = deliveryAddress.trim().take(200)
+            val cleanDriver = driverName.trim().take(60)
+            val cleanVehicle = vehicleNote.trim().take(60)
+            val cleanNotes = notes.trim().take(300)
+            val cleanCod = codAmount.coerceIn(0.0, 100_000_000.0)
+            val cleanFee = deliveryFee.coerceIn(0.0, 1_000_000.0)
+
+            val summaryItems = updatedItems.filter { it.producedQty > 0.0 }
+            val itemsSummary = if (summaryItems.isNotEmpty()) {
+                summaryItems.joinToString(", ") {
+                    "${DateKeyUtils.formatQty(it.producedQty)} ${it.unit} ${it.itemName}"
+                }.take(200)
+            } else {
+                "${DateKeyUtils.formatQty(producedQty)} ${batch.unit} ${batch.productName}".take(200)
+            }
+
+            val itemsMap = updatedItems.take(50).map { line ->
+                mapOf(
+                    "itemName" to line.itemName.trim().take(100),
+                    "targetQty" to line.targetQty.coerceIn(0.01, 1_000_000.0),
+                    "producedQty" to line.producedQty.coerceIn(0.0, 1_000_000.0),
+                    "unit" to line.unit.trim().ifBlank { "pcs" }.take(20)
+                )
+            }
+
+            val userDoc = db.collection("users").document(uid)
+            val deliveriesCol = userDoc.collection("deliveries")
+            val existingDeliveryDoc = if (batch.deliveryId.isNotBlank()) {
+                deliveriesCol.document(batch.deliveryId).get().await()
+            } else {
+                null
+            }
+            val delivRef = if (existingDeliveryDoc != null && existingDeliveryDoc.exists()) {
+                existingDeliveryDoc.reference
+            } else {
+                deliveriesCol.document()
+            }
+            docPath = delivRef.path
+
+            val orderDoc = if (batch.orderId.isNotBlank()) {
+                userDoc.collection("orders").document(batch.orderId).get().await()
+            } else {
+                null
+            }
+
+            val newProdStatus = if (producedQty >= batch.targetQty) {
+                ProductionStatus.COMPLETED
+            } else {
+                ProductionStatus.IN_PROGRESS
+            }
+
+            val writeBatch = db.batch()
+            if (existingDeliveryDoc != null && existingDeliveryDoc.exists()) {
+                val existingDelivStatus = existingDeliveryDoc.getString("status") ?: DeliveryStatus.PENDING.name
+                writeBatch.update(
+                    delivRef,
+                    mapOf(
+                        "dateKey" to batch.dateKey,
+                        "orderId" to batch.orderId,
+                        "productionId" to batch.id,
+                        "customerName" to cleanCustomer,
+                        "customerPhone" to cleanPhone,
+                        "deliveryAddress" to cleanAddress,
+                        "itemsSummary" to itemsSummary,
+                        "driverName" to cleanDriver,
+                        "vehicleNote" to cleanVehicle,
+                        "codAmount" to cleanCod,
+                        "deliveryFee" to cleanFee,
+                        "notes" to cleanNotes,
+                        "status" to existingDelivStatus,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else {
+                writeBatch.set(
+                    delivRef,
+                    mapOf(
+                        "userId" to uid,
+                        "dateKey" to batch.dateKey,
+                        "orderId" to batch.orderId,
+                        "productionId" to batch.id,
+                        "customerName" to cleanCustomer,
+                        "customerPhone" to cleanPhone,
+                        "deliveryAddress" to cleanAddress,
+                        "itemsSummary" to itemsSummary,
+                        "driverName" to cleanDriver,
+                        "vehicleNote" to cleanVehicle,
+                        "codAmount" to cleanCod,
+                        "deliveryFee" to cleanFee,
+                        "notes" to cleanNotes,
+                        "status" to DeliveryStatus.PENDING.name,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            val prodRef = userDoc.collection("productions").document(batch.id)
+            writeBatch.update(
+                prodRef,
+                mapOf(
+                    "producedQty" to producedQty,
+                    "items" to itemsMap,
+                    "status" to newProdStatus.name,
+                    "deliveryId" to delivRef.id,
+                    "customerName" to cleanCustomer,
+                    "customerPhone" to cleanPhone,
+                    "deliveryAddress" to cleanAddress,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+
+            if (orderDoc != null && orderDoc.exists()) {
+                val currentOrderStatus = orderDoc.getString("status") ?: OrderStatus.PENDING.name
+                if (currentOrderStatus != OrderStatus.CANCELLED.name && currentOrderStatus != "DELIVERED") {
+                    val nextOrderStatus = if (newProdStatus == ProductionStatus.COMPLETED) {
+                        OrderStatus.READY.name
+                    } else {
+                        OrderStatus.IN_PRODUCTION.name
+                    }
+                    writeBatch.update(
+                        orderDoc.reference,
+                        mapOf(
+                            "status" to nextOrderStatus,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
+
+            writeBatch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
             Result.failure(e)
         }
     }
@@ -411,13 +819,11 @@ class DailyOpsRepository(
         }
     }
 
-    // --- Delivery Records CRUD ---
+    // --- Delivery Records Updates (Entries are Auto-Created from Production) ---
 
-    suspend fun saveDelivery(
+    suspend fun updateExistingDelivery(
         userId: String,
-        existingDeliveryId: String?,
-        dateKey: String,
-        orderId: String,
+        delivery: DeliveryRecord,
         customerName: String,
         customerPhone: String,
         deliveryAddress: String,
@@ -429,77 +835,42 @@ class DailyOpsRepository(
         notes: String,
         status: DeliveryStatus
     ): Result<Unit> {
-        var docPath = "users/$userId/deliveries"
+        var docPath = "users/$userId/deliveries/${delivery.id}"
         return try {
             val uid = requireMatchingUser(userId)
-            validateDateKey(dateKey)
-            val cleanOrderId = orderId.trim().take(128)
+            require(delivery.id.isNotBlank()) { "Delivery ID is required." }
             val cleanCustomer = customerName.trim().take(80)
             val cleanPhone = customerPhone.trim().take(30)
             val cleanAddress = deliveryAddress.trim().take(200)
             val cleanItems = itemsSummary.trim().take(200)
-            val cleanDriver = driverName.trim().take(60)
-            val cleanVehicle = vehicleNote.trim().take(60)
-            val cleanNotes = notes.trim().take(300)
-
             require(cleanCustomer.isNotEmpty()) { "Recipient name is required." }
-            require(cleanAddress.isNotEmpty()) { "Delivery address is required." }
             require(cleanItems.isNotEmpty()) { "Items summary is required." }
-            require(codAmount >= 0.0 && codAmount <= 100_000_000.0) { "COD amount is out of range." }
-            require(deliveryFee >= 0.0 && deliveryFee <= 1_000_000.0) { "Delivery fee is out of range." }
 
-            val col = db.collection("users").document(uid).collection("deliveries")
-            if (existingDeliveryId.isNullOrBlank()) {
-                val docRef = col.document()
-                docPath = docRef.path
-                val payload = mapOf(
-                    "userId" to uid,
-                    "dateKey" to dateKey,
-                    "orderId" to cleanOrderId,
+            val docRef = db.collection("users").document(uid).collection("deliveries").document(delivery.id)
+            docPath = docRef.path
+            docRef.update(
+                mapOf(
+                    "dateKey" to delivery.dateKey,
+                    "orderId" to delivery.orderId,
+                    "productionId" to delivery.productionId,
                     "customerName" to cleanCustomer,
                     "customerPhone" to cleanPhone,
                     "deliveryAddress" to cleanAddress,
                     "itemsSummary" to cleanItems,
-                    "driverName" to cleanDriver,
-                    "vehicleNote" to cleanVehicle,
-                    "codAmount" to codAmount,
-                    "deliveryFee" to deliveryFee,
-                    "notes" to cleanNotes,
+                    "driverName" to driverName.trim().take(60),
+                    "vehicleNote" to vehicleNote.trim().take(60),
+                    "codAmount" to codAmount.coerceIn(0.0, 100_000_000.0),
+                    "deliveryFee" to deliveryFee.coerceIn(0.0, 1_000_000.0),
+                    "notes" to notes.trim().take(300),
                     "status" to status.name,
-                    "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                docRef.set(payload).await()
-            } else {
-                val docRef = col.document(existingDeliveryId)
-                docPath = docRef.path
-                docRef.update(
-                    mapOf(
-                        "dateKey" to dateKey,
-                        "orderId" to cleanOrderId,
-                        "customerName" to cleanCustomer,
-                        "customerPhone" to cleanPhone,
-                        "deliveryAddress" to cleanAddress,
-                        "itemsSummary" to cleanItems,
-                        "driverName" to cleanDriver,
-                        "vehicleNote" to cleanVehicle,
-                        "codAmount" to codAmount,
-                        "deliveryFee" to deliveryFee,
-                        "notes" to cleanNotes,
-                        "status" to status.name,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-            }
+            ).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(
-                e,
-                if (existingDeliveryId.isNullOrBlank()) OperationType.CREATE else OperationType.UPDATE,
-                docPath
-            )
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
             Result.failure(e)
         }
     }

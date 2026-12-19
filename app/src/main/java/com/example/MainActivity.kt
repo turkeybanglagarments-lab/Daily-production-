@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -12,20 +13,23 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Factory
 import androidx.compose.material.icons.filled.LocalShipping
+import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Factory
 import androidx.compose.material.icons.outlined.LocalShipping
+import androidx.compose.material.icons.outlined.People
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FloatingActionButton
@@ -33,11 +37,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -51,9 +58,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -61,31 +70,48 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.ai.configureAppCheck
 import com.example.auth.signOut
 import com.example.data.model.CustomerOrder
+import com.example.data.model.CustomerProfile
 import com.example.data.model.DeliveryRecord
 import com.example.data.model.DeliveryStatus
 import com.example.data.model.ProductionBatch
-import com.example.data.model.ProductionStatus
 import com.example.data.repository.DailyOpsRepository
 import com.example.ui.components.DailyOpsTopHeader
 import com.example.ui.components.DateNavigatorBar
 import com.example.ui.components.SearchFieldBar
+import com.example.ui.components.SpaceCyberBackdrop
+import com.example.ui.components.VaultSecurityPrefs
+import com.example.ui.screens.AiToolsDashboardScreen
 import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.CustomersScreen
 import com.example.ui.screens.DeliveryScreen
 import com.example.ui.screens.OrdersScreen
 import com.example.ui.screens.OverviewScreen
 import com.example.ui.screens.ProductionScreen
+import com.example.ui.screens.ReportsScreen
+import com.example.ui.screens.SecurityScannerScreen
+import com.example.ui.sheets.CustomerEditorSheet
 import com.example.ui.sheets.DeliveryEditorSheet
 import com.example.ui.sheets.OrderEditorSheet
 import com.example.ui.sheets.ProductionEditorSheet
+import com.example.ui.sheets.SubmitProductionToDeliverySheet
+import com.example.ui.theme.CosmicNavySurface
 import com.example.ui.theme.DailyOpsTheme
+import com.example.ui.theme.DeepNavyBg
+import com.example.ui.theme.GlassNavyElevated
+import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.TextIcePrimary
+import com.example.ui.theme.TextNebulaMuted
+import com.example.ui.viewmodel.DailyOpsDashboardUi
 import com.example.ui.viewmodel.DailyOpsViewModel
 import com.example.ui.viewmodel.UiState
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.launch
 
 private enum class DailyOpsTab(
     val label: String,
@@ -96,21 +122,36 @@ private enum class DailyOpsTab(
     OVERVIEW("Today", Icons.Filled.Dashboard, Icons.Outlined.Dashboard, "tab_overview"),
     ORDERS("Orders", Icons.AutoMirrored.Filled.ReceiptLong, Icons.AutoMirrored.Outlined.ReceiptLong, "tab_orders"),
     PRODUCTION("Production", Icons.Filled.Factory, Icons.Outlined.Factory, "tab_production"),
-    DELIVERY("Delivery", Icons.Filled.LocalShipping, Icons.Outlined.LocalShipping, "tab_delivery")
+    DELIVERY("Delivery", Icons.Filled.LocalShipping, Icons.Outlined.LocalShipping, "tab_delivery"),
+    CUSTOMERS("Customers", Icons.Filled.People, Icons.Outlined.People, "tab_customers")
+}
+
+private enum class OverlayHub {
+    NONE,
+    REPORTS,
+    AI_TOOLS,
+    SECURITY_VAULT
 }
 
 private sealed interface ActiveEditor {
-    data class Order(val existing: CustomerOrder? = null) : ActiveEditor
-    data class Production(val existing: ProductionBatch? = null) : ActiveEditor
-    data class Delivery(
-        val existing: DeliveryRecord? = null,
-        val prefillOrder: CustomerOrder? = null
+    data class Order(
+        val existing: CustomerOrder? = null,
+        val prefillCustomer: CustomerProfile? = null
     ) : ActiveEditor
+
+    data class Production(val existing: ProductionBatch? = null) : ActiveEditor
+    data class SubmitToDelivery(val batch: ProductionBatch) : ActiveEditor
+    data class Delivery(val existing: DeliveryRecord) : ActiveEditor
+    data class Customer(val existing: CustomerProfile? = null) : ActiveEditor
 }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // STEP 1: Configure App Check with launch intent before UI, ViewModels, or Firebase operations.
+        configureAppCheck(this, intent)
+
         enableEdgeToEdge()
         setContent {
             DailyOpsTheme {
@@ -161,6 +202,9 @@ private fun DailyOpsMainFeature(
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
+    var isVaultLocked by rememberSaveable { mutableStateOf(VaultSecurityPrefs.isLockEnabled(context)) }
+    var activeOverlay by rememberSaveable { mutableStateOf(OverlayHub.NONE) }
+
     val viewModel: DailyOpsViewModel = viewModel(
         key = currentUserId,
         factory = viewModelFactory {
@@ -185,231 +229,358 @@ private fun DailyOpsMainFeature(
         }
     }
 
+    if (isVaultLocked) {
+        SpaceCyberBackdrop {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = 24.dp, bottom = 16.dp)
+                    .navigationBarsPadding()
+            ) {
+                SecurityScannerScreen(
+                    isLockGate = true,
+                    onUnlocked = { isVaultLocked = false },
+                    onBackToHome = { isVaultLocked = false }
+                )
+            }
+        }
+        return
+    }
+
     var currentTab by rememberSaveable { mutableStateOf(DailyOpsTab.OVERVIEW) }
     var activeEditor by remember { mutableStateOf<ActiveEditor?>(null) }
 
-    if (currentTab != DailyOpsTab.OVERVIEW) {
-        BackHandler {
-            currentTab = DailyOpsTab.OVERVIEW
-        }
+    if (activeOverlay != OverlayHub.NONE) {
+        BackHandler { activeOverlay = OverlayHub.NONE }
+    } else if (currentTab != DailyOpsTab.OVERVIEW) {
+        BackHandler { currentTab = DailyOpsTab.OVERVIEW }
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useNavRail = maxWidth >= 600.dp
+    SpaceCyberBackdrop {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val useNavRail = maxWidth >= 600.dp
 
-        Scaffold(
-            contentWindowInsets = WindowInsets.safeDrawing,
-            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-            bottomBar = {
-                if (!useNavRail) {
-                    NavigationBar {
-                        DailyOpsTab.entries.forEach { tab ->
-                            val selected = currentTab == tab
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { currentTab = tab },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = tab.label
+            Scaffold(
+                containerColor = Color.Transparent,
+                contentWindowInsets = WindowInsets.safeDrawing,
+                snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                bottomBar = {
+                    if (!useNavRail && activeOverlay == OverlayHub.NONE) {
+                        Surface(
+                            color = CosmicNavySurface.copy(alpha = 0.94f),
+                            border = BorderStroke(1.dp, GlassNavyElevated),
+                            shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+                            modifier = Modifier.navigationBarsPadding()
+                        ) {
+                            NavigationBar(
+                                containerColor = Color.Transparent,
+                                tonalElevation = 0.dp
+                            ) {
+                                DailyOpsTab.entries.forEach { tab ->
+                                    val selected = currentTab == tab
+                                    NavigationBarItem(
+                                        selected = selected,
+                                        onClick = { currentTab = tab },
+                                        icon = {
+                                            Icon(
+                                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                contentDescription = tab.label
+                                            )
+                                        },
+                                        label = {
+                                            Text(
+                                                text = tab.label,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
+                                        colors = NavigationBarItemDefaults.colors(
+                                            selectedIconColor = NeonCyan,
+                                            selectedTextColor = NeonCyan,
+                                            indicatorColor = NeonCyan.copy(alpha = 0.16f),
+                                            unselectedIconColor = TextNebulaMuted,
+                                            unselectedTextColor = TextNebulaMuted
+                                        ),
+                                        modifier = Modifier.testTag(tab.testTag)
                                     )
-                                },
-                                label = { Text(tab.label) },
-                                modifier = Modifier.testTag(tab.testTag)
-                            )
-                        }
-                    }
-                }
-            },
-            floatingActionButton = {
-                FloatingActionButton(
-                    onClick = {
-                        activeEditor = when (currentTab) {
-                            DailyOpsTab.OVERVIEW, DailyOpsTab.ORDERS -> ActiveEditor.Order()
-                            DailyOpsTab.PRODUCTION -> ActiveEditor.Production()
-                            DailyOpsTab.DELIVERY -> ActiveEditor.Delivery()
-                        }
-                    },
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.testTag("main_fab_add")
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Add,
-                        contentDescription = when (currentTab) {
-                            DailyOpsTab.PRODUCTION -> "Add production batch"
-                            DailyOpsTab.DELIVERY -> "Schedule delivery"
-                            else -> "Add customer order"
-                        }
-                    )
-                }
-            }
-        ) { innerPadding ->
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-            ) {
-                if (useNavRail) {
-                    NavigationRail(modifier = Modifier.fillMaxHeight()) {
-                        DailyOpsTab.entries.forEach { tab ->
-                            val selected = currentTab == tab
-                            NavigationRailItem(
-                                selected = selected,
-                                onClick = { currentTab = tab },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = tab.label
-                                    )
-                                },
-                                label = { Text(tab.label) },
-                                modifier = Modifier.testTag(tab.testTag)
-                            )
-                        }
-                    }
-                }
-
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.TopCenter
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .widthIn(max = 840.dp)
-                            .fillMaxSize()
-                    ) {
-                        DailyOpsTopHeader(
-                            userEmail = userEmail,
-                            userName = userName,
-                            onSignOutConfirmed = {
-                                signOut(credentialManager = credentialManager, scope = scope)
-                            }
-                        )
-
-                        when (val state = dashboardState) {
-                            is UiState.Loading -> {
-                                Box(
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    CircularProgressIndicator()
                                 }
                             }
+                        }
+                    }
+                },
+                floatingActionButton = {
+                    if (activeOverlay == OverlayHub.NONE && currentTab != DailyOpsTab.DELIVERY) {
+                        FloatingActionButton(
+                            onClick = {
+                                activeEditor = when (currentTab) {
+                                    DailyOpsTab.OVERVIEW, DailyOpsTab.ORDERS -> ActiveEditor.Order()
+                                    DailyOpsTab.PRODUCTION -> ActiveEditor.Production()
+                                    DailyOpsTab.CUSTOMERS -> ActiveEditor.Customer()
+                                    DailyOpsTab.DELIVERY -> null
+                                }
+                            },
+                            containerColor = NeonCyan,
+                            contentColor = DeepNavyBg,
+                            modifier = Modifier.testTag("main_fab_add")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Add,
+                                contentDescription = when (currentTab) {
+                                    DailyOpsTab.PRODUCTION -> "Add production batch"
+                                    DailyOpsTab.CUSTOMERS -> "Add customer"
+                                    else -> "Add customer order"
+                                }
+                            )
+                        }
+                    }
+                }
+            ) { innerPadding ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    if (useNavRail && activeOverlay == OverlayHub.NONE) {
+                        NavigationRail(
+                            containerColor = CosmicNavySurface.copy(alpha = 0.92f),
+                            modifier = Modifier.fillMaxHeight()
+                        ) {
+                            DailyOpsTab.entries.forEach { tab ->
+                                val selected = currentTab == tab
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = { currentTab = tab },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = tab.label
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = tab.label,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    colors = NavigationRailItemDefaults.colors(
+                                        selectedIconColor = NeonCyan,
+                                        selectedTextColor = NeonCyan,
+                                        indicatorColor = NeonCyan.copy(alpha = 0.16f),
+                                        unselectedIconColor = TextNebulaMuted,
+                                        unselectedTextColor = TextNebulaMuted
+                                    ),
+                                    modifier = Modifier.testTag(tab.testTag)
+                                )
+                            }
+                        }
+                    }
 
-                            is UiState.Error -> {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(24.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Text(
-                                            text = "Could not load daily records",
-                                            style = MaterialTheme.typography.titleMedium
-                                        )
-                                        Text(
-                                            text = state.message,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(top = 6.dp, bottom = 14.dp)
-                                        )
-                                        Button(onClick = { viewModel.shiftDate(0) }) {
-                                            Text("Retry")
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.TopCenter
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .widthIn(max = 840.dp)
+                                .fillMaxSize()
+                        ) {
+                            DailyOpsTopHeader(
+                                userEmail = userEmail,
+                                userName = userName,
+                                onOpenReports = { activeOverlay = OverlayHub.REPORTS },
+                                onOpenAiHub = { activeOverlay = OverlayHub.AI_TOOLS },
+                                onOpenSecurityVault = { activeOverlay = OverlayHub.SECURITY_VAULT },
+                                onSignOutConfirmed = {
+                                    signOut(credentialManager = credentialManager, scope = scope)
+                                }
+                            )
+
+                            when (activeOverlay) {
+                                OverlayHub.REPORTS -> {
+                                    val data = (dashboardState as? UiState.Success)?.data ?: DailyOpsDashboardUi()
+                                    ReportsScreen(
+                                        dashboard = data,
+                                        onShowMessage = { msg ->
+                                            scope.launch { snackbarHostState.showSnackbar(msg) }
+                                        },
+                                        onBackToHome = {
+                                            activeOverlay = OverlayHub.NONE
+                                            currentTab = DailyOpsTab.OVERVIEW
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+
+                                OverlayHub.SECURITY_VAULT -> {
+                                    SecurityScannerScreen(
+                                        isLockGate = false,
+                                        onUnlocked = {},
+                                        onBackToHome = {
+                                            activeOverlay = OverlayHub.NONE
+                                            currentTab = DailyOpsTab.OVERVIEW
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+
+                                OverlayHub.AI_TOOLS -> {
+                                    val data = (dashboardState as? UiState.Success)?.data ?: DailyOpsDashboardUi()
+                                    AiToolsDashboardScreen(
+                                        dashboard = data,
+                                        onBackToHome = {
+                                            activeOverlay = OverlayHub.NONE
+                                            currentTab = DailyOpsTab.OVERVIEW
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+
+                                OverlayHub.NONE -> {
+                                    when (val state = dashboardState) {
+                                        is UiState.Loading -> {
+                                            Box(
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                CircularProgressIndicator(color = NeonCyan)
+                                            }
+                                        }
+
+                                        is UiState.Error -> {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .padding(24.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                    Text(
+                                                        text = "Could not load daily records",
+                                                        style = MaterialTheme.typography.titleMedium,
+                                                        color = TextIcePrimary
+                                                    )
+                                                    Text(
+                                                        text = state.message,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = TextNebulaMuted,
+                                                        modifier = Modifier.padding(top = 6.dp, bottom = 14.dp)
+                                                    )
+                                                    Button(onClick = { viewModel.shiftDate(0) }) {
+                                                        Text("Retry")
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        is UiState.Success -> {
+                                            val data = state.data
+                                            if (currentTab != DailyOpsTab.CUSTOMERS) {
+                                                DateNavigatorBar(
+                                                    selectedDateKey = data.selectedDateKey,
+                                                    showAllDates = data.showAllDates,
+                                                    onPreviousDay = { viewModel.shiftDate(-1) },
+                                                    onNextDay = { viewModel.shiftDate(1) },
+                                                    onDateSelected = { viewModel.selectDate(it) },
+                                                    onToggleAllDates = { viewModel.toggleShowAllDates() }
+                                                )
+                                            }
+
+                                            if (currentTab != DailyOpsTab.OVERVIEW) {
+                                                SearchFieldBar(
+                                                    query = data.searchQuery,
+                                                    placeholder = when (currentTab) {
+                                                        DailyOpsTab.ORDERS -> "Search customer, item, phone..."
+                                                        DailyOpsTab.PRODUCTION -> "Search product, order, batch..."
+                                                        DailyOpsTab.DELIVERY -> "Search recipient, driver, address..."
+                                                        DailyOpsTab.CUSTOMERS -> "Search customer name, phone, address..."
+                                                        DailyOpsTab.OVERVIEW -> ""
+                                                    },
+                                                    onQueryChange = { viewModel.updateSearchQuery(it) }
+                                                )
+                                            }
+
+                                            when (currentTab) {
+                                                DailyOpsTab.OVERVIEW -> OverviewScreen(
+                                                    dashboard = data,
+                                                    onAddOrderClick = { activeEditor = ActiveEditor.Order() },
+                                                    onAddProductionClick = { activeEditor = ActiveEditor.Production() },
+                                                    onAddCustomerClick = { activeEditor = ActiveEditor.Customer() },
+                                                    onOpenReports = { activeOverlay = OverlayHub.REPORTS },
+                                                    onOpenAiHub = { activeOverlay = OverlayHub.AI_TOOLS },
+                                                    onOpenSecurityVault = { activeOverlay = OverlayHub.SECURITY_VAULT },
+                                                    onNavigateOrders = { currentTab = DailyOpsTab.ORDERS },
+                                                    onNavigateProduction = { currentTab = DailyOpsTab.PRODUCTION },
+                                                    onNavigateDelivery = { currentTab = DailyOpsTab.DELIVERY },
+                                                    onSubmitProductionToDelivery = { batch ->
+                                                        activeEditor = ActiveEditor.SubmitToDelivery(batch)
+                                                    },
+                                                    onStepProduction = { batch, delta ->
+                                                        viewModel.stepProductionQty(batch, delta)
+                                                    },
+                                                    onMarkDelivered = { delivery ->
+                                                        viewModel.updateDeliveryStatus(delivery, DeliveryStatus.DELIVERED)
+                                                    },
+                                                    modifier = Modifier.weight(1f)
+                                                )
+
+                                                DailyOpsTab.ORDERS -> OrdersScreen(
+                                                    orders = data.orders,
+                                                    showDateBadge = data.showAllDates,
+                                                    onAddOrder = { activeEditor = ActiveEditor.Order() },
+                                                    onEditOrder = { order -> activeEditor = ActiveEditor.Order(existing = order) },
+                                                    onUpdateOrderStatus = { order, status, pay ->
+                                                        viewModel.updateOrderStatus(order, status, pay)
+                                                    },
+                                                    onDeleteOrder = { orderId -> viewModel.deleteOrder(orderId) },
+                                                    modifier = Modifier.weight(1f)
+                                                )
+
+                                                DailyOpsTab.PRODUCTION -> ProductionScreen(
+                                                    batches = data.productions,
+                                                    customerPrevDueMap = data.customerPrevDueMap,
+                                                    showDateBadge = data.showAllDates,
+                                                    onAddBatch = { activeEditor = ActiveEditor.Production() },
+                                                    onEditBatch = { batch -> activeEditor = ActiveEditor.Production(batch) },
+                                                    onStepBatch = { batch, delta ->
+                                                        viewModel.stepProductionQty(batch, delta)
+                                                    },
+                                                    onSubmitToDelivery = { batch ->
+                                                        activeEditor = ActiveEditor.SubmitToDelivery(batch)
+                                                    },
+                                                    onDeleteBatch = { batchId -> viewModel.deleteProduction(batchId) },
+                                                    modifier = Modifier.weight(1f)
+                                                )
+
+                                                DailyOpsTab.DELIVERY -> DeliveryScreen(
+                                                    deliveries = data.deliveries,
+                                                    showDateBadge = data.showAllDates,
+                                                    onGoToProduction = { currentTab = DailyOpsTab.PRODUCTION },
+                                                    onEditDelivery = { delivery -> activeEditor = ActiveEditor.Delivery(delivery) },
+                                                    onUpdateStatus = { delivery, status ->
+                                                        viewModel.updateDeliveryStatus(delivery, status)
+                                                    },
+                                                    onDeleteDelivery = { deliveryId -> viewModel.deleteDelivery(deliveryId) },
+                                                    modifier = Modifier.weight(1f)
+                                                )
+
+                                                DailyOpsTab.CUSTOMERS -> CustomersScreen(
+                                                    customers = data.customers,
+                                                    onAddCustomer = { activeEditor = ActiveEditor.Customer() },
+                                                    onEditCustomer = { customer -> activeEditor = ActiveEditor.Customer(customer) },
+                                                    onCreateOrderForCustomer = { customer ->
+                                                        activeEditor = ActiveEditor.Order(prefillCustomer = customer)
+                                                    },
+                                                    onDeleteCustomer = { customerId -> viewModel.deleteCustomer(customerId) },
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
-
-                            is UiState.Success -> {
-                                val data = state.data
-                                DateNavigatorBar(
-                                    selectedDateKey = data.selectedDateKey,
-                                    showAllDates = data.showAllDates,
-                                    onPreviousDay = { viewModel.shiftDate(-1) },
-                                    onNextDay = { viewModel.shiftDate(1) },
-                                    onDateSelected = { viewModel.selectDate(it) },
-                                    onToggleAllDates = { viewModel.toggleShowAllDates() }
-                                )
-
-                                if (currentTab != DailyOpsTab.OVERVIEW) {
-                                    SearchFieldBar(
-                                        query = data.searchQuery,
-                                        placeholder = when (currentTab) {
-                                            DailyOpsTab.ORDERS -> "Search customer, item, phone..."
-                                            DailyOpsTab.PRODUCTION -> "Search product, batch, supervisor..."
-                                            DailyOpsTab.DELIVERY -> "Search recipient, driver, address..."
-                                            DailyOpsTab.OVERVIEW -> ""
-                                        },
-                                        onQueryChange = { viewModel.updateSearchQuery(it) }
-                                    )
-                                }
-
-                                when (currentTab) {
-                                    DailyOpsTab.OVERVIEW -> OverviewScreen(
-                                        dashboard = data,
-                                        onAddOrderClick = { activeEditor = ActiveEditor.Order() },
-                                        onAddProductionClick = { activeEditor = ActiveEditor.Production() },
-                                        onAddDeliveryClick = { activeEditor = ActiveEditor.Delivery() },
-                                        onNavigateOrders = { currentTab = DailyOpsTab.ORDERS },
-                                        onNavigateProduction = { currentTab = DailyOpsTab.PRODUCTION },
-                                        onNavigateDelivery = { currentTab = DailyOpsTab.DELIVERY },
-                                        onDispatchOrder = { order ->
-                                            activeEditor = ActiveEditor.Delivery(prefillOrder = order)
-                                        },
-                                        onStepProduction = { batch, delta ->
-                                            viewModel.stepProductionQty(batch, delta)
-                                        },
-                                        onMarkDelivered = { delivery ->
-                                            viewModel.updateDeliveryStatus(delivery, DeliveryStatus.DELIVERED)
-                                        },
-                                        modifier = Modifier.weight(1f)
-                                    )
-
-                                    DailyOpsTab.ORDERS -> OrdersScreen(
-                                        orders = data.orders,
-                                        showDateBadge = data.showAllDates,
-                                        onAddOrder = { activeEditor = ActiveEditor.Order() },
-                                        onEditOrder = { order -> activeEditor = ActiveEditor.Order(order) },
-                                        onUpdateOrderStatus = { order, status, pay ->
-                                            viewModel.updateOrderStatus(order, status, pay)
-                                        },
-                                        onDispatchOrder = { order ->
-                                            activeEditor = ActiveEditor.Delivery(prefillOrder = order)
-                                        },
-                                        onDeleteOrder = { orderId -> viewModel.deleteOrder(orderId) },
-                                        modifier = Modifier.weight(1f)
-                                    )
-
-                                    DailyOpsTab.PRODUCTION -> ProductionScreen(
-                                        batches = data.productions,
-                                        showDateBadge = data.showAllDates,
-                                        onAddBatch = { activeEditor = ActiveEditor.Production() },
-                                        onEditBatch = { batch -> activeEditor = ActiveEditor.Production(batch) },
-                                        onStepBatch = { batch, delta ->
-                                            viewModel.stepProductionQty(batch, delta)
-                                        },
-                                        onMarkCompleted = { batch ->
-                                            viewModel.updateProductionStatus(batch, ProductionStatus.COMPLETED)
-                                        },
-                                        onDeleteBatch = { batchId -> viewModel.deleteProduction(batchId) },
-                                        modifier = Modifier.weight(1f)
-                                    )
-
-                                    DailyOpsTab.DELIVERY -> DeliveryScreen(
-                                        deliveries = data.deliveries,
-                                        showDateBadge = data.showAllDates,
-                                        onAddDelivery = { activeEditor = ActiveEditor.Delivery() },
-                                        onEditDelivery = { delivery -> activeEditor = ActiveEditor.Delivery(delivery) },
-                                        onUpdateStatus = { delivery, status ->
-                                            viewModel.updateDeliveryStatus(delivery, status)
-                                        },
-                                        onDeleteDelivery = { deliveryId -> viewModel.deleteDelivery(deliveryId) },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                            }
                         }
                     }
                 }
@@ -417,32 +588,37 @@ private fun DailyOpsMainFeature(
         }
     }
 
-    val currentDateKey = (dashboardState as? UiState.Success)?.data?.selectedDateKey
+    val successData = (dashboardState as? UiState.Success)?.data
+    val currentDateKey = successData?.selectedDateKey
         ?: viewModel.selectedDateKey.collectAsStateWithLifecycle().value
+    val savedCustomers = successData?.allCustomers.orEmpty()
 
     when (val editor = activeEditor) {
         is ActiveEditor.Order -> {
             OrderEditorSheet(
                 existingOrder = editor.existing,
+                prefillCustomer = editor.prefillCustomer,
+                savedCustomers = savedCustomers,
                 defaultDateKey = currentDateKey,
                 isSaving = isSaving,
                 onDismiss = { activeEditor = null },
-                onSave = { dateKey, customerName, customerPhone, itemName, quantity, unit,
-                           unitPrice, totalAmount, deliveryAddress, notes, status, paymentStatus ->
+                onSave = { dateKey, customerId, customerName, customerPhone, items,
+                           totalAmount, paidAmount, deliveryAddress, notes, status,
+                           paymentStatus, saveCustomerToDirectory ->
                     viewModel.saveOrder(
                         existingOrder = editor.existing,
                         dateKey = dateKey,
+                        customerId = customerId,
                         customerName = customerName,
                         customerPhone = customerPhone,
-                        itemName = itemName,
-                        quantity = quantity,
-                        unit = unit,
-                        unitPrice = unitPrice,
+                        items = items,
                         totalAmount = totalAmount,
+                        paidAmount = paidAmount,
                         deliveryAddress = deliveryAddress,
                         notes = notes,
                         status = status,
                         paymentStatus = paymentStatus,
+                        saveCustomerToDirectory = saveCustomerToDirectory,
                         onSaved = { activeEditor = null }
                     )
                 }
@@ -456,7 +632,7 @@ private fun DailyOpsMainFeature(
                 isSaving = isSaving,
                 onDismiss = { activeEditor = null },
                 onSave = { dateKey, productName, batchCode, targetQty, producedQty, unit,
-                           shiftOrLine, supervisor, rawMaterialNotes, status ->
+                           shiftOrLine, supervisor, rawMaterialNotes, status, items ->
                     viewModel.saveProduction(
                         existingBatch = editor.existing,
                         dateKey = dateKey,
@@ -469,7 +645,35 @@ private fun DailyOpsMainFeature(
                         supervisor = supervisor,
                         rawMaterialNotes = rawMaterialNotes,
                         status = status,
+                        items = items,
                         onSaved = { activeEditor = null }
+                    )
+                }
+            )
+        }
+
+        is ActiveEditor.SubmitToDelivery -> {
+            SubmitProductionToDeliverySheet(
+                batch = editor.batch,
+                savedCustomers = savedCustomers,
+                isSaving = isSaving,
+                onDismiss = { activeEditor = null },
+                onSubmit = { producedQty, updatedItems, customerName, customerPhone,
+                             deliveryAddress, driverName, vehicleNote, codAmount,
+                             deliveryFee, notes ->
+                    viewModel.submitProductionToDelivery(
+                        batch = editor.batch,
+                        producedQty = producedQty,
+                        updatedItems = updatedItems,
+                        customerName = customerName,
+                        customerPhone = customerPhone,
+                        deliveryAddress = deliveryAddress,
+                        driverName = driverName,
+                        vehicleNote = vehicleNote,
+                        codAmount = codAmount,
+                        deliveryFee = deliveryFee,
+                        notes = notes,
+                        onSubmitted = { activeEditor = null }
                     )
                 }
             )
@@ -478,16 +682,12 @@ private fun DailyOpsMainFeature(
         is ActiveEditor.Delivery -> {
             DeliveryEditorSheet(
                 existingDelivery = editor.existing,
-                prefillOrder = editor.prefillOrder,
-                defaultDateKey = currentDateKey,
                 isSaving = isSaving,
                 onDismiss = { activeEditor = null },
-                onSave = { dateKey, orderId, customerName, customerPhone, deliveryAddress,
-                           itemsSummary, driverName, vehicleNote, codAmount, deliveryFee, notes, status ->
-                    viewModel.saveDelivery(
-                        existingDelivery = editor.existing,
-                        dateKey = dateKey,
-                        orderId = orderId,
+                onSave = { customerName, customerPhone, deliveryAddress, itemsSummary,
+                           driverName, vehicleNote, codAmount, deliveryFee, notes, status ->
+                    viewModel.updateExistingDelivery(
+                        delivery = editor.existing,
                         customerName = customerName,
                         customerPhone = customerPhone,
                         deliveryAddress = deliveryAddress,
@@ -498,6 +698,24 @@ private fun DailyOpsMainFeature(
                         deliveryFee = deliveryFee,
                         notes = notes,
                         status = status,
+                        onSaved = { activeEditor = null }
+                    )
+                }
+            )
+        }
+
+        is ActiveEditor.Customer -> {
+            CustomerEditorSheet(
+                existingCustomer = editor.existing,
+                isSaving = isSaving,
+                onDismiss = { activeEditor = null },
+                onSave = { name, phone, address, notes ->
+                    viewModel.saveCustomer(
+                        existingCustomer = editor.existing,
+                        name = name,
+                        phone = phone,
+                        address = address,
+                        notes = notes,
                         onSaved = { activeEditor = null }
                     )
                 }

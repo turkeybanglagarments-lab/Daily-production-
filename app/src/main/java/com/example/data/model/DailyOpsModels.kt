@@ -14,18 +14,19 @@ enum class OrderStatus(val label: String) {
     PENDING("Pending"),
     IN_PRODUCTION("In Production"),
     READY("Ready"),
-    DELIVERED("Delivered"),
     CANCELLED("Cancelled");
 
     companion object {
-        fun fromRaw(raw: String): OrderStatus =
-            entries.firstOrNull { it.name == raw } ?: PENDING
+        fun fromRaw(raw: String): OrderStatus = when (raw) {
+            "DELIVERED" -> READY
+            else -> entries.firstOrNull { it.name == raw } ?: PENDING
+        }
     }
 }
 
 enum class PaymentStatus(val label: String) {
     UNPAID("Unpaid"),
-    PARTIAL("Partial"),
+    PARTIAL("Partial Paid"),
     PAID("Paid");
 
     companion object {
@@ -59,17 +60,52 @@ enum class DeliveryStatus(val label: String) {
 
 @Keep
 @IgnoreExtraProperties
-data class CustomerOrder(
+data class CustomerProfile(
     @DocumentId val id: String = "",
     val userId: String = "",
-    val dateKey: String = DateKeyUtils.todayKey(),
-    val customerName: String = "",
-    val customerPhone: String = "",
+    val name: String = "",
+    val phone: String = "",
+    val address: String = "",
+    val notes: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class OrderLineItem(
     val itemName: String = "",
     val quantity: Double = 1.0,
     val unit: String = "pcs",
     val unitPrice: Double = 0.0,
+    val lineTotal: Double = 0.0
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ProductionLineItem(
+    val itemName: String = "",
+    val targetQty: Double = 1.0,
+    val producedQty: Double = 0.0,
+    val unit: String = "pcs"
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CustomerOrder(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val dateKey: String = DateKeyUtils.todayKey(),
+    val customerId: String = "",
+    val customerName: String = "",
+    val customerPhone: String = "",
+    val itemName: String = "",
+    val items: List<OrderLineItem> = emptyList(),
+    val quantity: Double = 1.0,
+    val unit: String = "pcs",
+    val unitPrice: Double = 0.0,
     val totalAmount: Double = 0.0,
+    val paidAmount: Double = 0.0,
     val deliveryAddress: String = "",
     val notes: String = "",
     val status: String = OrderStatus.PENDING.name,
@@ -79,6 +115,33 @@ data class CustomerOrder(
 ) {
     val orderStatus: OrderStatus get() = OrderStatus.fromRaw(status)
     val paymentState: PaymentStatus get() = PaymentStatus.fromRaw(paymentStatus)
+
+    val effectiveItems: List<OrderLineItem>
+        get() = if (items.isNotEmpty()) {
+            items
+        } else if (itemName.isNotBlank()) {
+            listOf(
+                OrderLineItem(
+                    itemName = itemName,
+                    quantity = quantity,
+                    unit = unit,
+                    unitPrice = unitPrice,
+                    lineTotal = totalAmount
+                )
+            )
+        } else {
+            emptyList()
+        }
+
+    val effectivePaidAmount: Double
+        get() = when (paymentState) {
+            PaymentStatus.PAID -> if (paidAmount > 0.0) paidAmount.coerceAtMost(totalAmount) else totalAmount
+            PaymentStatus.UNPAID -> 0.0
+            PaymentStatus.PARTIAL -> paidAmount.coerceIn(0.0, totalAmount)
+        }
+
+    val dueAmount: Double
+        get() = (totalAmount - effectivePaidAmount).coerceAtLeast(0.0)
 }
 
 @Keep
@@ -87,7 +150,14 @@ data class ProductionBatch(
     @DocumentId val id: String = "",
     val userId: String = "",
     val dateKey: String = DateKeyUtils.todayKey(),
+    val orderId: String = "",
+    val customerName: String = "",
+    val customerPhone: String = "",
+    val deliveryAddress: String = "",
+    val codAmount: Double = 0.0,
+    val deliveryId: String = "",
     val productName: String = "",
+    val items: List<ProductionLineItem> = emptyList(),
     val batchCode: String = "",
     val targetQty: Double = 1.0,
     val producedQty: Double = 0.0,
@@ -102,6 +172,8 @@ data class ProductionBatch(
     val productionStatus: ProductionStatus get() = ProductionStatus.fromRaw(status)
     val progressFraction: Float
         get() = if (targetQty <= 0.0) 0f else (producedQty / targetQty).toFloat().coerceIn(0f, 1f)
+    val isLinkedToOrder: Boolean get() = orderId.isNotBlank()
+    val isSubmittedToDelivery: Boolean get() = deliveryId.isNotBlank()
 }
 
 @Keep
@@ -111,6 +183,7 @@ data class DeliveryRecord(
     val userId: String = "",
     val dateKey: String = DateKeyUtils.todayKey(),
     val orderId: String = "",
+    val productionId: String = "",
     val customerName: String = "",
     val customerPhone: String = "",
     val deliveryAddress: String = "",
@@ -132,6 +205,7 @@ data class DailySummary(
     val activeOrders: Int = 0,
     val readyOrders: Int = 0,
     val totalOrderValue: Double = 0.0,
+    val totalPaidValue: Double = 0.0,
     val paidOrdersCount: Int = 0,
     val totalBatches: Int = 0,
     val completedBatches: Int = 0,
@@ -140,10 +214,48 @@ data class DailySummary(
     val totalDeliveries: Int = 0,
     val outForDeliveryCount: Int = 0,
     val deliveredCount: Int = 0,
-    val pendingCodAmount: Double = 0.0
+    val pendingCodAmount: Double = 0.0,
+    val totalCustomers: Int = 0
 ) {
     val productionPercent: Int
         get() = if (totalTargetQty <= 0.0) 0 else ((totalProducedQty / totalTargetQty) * 100.0).toInt().coerceIn(0, 100)
+}
+
+data class PreviousCustomerDueItem(
+    val batchId: String,
+    val orderId: String,
+    val dateKey: String,
+    val productName: String,
+    val batchCode: String,
+    val targetQty: Double,
+    val producedQty: Double,
+    val remainingProductionQty: Double,
+    val unit: String,
+    val deliveryStatusLabel: String,
+    val codDueAmount: Double
+)
+
+data class CustomerProductionDueSummary(
+    val customerKey: String,
+    val customerDisplayName: String,
+    val totalCustomerBatches: Int,
+    val previousPendingCount: Int,
+    val previousTargetQty: Double,
+    val previousProducedQty: Double,
+    val previousRemainingProductionQty: Double,
+    val currentRemainingQty: Double,
+    val combinedRemainingQty: Double,
+    val previousUndeliveredItems: List<PreviousCustomerDueItem>,
+    val totalPendingCodDue: Double
+)
+
+object CustomerIdentityUtils {
+    fun normalizeKey(name: String, phone: String): String {
+        val digits = phone.filter { it.isDigit() }
+        if (digits.length >= 6) return "ph:$digits"
+        val cleanName = name.trim().lowercase().replace(Regex("\\s+"), " ")
+        return if (cleanName.isNotBlank()) "nm:$cleanName" else ""
+    }
 }
 
 object DateKeyUtils {
