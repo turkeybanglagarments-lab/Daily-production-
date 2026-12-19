@@ -16,8 +16,9 @@ android {
     applicationId = "com.aistudio.dailyops.krmtvq"
     minSdk = 24
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    val githubRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+    versionCode = if (githubRunNumber != null) 1 + githubRunNumber else 2
+    versionName = if (githubRunNumber != null) "1.0.$githubRunNumber" else "1.0.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
