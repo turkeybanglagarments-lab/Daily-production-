@@ -64,6 +64,7 @@ data class CustomerProfile(
     @DocumentId val id: String = "",
     val userId: String = "",
     val name: String = "",
+    val businessType: String = "",
     val phone: String = "",
     val address: String = "",
     val notes: String = "",
@@ -87,7 +88,8 @@ data class ProductionLineItem(
     val itemName: String = "",
     val targetQty: Double = 1.0,
     val producedQty: Double = 0.0,
-    val unit: String = "pcs"
+    val unit: String = "pcs",
+    val unitPrice: Double = 0.0
 )
 
 @Keep
@@ -155,6 +157,9 @@ data class ProductionBatch(
     val customerPhone: String = "",
     val deliveryAddress: String = "",
     val codAmount: Double = 0.0,
+    val unitPrice: Double = 0.0,
+    val orderTotalAmount: Double = 0.0,
+    val orderPaidAmount: Double = 0.0,
     val deliveryId: String = "",
     val productName: String = "",
     val items: List<ProductionLineItem> = emptyList(),
@@ -176,6 +181,45 @@ data class ProductionBatch(
     val isSubmittedToDelivery: Boolean get() = deliveryId.isNotBlank()
 }
 
+data class ProducedPriceBreakdown(
+    val producedValue: Double,
+    val advancePaid: Double,
+    val payableCod: Double
+)
+
+object ProductionPriceCalculator {
+    fun calculate(
+        batch: ProductionBatch,
+        producedQty: Double,
+        items: List<ProductionLineItem>
+    ): ProducedPriceBreakdown {
+        val safeQty = producedQty.coerceAtLeast(0.0)
+        val producedValue = when {
+            items.isNotEmpty() && items.any { it.unitPrice > 0.0 } -> {
+                items.sumOf { (it.producedQty.coerceAtLeast(0.0) * it.unitPrice.coerceAtLeast(0.0)) }
+            }
+            batch.unitPrice > 0.0 -> {
+                safeQty * batch.unitPrice
+            }
+            batch.orderTotalAmount > 0.0 && batch.targetQty > 0.0 -> {
+                (safeQty / batch.targetQty) * batch.orderTotalAmount
+            }
+            batch.codAmount > 0.0 && batch.targetQty > 0.0 -> {
+                (safeQty / batch.targetQty) * (batch.codAmount + batch.orderPaidAmount)
+            }
+            else -> 0.0
+        }.coerceAtLeast(0.0)
+
+        val advancePaid = batch.orderPaidAmount.coerceAtLeast(0.0)
+        val payableCod = (producedValue - advancePaid).coerceAtLeast(0.0)
+        return ProducedPriceBreakdown(
+            producedValue = producedValue,
+            advancePaid = advancePaid,
+            payableCod = payableCod
+        )
+    }
+}
+
 @Keep
 @IgnoreExtraProperties
 data class DeliveryRecord(
@@ -190,6 +234,7 @@ data class DeliveryRecord(
     val itemsSummary: String = "",
     val driverName: String = "",
     val vehicleNote: String = "",
+    val deliveryAmount: Double = 0.0,
     val codAmount: Double = 0.0,
     val deliveryFee: Double = 0.0,
     val notes: String = "",
@@ -198,6 +243,8 @@ data class DeliveryRecord(
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     val deliveryStatus: DeliveryStatus get() = DeliveryStatus.fromRaw(status)
+    val effectiveDeliveryAmount: Double
+        get() = if (deliveryAmount > 0.0) deliveryAmount else codAmount
 }
 
 data class DailySummary(

@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.CustomerProductionDueSummary
 import com.example.data.model.DateKeyUtils
 import com.example.data.model.ProductionBatch
+import com.example.data.model.ProductionPriceCalculator
 import com.example.data.model.ProductionStatus
 import com.example.ui.components.EmptyLedgerCard
 import com.example.ui.components.FuturisticGradientButton
@@ -311,12 +312,14 @@ private fun ProductionBatchCard(
 ) {
     val (bg, fg) = productionStatusColors(batch.productionStatus)
     val percent = (batch.progressFraction * 100).toInt()
+    val producedPrice = ProductionPriceCalculator.calculate(batch, batch.producedQty, batch.items)
     var expandPrevDue by remember(batch.id) { mutableStateOf(false) }
 
     GlassNeonCard(
         cornerRadius = 20.dp,
         borderStart = CyberPurple.copy(0.6f),
         borderEnd = NeonBlue.copy(0.55f),
+        onClick = onEdit,
         contentPadding = PaddingValues(14.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -578,13 +581,23 @@ private fun ProductionBatchCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Produced: ${DateKeyUtils.formatQty(batch.producedQty)} / ${DateKeyUtils.formatQty(batch.targetQty)} ${batch.unit}",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontFamily = JetBrainsMonoFamily,
-                    fontWeight = FontWeight.Bold,
-                    color = NeonCyan
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Produced: ${DateKeyUtils.formatQty(batch.producedQty)} / ${DateKeyUtils.formatQty(batch.targetQty)} ${batch.unit}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.Bold,
+                        color = NeonCyan
+                    )
+                    if (producedPrice.producedValue > 0.0) {
+                        Text(
+                            text = "Produced Value: ${DateKeyUtils.formatCurrency(producedPrice.producedValue)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFamily,
+                            color = PrestigeGold
+                        )
+                    }
+                }
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically

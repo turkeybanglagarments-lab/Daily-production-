@@ -311,15 +311,25 @@ private fun DeliveryRecordCard(
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (delivery.codAmount > 0.0) {
+                    if (delivery.effectiveDeliveryAmount > 0.0 || delivery.codAmount > 0.0) {
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "COD ${DateKeyUtils.formatCurrency(delivery.codAmount)}",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontFamily = JetBrainsMonoFamily,
-                            fontWeight = FontWeight.Bold,
-                            color = PrestigeGold
-                        )
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = "Amt ${DateKeyUtils.formatCurrency(delivery.effectiveDeliveryAmount)}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = PrestigeGold
+                            )
+                            if (delivery.codAmount > 0.0 && delivery.codAmount != delivery.effectiveDeliveryAmount) {
+                                Text(
+                                    text = "COD ${DateKeyUtils.formatCurrency(delivery.codAmount)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    color = NeonCyan
+                                )
+                            }
+                        }
                     }
                 }
             }

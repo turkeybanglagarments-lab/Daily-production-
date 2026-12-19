@@ -17,6 +17,7 @@ import com.example.data.model.PaymentStatus
 import com.example.data.model.PreviousCustomerDueItem
 import com.example.data.model.ProductionBatch
 import com.example.data.model.ProductionLineItem
+import com.example.data.model.ProductionPriceCalculator
 import com.example.data.model.ProductionStatus
 import com.example.data.repository.DailyOpsRepository
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -199,6 +200,7 @@ class DailyOpsViewModel(
             }
             val filteredCustomers = if (query.isEmpty()) allCustomers else allCustomers.filter {
                 it.name.lowercase().contains(query) ||
+                    it.businessType.lowercase().contains(query) ||
                     it.phone.lowercase().contains(query) ||
                     it.address.lowercase().contains(query) ||
                     it.notes.lowercase().contains(query)
@@ -280,6 +282,7 @@ class DailyOpsViewModel(
     fun saveCustomer(
         existingCustomer: CustomerProfile?,
         name: String,
+        businessType: String,
         phone: String,
         address: String,
         notes: String,
@@ -291,6 +294,7 @@ class DailyOpsViewModel(
                 userId = currentUserId,
                 existingCustomerId = existingCustomer?.id?.takeIf { it.isNotBlank() },
                 name = name,
+                businessType = businessType,
                 phone = phone,
                 address = address,
                 notes = notes
@@ -403,6 +407,7 @@ class DailyOpsViewModel(
         targetQty: Double,
         producedQty: Double,
         unit: String,
+        unitPrice: Double = existingBatch?.unitPrice ?: 0.0,
         shiftOrLine: String,
         supervisor: String,
         rawMaterialNotes: String,
@@ -425,7 +430,8 @@ class DailyOpsViewModel(
                 supervisor = supervisor,
                 rawMaterialNotes = rawMaterialNotes,
                 status = status,
-                items = items
+                items = items,
+                unitPrice = unitPrice
             )
             _isSaving.value = false
             result.onSuccess {
@@ -433,6 +439,65 @@ class DailyOpsViewModel(
                 onSaved()
             }.onFailure { err ->
                 _messages.tryEmit(err.localizedMessage ?: "Failed to save production batch")
+            }
+        }
+    }
+
+    fun saveAndSubmitProductionFromEditor(
+        existingBatch: ProductionBatch,
+        dateKey: String,
+        productName: String,
+        batchCode: String,
+        targetQty: Double,
+        producedQty: Double,
+        unit: String,
+        unitPrice: Double,
+        shiftOrLine: String,
+        supervisor: String,
+        rawMaterialNotes: String,
+        items: List<ProductionLineItem>,
+        onSubmitted: () -> Unit
+    ) {
+        viewModelScope.launch {
+            _isSaving.value = true
+            val updatedBatch = existingBatch.copy(
+                dateKey = dateKey,
+                productName = productName,
+                batchCode = batchCode,
+                targetQty = targetQty,
+                producedQty = producedQty,
+                unit = unit,
+                unitPrice = unitPrice,
+                shiftOrLine = shiftOrLine,
+                supervisor = supervisor,
+                rawMaterialNotes = rawMaterialNotes,
+                items = items
+            )
+            val pricing = ProductionPriceCalculator.calculate(updatedBatch, producedQty, items)
+            val result = repository.submitProductionToDelivery(
+                userId = currentUserId,
+                batch = updatedBatch,
+                producedQty = producedQty,
+                updatedItems = items,
+                customerName = updatedBatch.customerName,
+                customerPhone = updatedBatch.customerPhone,
+                deliveryAddress = updatedBatch.deliveryAddress,
+                driverName = "",
+                vehicleNote = "",
+                deliveryAmount = pricing.producedValue,
+                codAmount = pricing.payableCod,
+                deliveryFee = 0.0,
+                notes = rawMaterialNotes
+            )
+            _isSaving.value = false
+            result.onSuccess {
+                _messages.tryEmit(
+                    if (existingBatch.isSubmittedToDelivery) "Production & Delivery updated (${DateKeyUtils.formatCurrency(pricing.producedValue)})"
+                    else "Submitted to Delivery (${DateKeyUtils.formatCurrency(pricing.producedValue)})"
+                )
+                onSubmitted()
+            }.onFailure { err ->
+                _messages.tryEmit(err.localizedMessage ?: "Failed to submit to delivery")
             }
         }
     }
@@ -466,6 +531,7 @@ class DailyOpsViewModel(
         deliveryAddress: String,
         driverName: String,
         vehicleNote: String,
+        deliveryAmount: Double,
         codAmount: Double,
         deliveryFee: Double,
         notes: String,
@@ -483,6 +549,7 @@ class DailyOpsViewModel(
                 deliveryAddress = deliveryAddress,
                 driverName = driverName,
                 vehicleNote = vehicleNote,
+                deliveryAmount = deliveryAmount,
                 codAmount = codAmount,
                 deliveryFee = deliveryFee,
                 notes = notes

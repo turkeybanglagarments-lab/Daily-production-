@@ -1,5 +1,6 @@
 package com.example.ui.sheets
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,12 +21,14 @@ import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.LocalShipping
 import androidx.compose.material.icons.outlined.PersonSearch
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -54,7 +57,12 @@ import com.example.data.model.DeliveryRecord
 import com.example.data.model.DeliveryStatus
 import com.example.data.model.ProductionBatch
 import com.example.data.model.ProductionLineItem
+import com.example.data.model.ProductionPriceCalculator
 import com.example.data.model.ProductionStatus
+import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.NeonEmerald
+import com.example.ui.theme.PrestigeGold
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -70,10 +78,24 @@ fun ProductionEditorSheet(
         targetQty: Double,
         producedQty: Double,
         unit: String,
+        unitPrice: Double,
         shiftOrLine: String,
         supervisor: String,
         rawMaterialNotes: String,
         status: ProductionStatus,
+        items: List<ProductionLineItem>
+    ) -> Unit,
+    onSubmitToDelivery: (
+        dateKey: String,
+        productName: String,
+        batchCode: String,
+        targetQty: Double,
+        producedQty: Double,
+        unit: String,
+        unitPrice: Double,
+        shiftOrLine: String,
+        supervisor: String,
+        rawMaterialNotes: String,
         items: List<ProductionLineItem>
     ) -> Unit
 ) {
@@ -90,11 +112,76 @@ fun ProductionEditorSheet(
         mutableStateOf(existingBatch?.let { DateKeyUtils.formatQty(it.producedQty) } ?: "0")
     }
     var unit by remember(existingBatch) { mutableStateOf(existingBatch?.unit ?: "pcs") }
+    var unitPriceText by remember(existingBatch) {
+        mutableStateOf(
+            existingBatch?.let {
+                if (it.unitPrice > 0.0) DateKeyUtils.formatQty(it.unitPrice) else "0"
+            } ?: "0"
+        )
+    }
     var shiftOrLine by remember(existingBatch) { mutableStateOf(existingBatch?.shiftOrLine ?: "") }
     var supervisor by remember(existingBatch) { mutableStateOf(existingBatch?.supervisor ?: "") }
     var rawMaterialNotes by remember(existingBatch) { mutableStateOf(existingBatch?.rawMaterialNotes ?: "") }
     var status by remember(existingBatch) { mutableStateOf(existingBatch?.productionStatus ?: ProductionStatus.PLANNED) }
+
+    val lineItems = remember(existingBatch) {
+        mutableStateListOf<ProductionLineItem>().apply {
+            existingBatch?.items?.let { addAll(it) }
+        }
+    }
+    val itemProducedTexts = remember(existingBatch) {
+        mutableStateListOf<String>().apply {
+            existingBatch?.items?.forEach { line ->
+                add(DateKeyUtils.formatQty(line.producedQty))
+            }
+        }
+    }
     var validationError by remember { mutableStateOf<String?>(null) }
+
+    val parsedTarget = targetQtyText.toDoubleOrNull() ?: (existingBatch?.targetQty ?: 0.0)
+    val parsedUnitPrice = unitPriceText.toDoubleOrNull() ?: 0.0
+    val effectiveLineItems = if (lineItems.isNotEmpty()) {
+        lineItems.mapIndexed { idx, line ->
+            val q = itemProducedTexts.getOrNull(idx)?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+            line.copy(producedQty = q)
+        }
+    } else {
+        emptyList()
+    }
+    val effectiveProducedQty = if (effectiveLineItems.isNotEmpty()) {
+        effectiveLineItems.sumOf { it.producedQty }
+    } else {
+        (producedQtyText.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
+    }
+
+    val previewBatch = (existingBatch ?: ProductionBatch()).copy(
+        targetQty = parsedTarget.coerceAtLeast(0.01),
+        producedQty = effectiveProducedQty,
+        unitPrice = parsedUnitPrice,
+        items = effectiveLineItems
+    )
+    val priceBreakdown = ProductionPriceCalculator.calculate(previewBatch, effectiveProducedQty, effectiveLineItems)
+
+    fun applyProducedPreset(fraction: Float) {
+        if (lineItems.isNotEmpty()) {
+            lineItems.forEachIndexed { idx, line ->
+                val qty = (line.targetQty * fraction).coerceAtLeast(0.0)
+                if (idx < itemProducedTexts.size) {
+                    itemProducedTexts[idx] = DateKeyUtils.formatQty(qty)
+                }
+            }
+            val totalSum = lineItems.sumOf { (it.targetQty * fraction).coerceAtLeast(0.0) }
+            producedQtyText = DateKeyUtils.formatQty(totalSum)
+        } else {
+            val qty = (parsedTarget * fraction).coerceAtLeast(0.0)
+            producedQtyText = DateKeyUtils.formatQty(qty)
+        }
+        status = when {
+            fraction >= 1f -> ProductionStatus.COMPLETED
+            fraction > 0f -> ProductionStatus.IN_PROGRESS
+            else -> ProductionStatus.PLANNED
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -110,9 +197,40 @@ fun ProductionEditorSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = if (existingBatch == null) "New Production Batch" else "Edit Production Batch",
+                text = when {
+                    existingBatch == null -> "New Production Batch"
+                    existingBatch.isLinkedToOrder -> "Order Production Details"
+                    else -> "Edit Production Batch"
+                },
                 style = MaterialTheme.typography.headlineSmall
             )
+
+            if (existingBatch != null && existingBatch.customerName.isNotBlank()) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Order Customer: ${existingBatch.customerName}" +
+                                if (existingBatch.customerPhone.isNotBlank()) " • ${existingBatch.customerPhone}" else "",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        if (existingBatch.deliveryAddress.isNotBlank()) {
+                            Text(
+                                text = existingBatch.deliveryAddress,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
 
             if (!validationError.isNullOrBlank()) {
                 Surface(
@@ -160,13 +278,14 @@ fun ProductionEditorSheet(
             }
 
             Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 OutlinedTextField(
                     value = targetQtyText,
                     onValueChange = { targetQtyText = it },
                     label = { Text("Target Qty *") },
+                    enabled = lineItems.isEmpty(),
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier
@@ -174,20 +293,181 @@ fun ProductionEditorSheet(
                         .testTag("prod_target_qty_input")
                 )
                 OutlinedTextField(
-                    value = producedQtyText,
-                    onValueChange = { producedQtyText = it },
+                    value = if (lineItems.isNotEmpty()) DateKeyUtils.formatQty(effectiveProducedQty) else producedQtyText,
+                    onValueChange = {
+                        if (lineItems.isEmpty()) {
+                            producedQtyText = it
+                            val p = it.toDoubleOrNull() ?: 0.0
+                            status = when {
+                                p >= parsedTarget && parsedTarget > 0 -> ProductionStatus.COMPLETED
+                                p > 0.0 -> ProductionStatus.IN_PROGRESS
+                                else -> ProductionStatus.PLANNED
+                            }
+                        }
+                    },
+                    enabled = lineItems.isEmpty(),
                     label = { Text("Produced Qty") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("prod_produced_qty_input")
                 )
                 OutlinedTextField(
                     value = unit,
                     onValueChange = { unit = it.take(20) },
                     label = { Text("Unit") },
                     singleLine = true,
-                    modifier = Modifier.weight(0.75f)
+                    modifier = Modifier.weight(0.72f)
                 )
+            }
+
+            if (lineItems.isEmpty()) {
+                OutlinedTextField(
+                    value = unitPriceText,
+                    onValueChange = { unitPriceText = it },
+                    label = { Text("Unit Price (৳)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            // Quick Produced Qty Selection Chips
+            Text("Select Produced Quantity", style = MaterialTheme.typography.labelLarge)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+            ) {
+                listOf(
+                    "0" to 0f,
+                    "25%" to 0.25f,
+                    "50%" to 0.50f,
+                    "75%" to 0.75f,
+                    "Full 100%" to 1f
+                ).forEach { (label, frac) ->
+                    val approxMatch = parsedTarget > 0 &&
+                        kotlin.math.abs(effectiveProducedQty - (parsedTarget * frac)) < 0.01
+                    FilterChip(
+                        selected = approxMatch,
+                        onClick = { applyProducedPreset(frac) },
+                        label = { Text(label) }
+                    )
+                }
+            }
+
+            if (lineItems.isNotEmpty()) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Items Produced Quantity (${lineItems.size})",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        HorizontalDivider()
+                        lineItems.forEachIndexed { idx, item ->
+                            val itemProd = itemProducedTexts.getOrNull(idx)?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                            val linePrice = itemProd * item.unitPrice
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1.25f)) {
+                                    Text(
+                                        text = "${idx + 1}. ${item.itemName}",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "Target: ${DateKeyUtils.formatQty(item.targetQty)} ${item.unit}" +
+                                            if (item.unitPrice > 0.0) " • ${DateKeyUtils.formatCurrency(item.unitPrice)}/${item.unit}" else "",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    if (item.unitPrice > 0.0) {
+                                        Text(
+                                            text = "Amount: ${DateKeyUtils.formatCurrency(linePrice)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            color = NeonCyan
+                                        )
+                                    }
+                                }
+                                OutlinedTextField(
+                                    value = itemProducedTexts.getOrElse(idx) { "0" },
+                                    onValueChange = { nextVal ->
+                                        if (idx < itemProducedTexts.size) {
+                                            itemProducedTexts[idx] = nextVal
+                                        }
+                                    },
+                                    label = { Text("Prod (${item.unit})") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    modifier = Modifier.weight(0.95f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Live Calculated Produced & Delivery Price Summary
+            if (priceBreakdown.producedValue > 0.0 || priceBreakdown.advancePaid > 0.0) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = PrestigeGold.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, PrestigeGold.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Produced Price Amount", style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                text = DateKeyUtils.formatCurrency(priceBreakdown.producedValue),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = PrestigeGold
+                            )
+                        }
+                        if (priceBreakdown.advancePaid > 0.0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Order Advance Paid: ${DateKeyUtils.formatCurrency(priceBreakdown.advancePaid)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = NeonEmerald
+                                )
+                                Text(
+                                    text = "Net COD: ${DateKeyUtils.formatCurrency(priceBreakdown.payableCod)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    color = NeonCyan
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             Row(
@@ -248,58 +528,120 @@ fun ProductionEditorSheet(
             )
 
             Row(
-                horizontalArrangement = Arrangement.End,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp, bottom = 16.dp)
+                    .padding(top = 4.dp, bottom = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 TextButton(onClick = onDismiss) {
                     Text("Cancel")
                 }
-                Spacer(modifier = Modifier.width(8.dp))
-                Button(
+                OutlinedButton(
                     enabled = !isSaving,
                     onClick = {
                         val target = targetQtyText.toDoubleOrNull()
-                        val produced = producedQtyText.toDoubleOrNull() ?: 0.0
+                        val prod = effectiveProducedQty
+                        val uPrice = unitPriceText.toDoubleOrNull() ?: 0.0
                         when {
                             productName.isBlank() -> validationError = "Please enter product name."
                             target == null || target <= 0.0 || target > 1_000_000.0 ->
                                 validationError = "Target quantity must be greater than 0."
-                            produced < 0.0 || produced > 1_000_000.0 ->
+                            prod < 0.0 || prod > 1_000_000.0 ->
                                 validationError = "Produced quantity cannot be negative."
+                            uPrice < 0.0 ->
+                                validationError = "Unit price cannot be negative."
                             !Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$").matches(dateKey.trim()) ->
                                 validationError = "Date must match YYYY-MM-DD."
                             else -> {
                                 validationError = null
-                                val updatedItems = existingBatch?.items.orEmpty().let { existingItems ->
-                                    if (existingItems.size == 1) {
-                                        listOf(existingItems.first().copy(producedQty = produced, targetQty = target))
-                                    } else existingItems
+                                val finalItems = if (effectiveLineItems.isNotEmpty()) {
+                                    effectiveLineItems
+                                } else {
+                                    emptyList()
                                 }
                                 onSave(
                                     dateKey.trim(),
                                     productName,
                                     batchCode,
                                     target,
-                                    produced,
+                                    prod,
                                     unit.ifBlank { "pcs" },
+                                    uPrice,
                                     shiftOrLine,
                                     supervisor,
                                     rawMaterialNotes,
                                     status,
-                                    updatedItems
+                                    finalItems
                                 )
                             }
                         }
                     },
-                    modifier = Modifier.testTag("save_production_button")
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("save_production_button")
                 ) {
-                    if (isSaving) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Spacer(modifier = Modifier.width(8.dp))
+                    Text(if (existingBatch == null) "Save Batch" else "Save Only")
+                }
+
+                if (existingBatch != null) {
+                    Button(
+                        enabled = !isSaving && effectiveProducedQty > 0.0,
+                        onClick = {
+                            val target = targetQtyText.toDoubleOrNull()
+                            val prod = effectiveProducedQty
+                            val uPrice = unitPriceText.toDoubleOrNull() ?: 0.0
+                            when {
+                                productName.isBlank() -> validationError = "Please enter product name."
+                                target == null || target <= 0.0 || target > 1_000_000.0 ->
+                                    validationError = "Target quantity must be greater than 0."
+                                prod <= 0.0 || prod > 1_000_000.0 ->
+                                    validationError = "Select produced quantity > 0 to submit to delivery."
+                                !Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$").matches(dateKey.trim()) ->
+                                    validationError = "Date must match YYYY-MM-DD."
+                                else -> {
+                                    validationError = null
+                                    onSubmitToDelivery(
+                                        dateKey.trim(),
+                                        productName,
+                                        batchCode,
+                                        target,
+                                        prod,
+                                        unit.ifBlank { "pcs" },
+                                        uPrice,
+                                        shiftOrLine,
+                                        supervisor,
+                                        rawMaterialNotes,
+                                        effectiveLineItems
+                                    )
+                                }
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = NeonCyan,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier
+                            .weight(1.3f)
+                            .testTag("editor_submit_delivery_button")
+                    ) {
+                        if (isSaving) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                        } else {
+                            Icon(
+                                imageVector = Icons.Outlined.LocalShipping,
+                                contentDescription = null,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+                        Text(
+                            text = if (existingBatch.isSubmittedToDelivery) "Update Delivery" else "Submit to Delivery",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-                    Text(if (existingBatch == null) "Save Batch" else "Update Batch")
                 }
             }
         }
@@ -321,6 +663,7 @@ fun SubmitProductionToDeliverySheet(
         deliveryAddress: String,
         driverName: String,
         vehicleNote: String,
+        deliveryAmount: Double,
         codAmount: Double,
         deliveryFee: Double,
         notes: String
@@ -340,16 +683,41 @@ fun SubmitProductionToDeliverySheet(
         mutableStateOf(DateKeyUtils.formatQty(initial))
     }
 
+    val currentItems = if (batch.items.isNotEmpty()) {
+        batch.items.mapIndexed { idx, line ->
+            val q = itemQtyTexts.getOrNull(idx)?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+            line.copy(producedQty = q)
+        }
+    } else emptyList()
+
+    val currentProducedTotal = if (currentItems.isNotEmpty()) {
+        currentItems.sumOf { it.producedQty }
+    } else {
+        (singleProducedText.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
+    }
+
+    val liveBreakdown = ProductionPriceCalculator.calculate(batch, currentProducedTotal, currentItems)
+
     var customerName by remember(batch) { mutableStateOf(batch.customerName) }
     var customerPhone by remember(batch) { mutableStateOf(batch.customerPhone) }
     var deliveryAddress by remember(batch) { mutableStateOf(batch.deliveryAddress) }
     var driverName by remember { mutableStateOf("") }
     var vehicleNote by remember { mutableStateOf("") }
-    var codAmountText by remember(batch) { mutableStateOf(DateKeyUtils.formatQty(batch.codAmount)) }
+    var codManualOverride by remember(batch) { mutableStateOf(false) }
+    var codAmountText by remember(batch) {
+        mutableStateOf(DateKeyUtils.formatQty(liveBreakdown.payableCod))
+    }
     var deliveryFeeText by remember { mutableStateOf("0") }
     var notes by remember(batch) { mutableStateOf(batch.rawMaterialNotes) }
     var customerPickerExpanded by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
+
+    // Keep COD synced dynamically with produced qty unless manually overridden
+    val displayedCodText = if (codManualOverride) {
+        codAmountText
+    } else {
+        DateKeyUtils.formatQty(liveBreakdown.payableCod)
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -369,7 +737,7 @@ fun SubmitProductionToDeliverySheet(
                 style = MaterialTheme.typography.headlineSmall
             )
             Text(
-                text = "Submitted produced quantities will automatically appear in the Delivery section.",
+                text = "Delivery amount is automatically calculated from the produced quantity.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -392,6 +760,7 @@ fun SubmitProductionToDeliverySheet(
             if (batch.items.isNotEmpty()) {
                 Text("Produced Quantity per Item", style = MaterialTheme.typography.labelLarge)
                 batch.items.forEachIndexed { index, item ->
+                    val itemProd = itemQtyTexts.getOrNull(index)?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -406,7 +775,8 @@ fun SubmitProductionToDeliverySheet(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Target: ${DateKeyUtils.formatQty(item.targetQty)} ${item.unit}",
+                                text = "Target: ${DateKeyUtils.formatQty(item.targetQty)} ${item.unit}" +
+                                    if (item.unitPrice > 0.0) " • ${DateKeyUtils.formatCurrency(itemProd * item.unitPrice)}" else "",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -433,6 +803,40 @@ fun SubmitProductionToDeliverySheet(
                         .fillMaxWidth()
                         .testTag("submit_delivery_produced_input")
                 )
+            }
+
+            // Live Delivery Price Banner
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = PrestigeGold.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, PrestigeGold.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Produced Delivery Amount", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = DateKeyUtils.formatCurrency(liveBreakdown.producedValue),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                            color = PrestigeGold
+                        )
+                    }
+                    if (liveBreakdown.advancePaid > 0.0) {
+                        Text(
+                            text = "Advance Paid: ${DateKeyUtils.formatCurrency(liveBreakdown.advancePaid)} • Payable Due: ${DateKeyUtils.formatCurrency(liveBreakdown.payableCod)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
 
             if (savedCustomers.isNotEmpty() && !batch.isLinkedToOrder) {
@@ -493,9 +897,12 @@ fun SubmitProductionToDeliverySheet(
                     modifier = Modifier.weight(1f)
                 )
                 OutlinedTextField(
-                    value = codAmountText,
-                    onValueChange = { codAmountText = it },
-                    label = { Text("COD / Due (৳)") },
+                    value = displayedCodText,
+                    onValueChange = {
+                        codManualOverride = true
+                        codAmountText = it
+                    },
+                    label = { Text("COD / Payable (৳)") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.weight(1f)
@@ -581,7 +988,8 @@ fun SubmitProductionToDeliverySheet(
                             singleProducedText.toDoubleOrNull() ?: -1.0
                         }
 
-                        val cod = codAmountText.toDoubleOrNull() ?: 0.0
+                        val breakdown = ProductionPriceCalculator.calculate(batch, totalProduced, updatedItems)
+                        val cod = (if (codManualOverride) codAmountText.toDoubleOrNull() else breakdown.payableCod) ?: 0.0
                         val fee = deliveryFeeText.toDoubleOrNull() ?: 0.0
 
                         when {
@@ -601,6 +1009,7 @@ fun SubmitProductionToDeliverySheet(
                                     deliveryAddress,
                                     driverName,
                                     vehicleNote,
+                                    breakdown.producedValue,
                                     cod,
                                     fee,
                                     notes

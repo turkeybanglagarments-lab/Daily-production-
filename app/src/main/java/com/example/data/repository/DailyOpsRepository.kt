@@ -171,6 +171,7 @@ class DailyOpsRepository(
         userId: String,
         existingCustomerId: String?,
         name: String,
+        businessType: String,
         phone: String,
         address: String,
         notes: String
@@ -179,6 +180,7 @@ class DailyOpsRepository(
         return try {
             val uid = requireMatchingUser(userId)
             val cleanName = name.trim().take(80)
+            val cleanBusinessType = businessType.trim().take(60)
             val cleanPhone = phone.trim().take(30)
             val cleanAddress = address.trim().take(200)
             val cleanNotes = notes.trim().take(300)
@@ -193,6 +195,7 @@ class DailyOpsRepository(
                     mapOf(
                         "userId" to uid,
                         "name" to cleanName,
+                        "businessType" to cleanBusinessType,
                         "phone" to cleanPhone,
                         "address" to cleanAddress,
                         "notes" to cleanNotes,
@@ -207,6 +210,7 @@ class DailyOpsRepository(
                 docRef.update(
                     mapOf(
                         "name" to cleanName,
+                        "businessType" to cleanBusinessType,
                         "phone" to cleanPhone,
                         "address" to cleanAddress,
                         "notes" to cleanNotes,
@@ -332,6 +336,7 @@ class DailyOpsRepository(
                         mapOf(
                             "userId" to uid,
                             "name" to cleanCustomer,
+                            "businessType" to "",
                             "phone" to cleanPhone,
                             "address" to cleanAddress,
                             "notes" to "",
@@ -365,14 +370,15 @@ class DailyOpsRepository(
                 )
                 batch.set(orderRef, orderPayload)
 
-                // Automatically create linked Production entry from new Customer Order
+                // Automatically create linked Production entry from new Customer Order (preserving item unit prices)
                 val prodRef = userDoc.collection("productions").document()
                 val prodItemsMap = sanitizedItems.map { line ->
                     mapOf(
                         "itemName" to line.itemName,
                         "targetQty" to line.quantity,
                         "producedQty" to 0.0,
-                        "unit" to line.unit
+                        "unit" to line.unit,
+                        "unitPrice" to line.unitPrice
                     )
                 }
                 val prodBatchCode = "ORD-${orderRef.id.takeLast(4).uppercase()}"
@@ -384,6 +390,9 @@ class DailyOpsRepository(
                     "customerPhone" to cleanPhone,
                     "deliveryAddress" to cleanAddress,
                     "codAmount" to dueAmount,
+                    "unitPrice" to primaryItem.unitPrice,
+                    "orderTotalAmount" to totalAmount,
+                    "orderPaidAmount" to resolvedPaid,
                     "deliveryId" to "",
                     "productName" to summaryTitle,
                     "items" to prodItemsMap,
@@ -503,7 +512,8 @@ class DailyOpsRepository(
         supervisor: String,
         rawMaterialNotes: String,
         status: ProductionStatus,
-        items: List<ProductionLineItem> = emptyList()
+        items: List<ProductionLineItem> = emptyList(),
+        unitPrice: Double = existingBatch?.unitPrice ?: 0.0
     ): Result<Unit> {
         var docPath = "users/$userId/productions"
         return try {
@@ -515,6 +525,7 @@ class DailyOpsRepository(
             val cleanShift = shiftOrLine.trim().take(60)
             val cleanSupervisor = supervisor.trim().take(60)
             val cleanNotes = rawMaterialNotes.trim().take(300)
+            val cleanUnitPrice = unitPrice.coerceIn(0.0, 10_000_000.0)
 
             require(cleanProduct.isNotEmpty()) { "Product name is required." }
             require(targetQty > 0.0 && targetQty <= 1_000_000.0) { "Target quantity must be greater than 0." }
@@ -525,7 +536,8 @@ class DailyOpsRepository(
                     "itemName" to line.itemName.trim().take(100),
                     "targetQty" to line.targetQty.coerceIn(0.01, 1_000_000.0),
                     "producedQty" to line.producedQty.coerceIn(0.0, 1_000_000.0),
-                    "unit" to line.unit.trim().ifBlank { "pcs" }.take(20)
+                    "unit" to line.unit.trim().ifBlank { "pcs" }.take(20),
+                    "unitPrice" to line.unitPrice.coerceIn(0.0, 10_000_000.0)
                 )
             }
 
@@ -541,6 +553,9 @@ class DailyOpsRepository(
                     "customerPhone" to "",
                     "deliveryAddress" to "",
                     "codAmount" to 0.0,
+                    "unitPrice" to cleanUnitPrice,
+                    "orderTotalAmount" to (targetQty * cleanUnitPrice),
+                    "orderPaidAmount" to 0.0,
                     "deliveryId" to "",
                     "productName" to cleanProduct,
                     "items" to itemsMap,
@@ -567,6 +582,9 @@ class DailyOpsRepository(
                         "customerPhone" to existingBatch.customerPhone,
                         "deliveryAddress" to existingBatch.deliveryAddress,
                         "codAmount" to existingBatch.codAmount,
+                        "unitPrice" to cleanUnitPrice,
+                        "orderTotalAmount" to existingBatch.orderTotalAmount,
+                        "orderPaidAmount" to existingBatch.orderPaidAmount,
                         "deliveryId" to existingBatch.deliveryId,
                         "productName" to cleanProduct,
                         "items" to itemsMap,
@@ -614,7 +632,8 @@ class DailyOpsRepository(
                     "itemName" to line.itemName.trim().take(100),
                     "targetQty" to line.targetQty.coerceIn(0.01, 1_000_000.0),
                     "producedQty" to line.producedQty.coerceIn(0.0, 1_000_000.0),
-                    "unit" to line.unit.trim().ifBlank { "pcs" }.take(20)
+                    "unit" to line.unit.trim().ifBlank { "pcs" }.take(20),
+                    "unitPrice" to line.unitPrice.coerceIn(0.0, 10_000_000.0)
                 )
             }
             docRef.update(
@@ -648,6 +667,7 @@ class DailyOpsRepository(
         deliveryAddress: String,
         driverName: String,
         vehicleNote: String,
+        deliveryAmount: Double,
         codAmount: Double,
         deliveryFee: Double,
         notes: String
@@ -659,13 +679,13 @@ class DailyOpsRepository(
             require(producedQty > 0.0 && producedQty <= 1_000_000.0) {
                 "Produced quantity must be greater than 0 to send to delivery."
             }
-            val cleanCustomer = customerName.trim().take(80)
-            require(cleanCustomer.isNotEmpty()) { "Customer / Recipient name is required for delivery." }
+            val cleanCustomer = customerName.trim().ifBlank { "Walk-in / Stock Dispatch" }.take(80)
             val cleanPhone = customerPhone.trim().take(30)
             val cleanAddress = deliveryAddress.trim().take(200)
             val cleanDriver = driverName.trim().take(60)
             val cleanVehicle = vehicleNote.trim().take(60)
             val cleanNotes = notes.trim().take(300)
+            val cleanDeliveryAmt = deliveryAmount.coerceIn(0.0, 100_000_000.0)
             val cleanCod = codAmount.coerceIn(0.0, 100_000_000.0)
             val cleanFee = deliveryFee.coerceIn(0.0, 1_000_000.0)
 
@@ -683,7 +703,8 @@ class DailyOpsRepository(
                     "itemName" to line.itemName.trim().take(100),
                     "targetQty" to line.targetQty.coerceIn(0.01, 1_000_000.0),
                     "producedQty" to line.producedQty.coerceIn(0.0, 1_000_000.0),
-                    "unit" to line.unit.trim().ifBlank { "pcs" }.take(20)
+                    "unit" to line.unit.trim().ifBlank { "pcs" }.take(20),
+                    "unitPrice" to line.unitPrice.coerceIn(0.0, 10_000_000.0)
                 )
             }
 
@@ -728,6 +749,7 @@ class DailyOpsRepository(
                         "itemsSummary" to itemsSummary,
                         "driverName" to cleanDriver,
                         "vehicleNote" to cleanVehicle,
+                        "deliveryAmount" to cleanDeliveryAmt,
                         "codAmount" to cleanCod,
                         "deliveryFee" to cleanFee,
                         "notes" to cleanNotes,
@@ -749,6 +771,7 @@ class DailyOpsRepository(
                         "itemsSummary" to itemsSummary,
                         "driverName" to cleanDriver,
                         "vehicleNote" to cleanVehicle,
+                        "deliveryAmount" to cleanDeliveryAmt,
                         "codAmount" to cleanCod,
                         "deliveryFee" to cleanFee,
                         "notes" to cleanNotes,
@@ -763,6 +786,15 @@ class DailyOpsRepository(
             writeBatch.update(
                 prodRef,
                 mapOf(
+                    "dateKey" to batch.dateKey,
+                    "productName" to batch.productName.trim().take(100),
+                    "batchCode" to batch.batchCode.trim().take(40),
+                    "targetQty" to batch.targetQty.coerceIn(0.01, 1_000_000.0),
+                    "unit" to batch.unit.trim().ifBlank { "pcs" }.take(20),
+                    "unitPrice" to batch.unitPrice.coerceIn(0.0, 10_000_000.0),
+                    "shiftOrLine" to batch.shiftOrLine.trim().take(60),
+                    "supervisor" to batch.supervisor.trim().take(60),
+                    "rawMaterialNotes" to batch.rawMaterialNotes.trim().take(300),
                     "producedQty" to producedQty,
                     "items" to itemsMap,
                     "status" to newProdStatus.name,

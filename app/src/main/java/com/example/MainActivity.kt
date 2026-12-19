@@ -631,7 +631,7 @@ private fun DailyOpsMainFeature(
                 defaultDateKey = currentDateKey,
                 isSaving = isSaving,
                 onDismiss = { activeEditor = null },
-                onSave = { dateKey, productName, batchCode, targetQty, producedQty, unit,
+                onSave = { dateKey, productName, batchCode, targetQty, producedQty, unit, unitPrice,
                            shiftOrLine, supervisor, rawMaterialNotes, status, items ->
                     viewModel.saveProduction(
                         existingBatch = editor.existing,
@@ -641,6 +641,7 @@ private fun DailyOpsMainFeature(
                         targetQty = targetQty,
                         producedQty = producedQty,
                         unit = unit,
+                        unitPrice = unitPrice,
                         shiftOrLine = shiftOrLine,
                         supervisor = supervisor,
                         rawMaterialNotes = rawMaterialNotes,
@@ -648,6 +649,27 @@ private fun DailyOpsMainFeature(
                         items = items,
                         onSaved = { activeEditor = null }
                     )
+                },
+                onSubmitToDelivery = { dateKey, productName, batchCode, targetQty, producedQty, unit, unitPrice,
+                                       shiftOrLine, supervisor, rawMaterialNotes, items ->
+                    val existing = editor.existing
+                    if (existing != null) {
+                        viewModel.saveAndSubmitProductionFromEditor(
+                            existingBatch = existing,
+                            dateKey = dateKey,
+                            productName = productName,
+                            batchCode = batchCode,
+                            targetQty = targetQty,
+                            producedQty = producedQty,
+                            unit = unit,
+                            unitPrice = unitPrice,
+                            shiftOrLine = shiftOrLine,
+                            supervisor = supervisor,
+                            rawMaterialNotes = rawMaterialNotes,
+                            items = items,
+                            onSubmitted = { activeEditor = null }
+                        )
+                    }
                 }
             )
         }
@@ -659,7 +681,7 @@ private fun DailyOpsMainFeature(
                 isSaving = isSaving,
                 onDismiss = { activeEditor = null },
                 onSubmit = { producedQty, updatedItems, customerName, customerPhone,
-                             deliveryAddress, driverName, vehicleNote, codAmount,
+                             deliveryAddress, driverName, vehicleNote, deliveryAmount, codAmount,
                              deliveryFee, notes ->
                     viewModel.submitProductionToDelivery(
                         batch = editor.batch,
@@ -670,6 +692,7 @@ private fun DailyOpsMainFeature(
                         deliveryAddress = deliveryAddress,
                         driverName = driverName,
                         vehicleNote = vehicleNote,
+                        deliveryAmount = deliveryAmount,
                         codAmount = codAmount,
                         deliveryFee = deliveryFee,
                         notes = notes,
@@ -709,10 +732,11 @@ private fun DailyOpsMainFeature(
                 existingCustomer = editor.existing,
                 isSaving = isSaving,
                 onDismiss = { activeEditor = null },
-                onSave = { name, phone, address, notes ->
+                onSave = { name, businessType, phone, address, notes ->
                     viewModel.saveCustomer(
                         existingCustomer = editor.existing,
                         name = name,
+                        businessType = businessType,
                         phone = phone,
                         address = address,
                         notes = notes,

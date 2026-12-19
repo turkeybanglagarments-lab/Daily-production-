@@ -62,6 +62,16 @@ import com.example.data.model.PaymentStatus
 import com.example.ui.theme.JetBrainsMonoFamily
 
 val COMMON_UNITS = listOf("pcs", "kg", "box", "pack", "L", "dozen")
+val BUSINESS_TYPES = listOf(
+    "Retail",
+    "Wholesale",
+    "Factory",
+    "Distributor",
+    "Restaurant",
+    "Corporate",
+    "Dealer",
+    "Online Shop"
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -299,7 +309,19 @@ fun OrderEditorSheet(
                             DropdownMenuItem(
                                 text = {
                                     Column {
-                                        Text(customer.name, fontWeight = FontWeight.SemiBold)
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(customer.name, fontWeight = FontWeight.SemiBold)
+                                            if (customer.businessType.isNotBlank()) {
+                                                Text(
+                                                    text = "• ${customer.businessType}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                        }
                                         val detail = listOfNotNull(
                                             customer.phone.takeIf { it.isNotBlank() },
                                             customer.address.takeIf { it.isNotBlank() }
@@ -744,10 +766,11 @@ fun CustomerEditorSheet(
     existingCustomer: CustomerProfile?,
     isSaving: Boolean,
     onDismiss: () -> Unit,
-    onSave: (name: String, phone: String, address: String, notes: String) -> Unit
+    onSave: (name: String, businessType: String, phone: String, address: String, notes: String) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var name by remember(existingCustomer) { mutableStateOf(existingCustomer?.name ?: "") }
+    var businessType by remember(existingCustomer) { mutableStateOf(existingCustomer?.businessType ?: "") }
     var phone by remember(existingCustomer) { mutableStateOf(existingCustomer?.phone ?: "") }
     var address by remember(existingCustomer) { mutableStateOf(existingCustomer?.address ?: "") }
     var notes by remember(existingCustomer) { mutableStateOf(existingCustomer?.notes ?: "") }
@@ -796,6 +819,34 @@ fun CustomerEditorSheet(
                     .testTag("customer_dir_name_input")
             )
 
+            Text("Business Type", style = MaterialTheme.typography.labelLarge)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+            ) {
+                BUSINESS_TYPES.forEach { preset ->
+                    FilterChip(
+                        selected = businessType.equals(preset, ignoreCase = true),
+                        onClick = {
+                            businessType = if (businessType.equals(preset, ignoreCase = true)) "" else preset
+                        },
+                        label = { Text(preset) }
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = businessType,
+                onValueChange = { businessType = it.take(60) },
+                label = { Text("Business Type (select above or type)") },
+                placeholder = { Text("e.g. Retail, Wholesale, Factory...") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("customer_dir_business_type_input")
+            )
+
             OutlinedTextField(
                 value = phone,
                 onValueChange = { phone = it.take(30) },
@@ -808,7 +859,7 @@ fun CustomerEditorSheet(
             OutlinedTextField(
                 value = address,
                 onValueChange = { address = it.take(200) },
-                label = { Text("Delivery Address") },
+                label = { Text("Customer Address") },
                 maxLines = 2,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -838,7 +889,7 @@ fun CustomerEditorSheet(
                             validationError = "Please enter customer name."
                         } else {
                             validationError = null
-                            onSave(name, phone, address, notes)
+                            onSave(name, businessType, phone, address, notes)
                         }
                     },
                     modifier = Modifier.testTag("save_customer_button")
