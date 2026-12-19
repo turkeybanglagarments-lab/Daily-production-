@@ -172,30 +172,43 @@ object ReportPdfGenerator {
                 y += 28f
             }
 
-            // Rows loop
-            while (rowIndex < totalRows && y + rowHeight + 24f <= PAGE_HEIGHT - MARGIN_BOTTOM) {
+            // Rows loop with dynamic multi-line wrapping per cell
+            while (rowIndex < totalRows) {
                 val row = doc.rows[rowIndex]
-                if (row.highlightWarning) {
-                    canvas.drawRect(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y + rowHeight, rowWarnPaint)
-                } else if (rowIndex % 2 == 1) {
-                    canvas.drawRect(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y + rowHeight, rowAltPaint)
+                val wrappedCells = row.cells.mapIndexed { colIdx, cellVal ->
+                    val cw = colWidths.getOrElse(colIdx) { 60f }
+                    wrapLines(cellVal, rowTextPaint, (cw - 8f).coerceAtLeast(16f))
                 }
-                canvas.drawLine(MARGIN_X, y + rowHeight, PAGE_WIDTH - MARGIN_X, y + rowHeight, gridPaint)
+                val maxLines = (wrappedCells.maxOfOrNull { it.size } ?: 1).coerceAtLeast(1)
+                val dynamicRowHeight = (maxLines * 11f + 8f).coerceAtLeast(rowHeight)
+
+                if (y + dynamicRowHeight + 16f > PAGE_HEIGHT - MARGIN_BOTTOM) {
+                    break
+                }
+
+                if (row.highlightWarning) {
+                    canvas.drawRect(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y + dynamicRowHeight, rowWarnPaint)
+                } else if (rowIndex % 2 == 1) {
+                    canvas.drawRect(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y + dynamicRowHeight, rowAltPaint)
+                }
+                canvas.drawLine(MARGIN_X, y + dynamicRowHeight, PAGE_WIDTH - MARGIN_X, y + dynamicRowHeight, gridPaint)
 
                 var cellX = MARGIN_X
-                row.cells.forEachIndexed { colIdx, cellVal ->
+                wrappedCells.forEachIndexed { colIdx, lines ->
                     if (colIdx < colWidths.size) {
                         val cw = colWidths[colIdx]
-                        canvas.drawText(
-                            ellipsize(cellVal, rowTextPaint, cw - 6f),
-                            cellX + 4f,
-                            y + 13.5f,
-                            rowTextPaint
-                        )
+                        lines.forEachIndexed { lineIdx, lineStr ->
+                            canvas.drawText(
+                                lineStr,
+                                cellX + 4f,
+                                y + 12.5f + lineIdx * 11f,
+                                rowTextPaint
+                            )
+                        }
                         cellX += cw
                     }
                 }
-                y += rowHeight
+                y += dynamicRowHeight
                 rowIndex++
             }
 
@@ -232,6 +245,45 @@ object ReportPdfGenerator {
         }
         pdf.close()
         return outFile
+    }
+
+    private fun wrapLines(text: String, paint: Paint, maxWidth: Float): List<String> {
+        if (text.isBlank()) return listOf("")
+        val result = mutableListOf<String>()
+        text.split('\n').forEach { paragraph ->
+            if (paragraph.isBlank()) {
+                result.add("")
+            } else {
+                val words = paragraph.trim().split(Regex("\\s+"))
+                var current = ""
+                for (word in words) {
+                    val candidate = if (current.isEmpty()) word else "$current $word"
+                    if (paint.measureText(candidate) <= maxWidth) {
+                        current = candidate
+                    } else {
+                        if (current.isNotEmpty()) {
+                            result.add(current)
+                            current = ""
+                        }
+                        if (paint.measureText(word) <= maxWidth) {
+                            current = word
+                        } else {
+                            var rem = word
+                            while (rem.isNotEmpty()) {
+                                var cut = rem.length
+                                while (cut > 1 && paint.measureText(rem.substring(0, cut)) > maxWidth) {
+                                    cut--
+                                }
+                                result.add(rem.substring(0, cut))
+                                rem = rem.substring(cut)
+                            }
+                        }
+                    }
+                }
+                if (current.isNotEmpty()) result.add(current)
+            }
+        }
+        return result.ifEmpty { listOf("") }
     }
 
     private fun ellipsize(text: String, paint: Paint, maxWidth: Float): String {
@@ -413,10 +465,10 @@ object ReportExcelGenerator {
   </borders>
   <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
   <cellXfs count="4">
-    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1"/>
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment wrapText="1" vertical="center"/></xf>
     <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>
-    <xf numFmtId="0" fontId="2" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>
-    <xf numFmtId="0" fontId="1" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>
+    <xf numFmtId="0" fontId="2" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment wrapText="1" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="1" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment wrapText="1" vertical="center"/></xf>
   </cellXfs>
 </styleSheet>"""
 }

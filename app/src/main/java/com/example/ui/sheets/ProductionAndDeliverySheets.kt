@@ -51,8 +51,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.CustomerProductionDueSummary
 import com.example.data.model.CustomerProfile
 import com.example.data.model.DateKeyUtils
+import com.example.data.model.DeliveryMedia
 import com.example.data.model.DeliveryRecord
 import com.example.data.model.DeliveryStatus
 import com.example.data.model.ProductionBatch
@@ -64,10 +66,20 @@ import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonEmerald
 import com.example.ui.theme.PrestigeGold
 
+private val COURIER_PRESETS = listOf(
+    "Sundarban",
+    "SA Paribahan",
+    "Steadfast",
+    "Pathao",
+    "RedX",
+    "Karatoa"
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProductionEditorSheet(
     existingBatch: ProductionBatch?,
+    prevDueSummary: CustomerProductionDueSummary? = null,
     defaultDateKey: String,
     isSaving: Boolean,
     onDismiss: () -> Unit,
@@ -111,11 +123,19 @@ fun ProductionEditorSheet(
     var producedQtyText by remember(existingBatch) {
         mutableStateOf(existingBatch?.let { DateKeyUtils.formatQty(it.producedQty) } ?: "0")
     }
+    var prevDueQtyText by remember(existingBatch, prevDueSummary) {
+        mutableStateOf(DateKeyUtils.formatQty(prevDueSummary?.matchingItemPrevDueQty ?: 0.0))
+    }
     var unit by remember(existingBatch) { mutableStateOf(existingBatch?.unit ?: "pcs") }
     var unitPriceText by remember(existingBatch) {
         mutableStateOf(
             existingBatch?.let {
-                if (it.unitPrice > 0.0) DateKeyUtils.formatQty(it.unitPrice) else "0"
+                val derivedPrice = when {
+                    it.unitPrice > 0.0 -> it.unitPrice
+                    it.orderTotalAmount > 0.0 && it.targetQty > 0.0 -> it.orderTotalAmount / it.targetQty
+                    else -> 0.0
+                }
+                if (derivedPrice > 0.0) DateKeyUtils.formatQty(derivedPrice) else "0"
             } ?: "0"
         )
     }
@@ -140,6 +160,7 @@ fun ProductionEditorSheet(
 
     val parsedTarget = targetQtyText.toDoubleOrNull() ?: (existingBatch?.targetQty ?: 0.0)
     val parsedUnitPrice = unitPriceText.toDoubleOrNull() ?: 0.0
+    val parsedPrevDueQty = (prevDueQtyText.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
     val effectiveLineItems = if (lineItems.isNotEmpty()) {
         lineItems.mapIndexed { idx, line ->
             val q = itemProducedTexts.getOrNull(idx)?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
@@ -161,6 +182,22 @@ fun ProductionEditorSheet(
         items = effectiveLineItems
     )
     val priceBreakdown = ProductionPriceCalculator.calculate(previewBatch, effectiveProducedQty, effectiveLineItems)
+    val newOrderTargetPrice = if (effectiveLineItems.isNotEmpty()) {
+        effectiveLineItems.sumOf { it.targetQty * it.unitPrice }.let {
+            if (it > 0.0) it else (existingBatch?.orderTotalAmount ?: 0.0)
+        }
+    } else {
+        (parsedTarget * parsedUnitPrice).let {
+            if (it > 0.0) it else (existingBatch?.orderTotalAmount ?: 0.0)
+        }
+    }
+    val prevDuePrice = if (prevDueSummary != null && kotlin.math.abs(parsedPrevDueQty - prevDueSummary.matchingItemPrevDueQty) < 0.001 && prevDueSummary.matchingItemPrevDuePrice > 0.0) {
+        prevDueSummary.matchingItemPrevDuePrice
+    } else {
+        parsedPrevDueQty * parsedUnitPrice
+    }
+    val combinedTotalTargetQty = (parsedTarget.coerceAtLeast(0.0) + parsedPrevDueQty)
+    val combinedTotalTargetPrice = newOrderTargetPrice + prevDuePrice
 
     fun applyProducedPreset(fraction: Float) {
         if (lineItems.isNotEmpty()) {
@@ -358,6 +395,83 @@ fun ProductionEditorSheet(
                 }
             }
 
+            // Dedicated Previous Item Due Qty & Separate Combined Total Target Qty & Price Fields
+            if (existingBatch != null) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = PrestigeGold.copy(alpha = 0.11f),
+                    border = BorderStroke(1.dp, PrestigeGold.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("prod_editor_prev_due_panel")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Previous Production Due & Combined Target",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = PrestigeGold
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = prevDueQtyText,
+                                onValueChange = { prevDueQtyText = it },
+                                label = { Text("Prev Due Qty (${unit.ifBlank { "pcs" }})") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("prod_prev_due_qty_input")
+                            )
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.45f)),
+                                modifier = Modifier.weight(1.2f)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = "Total Target Qty & Price",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = "${DateKeyUtils.formatQty(combinedTotalTargetQty)} ${unit.ifBlank { "pcs" }}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        color = NeonCyan
+                                    )
+                                    Text(
+                                        text = "Total Price: ${DateKeyUtils.formatCurrency(combinedTotalTargetPrice)}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        color = PrestigeGold
+                                    )
+                                }
+                            }
+                        }
+                        if (parsedPrevDueQty > 0.0) {
+                            Text(
+                                text = "New Order (${DateKeyUtils.formatQty(parsedTarget)} • ${DateKeyUtils.formatCurrency(newOrderTargetPrice)}) + Prev Due (${DateKeyUtils.formatQty(parsedPrevDueQty)} • ${DateKeyUtils.formatCurrency(prevDuePrice)})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
             if (lineItems.isNotEmpty()) {
                 Surface(
                     shape = MaterialTheme.shapes.medium,
@@ -377,6 +491,9 @@ fun ProductionEditorSheet(
                         lineItems.forEachIndexed { idx, item ->
                             val itemProd = itemProducedTexts.getOrNull(idx)?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
                             val linePrice = itemProd * item.unitPrice
+                            val itemDueInfo = prevDueSummary?.itemDueDetails?.firstOrNull {
+                                it.itemName.trim().equals(item.itemName.trim(), ignoreCase = true)
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -391,14 +508,22 @@ fun ProductionEditorSheet(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "Target: ${DateKeyUtils.formatQty(item.targetQty)} ${item.unit}" +
+                                        text = "New Target: ${DateKeyUtils.formatQty(item.targetQty)} ${item.unit}" +
                                             if (item.unitPrice > 0.0) " • ${DateKeyUtils.formatCurrency(item.unitPrice)}/${item.unit}" else "",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                    if (itemDueInfo != null && itemDueInfo.prevDueProdQty > 0.0) {
+                                        Text(
+                                            text = "Prev Due: ${DateKeyUtils.formatQty(itemDueInfo.prevDueProdQty)} • Total Target: ${DateKeyUtils.formatQty(itemDueInfo.totalTargetQty)} ${item.unit} (${DateKeyUtils.formatCurrency(itemDueInfo.totalCombinedPrice)})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            color = PrestigeGold
+                                        )
+                                    }
                                     if (item.unitPrice > 0.0) {
                                         Text(
-                                            text = "Amount: ${DateKeyUtils.formatCurrency(linePrice)}",
+                                            text = "Produced Amt: ${DateKeyUtils.formatCurrency(linePrice)}",
                                             style = MaterialTheme.typography.labelSmall,
                                             fontFamily = JetBrainsMonoFamily,
                                             color = NeonCyan
@@ -661,8 +786,14 @@ fun SubmitProductionToDeliverySheet(
         customerName: String,
         customerPhone: String,
         deliveryAddress: String,
+        deliveryMedia: DeliveryMedia,
         driverName: String,
         vehicleNote: String,
+        courierName: String,
+        courierBranch: String,
+        courierSlipNo: String,
+        conditionEnabled: Boolean,
+        conditionAmount: Double,
         deliveryAmount: Double,
         codAmount: Double,
         deliveryFee: Double,
@@ -701,8 +832,17 @@ fun SubmitProductionToDeliverySheet(
     var customerName by remember(batch) { mutableStateOf(batch.customerName) }
     var customerPhone by remember(batch) { mutableStateOf(batch.customerPhone) }
     var deliveryAddress by remember(batch) { mutableStateOf(batch.deliveryAddress) }
+    var deliveryMedia by remember { mutableStateOf(DeliveryMedia.RIDER) }
     var driverName by remember { mutableStateOf("") }
     var vehicleNote by remember { mutableStateOf("") }
+    var courierName by remember { mutableStateOf("") }
+    var courierBranch by remember { mutableStateOf("") }
+    var courierSlipNo by remember { mutableStateOf("") }
+    var conditionEnabled by remember { mutableStateOf(false) }
+    var conditionManualOverride by remember(batch) { mutableStateOf(false) }
+    var conditionAmountText by remember(batch) {
+        mutableStateOf(DateKeyUtils.formatQty(liveBreakdown.payableCod))
+    }
     var codManualOverride by remember(batch) { mutableStateOf(false) }
     var codAmountText by remember(batch) {
         mutableStateOf(DateKeyUtils.formatQty(liveBreakdown.payableCod))
@@ -712,12 +852,8 @@ fun SubmitProductionToDeliverySheet(
     var customerPickerExpanded by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
 
-    // Keep COD synced dynamically with produced qty unless manually overridden
-    val displayedCodText = if (codManualOverride) {
-        codAmountText
-    } else {
-        DateKeyUtils.formatQty(liveBreakdown.payableCod)
-    }
+    val displayedCodText = if (codManualOverride) codAmountText else DateKeyUtils.formatQty(liveBreakdown.payableCod)
+    val displayedConditionText = if (conditionManualOverride) conditionAmountText else DateKeyUtils.formatQty(liveBreakdown.payableCod)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -884,30 +1020,14 @@ fun SubmitProductionToDeliverySheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            OutlinedTextField(
+                value = customerPhone,
+                onValueChange = { customerPhone = it.take(30) },
+                label = { Text("Phone") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                 modifier = Modifier.fillMaxWidth()
-            ) {
-                OutlinedTextField(
-                    value = customerPhone,
-                    onValueChange = { customerPhone = it.take(30) },
-                    label = { Text("Phone") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = displayedCodText,
-                    onValueChange = {
-                        codManualOverride = true
-                        codAmountText = it
-                    },
-                    label = { Text("COD / Payable (৳)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            )
 
             OutlinedTextField(
                 value = deliveryAddress,
@@ -917,46 +1037,42 @@ fun SubmitProductionToDeliverySheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                OutlinedTextField(
-                    value = driverName,
-                    onValueChange = { driverName = it.take(60) },
-                    label = { Text("Driver / Rider") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = vehicleNote,
-                    onValueChange = { vehicleNote = it.take(60) },
-                    label = { Text("Vehicle / Note") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            DeliveryMediaDetailsSection(
+                deliveryMedia = deliveryMedia,
+                onMediaChange = { deliveryMedia = it },
+                driverName = driverName,
+                onDriverNameChange = { driverName = it.take(60) },
+                vehicleNote = vehicleNote,
+                onVehicleNoteChange = { vehicleNote = it.take(60) },
+                courierName = courierName,
+                onCourierNameChange = { courierName = it.take(80) },
+                courierBranch = courierBranch,
+                onCourierBranchChange = { courierBranch = it.take(80) },
+                courierSlipNo = courierSlipNo,
+                onCourierSlipNoChange = { courierSlipNo = it.take(60) },
+                conditionEnabled = conditionEnabled,
+                onConditionEnabledChange = { conditionEnabled = it },
+                conditionAmountText = displayedConditionText,
+                onConditionAmountChange = {
+                    conditionManualOverride = true
+                    conditionAmountText = it
+                },
+                codAmountText = displayedCodText,
+                onCodAmountChange = {
+                    codManualOverride = true
+                    codAmountText = it
+                },
+                deliveryFeeText = deliveryFeeText,
+                onDeliveryFeeChange = { deliveryFeeText = it }
+            )
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            OutlinedTextField(
+                value = notes,
+                onValueChange = { notes = it.take(300) },
+                label = { Text("Delivery Notes") },
+                maxLines = 2,
                 modifier = Modifier.fillMaxWidth()
-            ) {
-                OutlinedTextField(
-                    value = deliveryFeeText,
-                    onValueChange = { deliveryFeeText = it },
-                    label = { Text("Delivery Fee") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = notes,
-                    onValueChange = { notes = it.take(300) },
-                    label = { Text("Delivery Notes") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1.4f)
-                )
-            }
+            )
 
             Row(
                 horizontalArrangement = Arrangement.End,
@@ -990,6 +1106,11 @@ fun SubmitProductionToDeliverySheet(
 
                         val breakdown = ProductionPriceCalculator.calculate(batch, totalProduced, updatedItems)
                         val cod = (if (codManualOverride) codAmountText.toDoubleOrNull() else breakdown.payableCod) ?: 0.0
+                        val condAmt = if (conditionEnabled) {
+                            (if (conditionManualOverride) conditionAmountText.toDoubleOrNull() else breakdown.payableCod) ?: -1.0
+                        } else {
+                            0.0
+                        }
                         val fee = deliveryFeeText.toDoubleOrNull() ?: 0.0
 
                         when {
@@ -997,6 +1118,10 @@ fun SubmitProductionToDeliverySheet(
                                 validationError = "Produced quantity must be greater than 0."
                             customerName.isBlank() ->
                                 validationError = "Customer / Recipient name is required for delivery."
+                            deliveryMedia == DeliveryMedia.COURIER && courierName.isBlank() ->
+                                validationError = "Please enter Courier Name."
+                            conditionEnabled && condAmt <= 0.0 ->
+                                validationError = "Please enter Condition Amount greater than 0."
                             cod < 0.0 || fee < 0.0 ->
                                 validationError = "Amounts cannot be negative."
                             else -> {
@@ -1007,8 +1132,14 @@ fun SubmitProductionToDeliverySheet(
                                     customerName,
                                     customerPhone,
                                     deliveryAddress,
+                                    deliveryMedia,
                                     driverName,
                                     vehicleNote,
+                                    courierName,
+                                    courierBranch,
+                                    courierSlipNo,
+                                    conditionEnabled,
+                                    condAmt.coerceAtLeast(0.0),
                                     breakdown.producedValue,
                                     cod,
                                     fee,
@@ -1048,8 +1179,14 @@ fun DeliveryEditorSheet(
         customerPhone: String,
         deliveryAddress: String,
         itemsSummary: String,
+        deliveryMedia: DeliveryMedia,
         driverName: String,
         vehicleNote: String,
+        courierName: String,
+        courierBranch: String,
+        courierSlipNo: String,
+        conditionEnabled: Boolean,
+        conditionAmount: Double,
         codAmount: Double,
         deliveryFee: Double,
         notes: String,
@@ -1061,8 +1198,17 @@ fun DeliveryEditorSheet(
     var customerPhone by remember(existingDelivery) { mutableStateOf(existingDelivery.customerPhone) }
     var deliveryAddress by remember(existingDelivery) { mutableStateOf(existingDelivery.deliveryAddress) }
     var itemsSummary by remember(existingDelivery) { mutableStateOf(existingDelivery.itemsSummary) }
+    var deliveryMedia by remember(existingDelivery) { mutableStateOf(existingDelivery.mediaType) }
     var driverName by remember(existingDelivery) { mutableStateOf(existingDelivery.driverName) }
     var vehicleNote by remember(existingDelivery) { mutableStateOf(existingDelivery.vehicleNote) }
+    var courierName by remember(existingDelivery) { mutableStateOf(existingDelivery.courierName) }
+    var courierBranch by remember(existingDelivery) { mutableStateOf(existingDelivery.courierBranch) }
+    var courierSlipNo by remember(existingDelivery) { mutableStateOf(existingDelivery.courierSlipNo) }
+    var conditionEnabled by remember(existingDelivery) { mutableStateOf(existingDelivery.conditionEnabled) }
+    var conditionAmountText by remember(existingDelivery) {
+        val initCond = if (existingDelivery.conditionAmount > 0.0) existingDelivery.conditionAmount else existingDelivery.codAmount
+        mutableStateOf(DateKeyUtils.formatQty(initCond))
+    }
     var codAmountText by remember(existingDelivery) {
         mutableStateOf(DateKeyUtils.formatQty(existingDelivery.codAmount))
     }
@@ -1139,47 +1285,28 @@ fun DeliveryEditorSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                OutlinedTextField(
-                    value = driverName,
-                    onValueChange = { driverName = it.take(60) },
-                    label = { Text("Driver / Rider") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = vehicleNote,
-                    onValueChange = { vehicleNote = it.take(60) },
-                    label = { Text("Vehicle / Note") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                OutlinedTextField(
-                    value = codAmountText,
-                    onValueChange = { codAmountText = it },
-                    label = { Text("COD Amount") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = deliveryFeeText,
-                    onValueChange = { deliveryFeeText = it },
-                    label = { Text("Delivery Fee") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            DeliveryMediaDetailsSection(
+                deliveryMedia = deliveryMedia,
+                onMediaChange = { deliveryMedia = it },
+                driverName = driverName,
+                onDriverNameChange = { driverName = it.take(60) },
+                vehicleNote = vehicleNote,
+                onVehicleNoteChange = { vehicleNote = it.take(60) },
+                courierName = courierName,
+                onCourierNameChange = { courierName = it.take(80) },
+                courierBranch = courierBranch,
+                onCourierBranchChange = { courierBranch = it.take(80) },
+                courierSlipNo = courierSlipNo,
+                onCourierSlipNoChange = { courierSlipNo = it.take(60) },
+                conditionEnabled = conditionEnabled,
+                onConditionEnabledChange = { conditionEnabled = it },
+                conditionAmountText = conditionAmountText,
+                onConditionAmountChange = { conditionAmountText = it },
+                codAmountText = codAmountText,
+                onCodAmountChange = { codAmountText = it },
+                deliveryFeeText = deliveryFeeText,
+                onDeliveryFeeChange = { deliveryFeeText = it }
+            )
 
             Text("Dispatch Status", style = MaterialTheme.typography.labelLarge)
             Row(
@@ -1219,10 +1346,15 @@ fun DeliveryEditorSheet(
                     enabled = !isSaving,
                     onClick = {
                         val cod = codAmountText.toDoubleOrNull() ?: 0.0
+                        val condAmt = if (conditionEnabled) (conditionAmountText.toDoubleOrNull() ?: -1.0) else 0.0
                         val fee = deliveryFeeText.toDoubleOrNull() ?: 0.0
                         when {
                             customerName.isBlank() -> validationError = "Please enter recipient name."
                             itemsSummary.isBlank() -> validationError = "Please enter items summary."
+                            deliveryMedia == DeliveryMedia.COURIER && courierName.isBlank() ->
+                                validationError = "Please enter Courier Name."
+                            conditionEnabled && condAmt <= 0.0 ->
+                                validationError = "Please enter Condition Amount greater than 0."
                             cod < 0.0 || fee < 0.0 -> validationError = "Amounts cannot be negative."
                             else -> {
                                 validationError = null
@@ -1231,8 +1363,14 @@ fun DeliveryEditorSheet(
                                     customerPhone,
                                     deliveryAddress,
                                     itemsSummary,
+                                    deliveryMedia,
                                     driverName,
                                     vehicleNote,
+                                    courierName,
+                                    courierBranch,
+                                    courierSlipNo,
+                                    conditionEnabled,
+                                    condAmt.coerceAtLeast(0.0),
                                     cod,
                                     fee,
                                     notes,
@@ -1250,6 +1388,188 @@ fun DeliveryEditorSheet(
                     Text("Update Delivery")
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DeliveryMediaDetailsSection(
+    deliveryMedia: DeliveryMedia,
+    onMediaChange: (DeliveryMedia) -> Unit,
+    driverName: String,
+    onDriverNameChange: (String) -> Unit,
+    vehicleNote: String,
+    onVehicleNoteChange: (String) -> Unit,
+    courierName: String,
+    onCourierNameChange: (String) -> Unit,
+    courierBranch: String,
+    onCourierBranchChange: (String) -> Unit,
+    courierSlipNo: String,
+    onCourierSlipNoChange: (String) -> Unit,
+    conditionEnabled: Boolean,
+    onConditionEnabledChange: (Boolean) -> Unit,
+    conditionAmountText: String,
+    onConditionAmountChange: (String) -> Unit,
+    codAmountText: String,
+    onCodAmountChange: (String) -> Unit,
+    deliveryFeeText: String,
+    onDeliveryFeeChange: (String) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("Delivery Media", style = MaterialTheme.typography.labelLarge)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            DeliveryMedia.entries.forEach { media ->
+                FilterChip(
+                    selected = deliveryMedia == media,
+                    onClick = { onMediaChange(media) },
+                    label = { Text(media.label) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("delivery_media_${media.name.lowercase()}")
+                )
+            }
+        }
+
+        if (deliveryMedia == DeliveryMedia.RIDER) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedTextField(
+                    value = driverName,
+                    onValueChange = onDriverNameChange,
+                    label = { Text("Driver / Rider Name") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = vehicleNote,
+                    onValueChange = onVehicleNoteChange,
+                    label = { Text("Vehicle / Contact") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        } else {
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Courier Details", style = MaterialTheme.typography.labelLarge, color = NeonCyan)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                    ) {
+                        COURIER_PRESETS.forEach { preset ->
+                            FilterChip(
+                                selected = courierName.equals(preset, ignoreCase = true),
+                                onClick = { onCourierNameChange(preset) },
+                                label = { Text(preset) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = courierName,
+                        onValueChange = onCourierNameChange,
+                        label = { Text("Courier Name *") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("courier_name_input")
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedTextField(
+                            value = courierBranch,
+                            onValueChange = onCourierBranchChange,
+                            label = { Text("Branch") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("courier_branch_input")
+                        )
+                        OutlinedTextField(
+                            value = courierSlipNo,
+                            onValueChange = onCourierSlipNoChange,
+                            label = { Text("Slip / CN No") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("courier_slip_input")
+                        )
+                    }
+                }
+            }
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            OutlinedTextField(
+                value = codAmountText,
+                onValueChange = onCodAmountChange,
+                label = { Text("COD Amount (৳)") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedTextField(
+                value = deliveryFeeText,
+                onValueChange = onDeliveryFeeChange,
+                label = { Text(if (deliveryMedia == DeliveryMedia.COURIER) "Courier Charge (৳)" else "Delivery Fee (৳)") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        // Condition / Payment Option
+        Text("Condition Option", style = MaterialTheme.typography.labelLarge)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            FilterChip(
+                selected = !conditionEnabled,
+                onClick = { onConditionEnabledChange(false) },
+                label = { Text("Normal / No Condition") },
+                modifier = Modifier.weight(1f)
+            )
+            FilterChip(
+                selected = conditionEnabled,
+                onClick = { onConditionEnabledChange(true) },
+                label = { Text("Condition") },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("delivery_condition_chip")
+            )
+        }
+
+        if (conditionEnabled) {
+            OutlinedTextField(
+                value = conditionAmountText,
+                onValueChange = onConditionAmountChange,
+                label = { Text("Condition Amount (৳) *") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("delivery_condition_amount_input")
+            )
         }
     }
 }

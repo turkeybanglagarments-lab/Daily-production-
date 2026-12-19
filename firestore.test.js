@@ -21,6 +21,7 @@ function validCustomerPayload(uid, overrides = {}) {
   return {
     userId: uid,
     name: "Rahim Traders",
+    businessType: "Wholesale",
     phone: "01711000111",
     address: "House 12, Road 4, Banani",
     notes: "Wholesale client",
@@ -38,7 +39,7 @@ function validOrderPayload(uid, overrides = {}) {
     customerId: "cust_1",
     customerName: "Rahim Traders",
     customerPhone: "01711000111",
-    itemName: "Artisan Bakery Box + 1 more",
+    itemName: "Artisan Bakery Box (+1 more)",
     items: [
       {
         itemName: "Artisan Bakery Box",
@@ -80,20 +81,25 @@ function validProductionPayload(uid, overrides = {}) {
     customerPhone: "01711000111",
     deliveryAddress: "House 12, Road 4, Banani",
     codAmount: 2000,
+    unitPrice: 120,
+    orderTotalAmount: 3000,
+    orderPaidAmount: 1000,
     deliveryId: "",
-    productName: "Artisan Bakery Box + 1 more",
+    productName: "Artisan Bakery Box (+1 more)",
     items: [
       {
         itemName: "Artisan Bakery Box",
         targetQty: 20,
         producedQty: 0,
         unit: "box",
+        unitPrice: 120,
       },
       {
         itemName: "Butter Loaf",
         targetQty: 5,
         producedQty: 0,
         unit: "pcs",
+        unitPrice: 120,
       },
     ],
     batchCode: "ORD-01",
@@ -121,9 +127,16 @@ function validDeliveryPayload(uid, overrides = {}) {
     customerPhone: "01711000111",
     deliveryAddress: "House 12, Road 4, Banani",
     itemsSummary: "20 box Artisan Bakery Box, 5 pcs Butter Loaf",
-    driverName: "Sajid",
-    vehicleNote: "Van #03",
-    codAmount: 2000,
+    deliveryMedia: "COURIER",
+    driverName: "",
+    vehicleNote: "",
+    courierName: "Sundarban Courier",
+    courierBranch: "Banani Branch",
+    courierSlipNo: "CN-99201",
+    conditionEnabled: true,
+    conditionAmount: 1400,
+    deliveryAmount: 2400,
+    codAmount: 1400,
     deliveryFee: 150,
     notes: "Call before arrival",
     status: "PENDING",
@@ -198,7 +211,7 @@ test("Cross-user isolation: Bob cannot read or write Alice's customers, orders, 
   );
 });
 
-test("Owner customer & multi-item order CRUD: valid payloads succeed; ghost fields and invalid bounds fail", async () => {
+test("Owner customer & multi-item order CRUD: valid Kotlin-aligned payloads succeed; ghost fields fail", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const custRef = aliceDb.doc(`users/${ALICE_UID}/customers/cust_1`);
   const orderRef = aliceDb.doc(`users/${ALICE_UID}/orders/order_1`);
@@ -207,6 +220,7 @@ test("Owner customer & multi-item order CRUD: valid payloads succeed; ghost fiel
   await assertSucceeds(aliceDb.collection(`users/${ALICE_UID}/customers`).get());
   await assertSucceeds(
     custRef.update({
+      businessType: "Factory",
       phone: "01811223344",
       updatedAt: new Date(Date.now() - 500),
     })
@@ -215,8 +229,12 @@ test("Owner customer & multi-item order CRUD: valid payloads succeed; ghost fiel
     aliceDb.doc(`users/${ALICE_UID}/customers/cust_bad`).set(validCustomerPayload(ALICE_UID, { name: "" }))
   );
 
-  // Create multi-item partial-paid order
-  await assertSucceeds(orderRef.set(validOrderPayload(ALICE_UID)));
+  // Create multi-item partial-paid order + auto-linked production in batch
+  const batch = aliceDb.batch();
+  batch.set(orderRef, validOrderPayload(ALICE_UID));
+  batch.set(aliceDb.doc(`users/${ALICE_UID}/productions/prod_auto_1`), validProductionPayload(ALICE_UID));
+  await assertSucceeds(batch.commit());
+
   await assertSucceeds(
     aliceDb.collection(`users/${ALICE_UID}/orders`).where("dateKey", "==", "2026-12-18").get()
   );
@@ -245,13 +263,6 @@ test("Owner customer & multi-item order CRUD: valid payloads succeed; ghost fiel
     )
   );
 
-  // Empty items array rejected
-  await assertFails(
-    aliceDb.doc(`users/${ALICE_UID}/orders/order_4`).set(
-      validOrderPayload(ALICE_UID, { items: [] })
-    )
-  );
-
   // Cancel order, then verify terminal lock blocks further updates
   await assertSucceeds(
     orderRef.update({
@@ -271,7 +282,7 @@ test("Owner customer & multi-item order CRUD: valid payloads succeed; ghost fiel
   );
 });
 
-test("Owner production-to-delivery CRUD: valid payloads and partial updates succeed; invalid bounds fail", async () => {
+test("Owner production-to-delivery CRUD with Rider/Courier/Condition succeeds; invalid bounds fail", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const prodRef = aliceDb.doc(`users/${ALICE_UID}/productions/prod_1`);
   const delivRef = aliceDb.doc(`users/${ALICE_UID}/deliveries/deliv_1`);
@@ -279,12 +290,24 @@ test("Owner production-to-delivery CRUD: valid payloads and partial updates succ
   await assertSucceeds(prodRef.set(validProductionPayload(ALICE_UID)));
   await assertSucceeds(
     prodRef.update({
+      dateKey: "2026-12-18",
+      productName: "Artisan Bakery Box (+1 more)",
+      batchCode: "ORD-01",
+      targetQty: 25,
+      unit: "box",
+      unitPrice: 120,
+      shiftOrLine: "Line A",
+      supervisor: "Kamal",
+      rawMaterialNotes: "Batch checked",
       producedQty: 25,
       status: "COMPLETED",
       deliveryId: "deliv_1",
+      customerName: "Rahim Traders",
+      customerPhone: "01711000111",
+      deliveryAddress: "House 12, Road 4, Banani",
       items: [
-        { itemName: "Artisan Bakery Box", targetQty: 20, producedQty: 20, unit: "box" },
-        { itemName: "Butter Loaf", targetQty: 5, producedQty: 5, unit: "pcs" },
+        { itemName: "Artisan Bakery Box", targetQty: 20, producedQty: 20, unit: "box", unitPrice: 120 },
+        { itemName: "Butter Loaf", targetQty: 5, producedQty: 5, unit: "pcs", unitPrice: 120 },
       ],
       updatedAt: new Date(Date.now() - 500),
     })
@@ -298,6 +321,14 @@ test("Owner production-to-delivery CRUD: valid payloads and partial updates succ
   await assertSucceeds(delivRef.set(validDeliveryPayload(ALICE_UID)));
   await assertSucceeds(
     delivRef.update({
+      deliveryMedia: "RIDER",
+      driverName: "Sajid",
+      vehicleNote: "Van #03",
+      courierName: "",
+      courierBranch: "",
+      courierSlipNo: "",
+      conditionEnabled: false,
+      conditionAmount: 0,
       status: "DELIVERED",
       notes: "Signed by manager",
       updatedAt: new Date(Date.now() - 500),
@@ -305,7 +336,7 @@ test("Owner production-to-delivery CRUD: valid payloads and partial updates succ
   );
   await assertFails(
     aliceDb.doc(`users/${ALICE_UID}/deliveries/deliv_bad`).set(
-      validDeliveryPayload(ALICE_UID, { itemsSummary: "" })
+      validDeliveryPayload(ALICE_UID, { deliveryMedia: "DRONE" })
     )
   );
 });

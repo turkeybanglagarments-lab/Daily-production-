@@ -7,6 +7,7 @@ import com.example.data.firebase.handleFirestoreError
 import com.example.data.model.CustomerOrder
 import com.example.data.model.CustomerProfile
 import com.example.data.model.DateKeyUtils
+import com.example.data.model.DeliveryMedia
 import com.example.data.model.DeliveryRecord
 import com.example.data.model.DeliveryStatus
 import com.example.data.model.OrderLineItem
@@ -665,8 +666,14 @@ class DailyOpsRepository(
         customerName: String,
         customerPhone: String,
         deliveryAddress: String,
+        deliveryMedia: DeliveryMedia = DeliveryMedia.RIDER,
         driverName: String,
         vehicleNote: String,
+        courierName: String = "",
+        courierBranch: String = "",
+        courierSlipNo: String = "",
+        conditionEnabled: Boolean = false,
+        conditionAmount: Double = 0.0,
         deliveryAmount: Double,
         codAmount: Double,
         deliveryFee: Double,
@@ -684,6 +691,10 @@ class DailyOpsRepository(
             val cleanAddress = deliveryAddress.trim().take(200)
             val cleanDriver = driverName.trim().take(60)
             val cleanVehicle = vehicleNote.trim().take(60)
+            val cleanCourierName = courierName.trim().take(80)
+            val cleanCourierBranch = courierBranch.trim().take(80)
+            val cleanCourierSlipNo = courierSlipNo.trim().take(60)
+            val cleanConditionAmt = if (conditionEnabled) conditionAmount.coerceIn(0.0, 100_000_000.0) else 0.0
             val cleanNotes = notes.trim().take(300)
             val cleanDeliveryAmt = deliveryAmount.coerceIn(0.0, 100_000_000.0)
             val cleanCod = codAmount.coerceIn(0.0, 100_000_000.0)
@@ -747,8 +758,14 @@ class DailyOpsRepository(
                         "customerPhone" to cleanPhone,
                         "deliveryAddress" to cleanAddress,
                         "itemsSummary" to itemsSummary,
+                        "deliveryMedia" to deliveryMedia.name,
                         "driverName" to cleanDriver,
                         "vehicleNote" to cleanVehicle,
+                        "courierName" to cleanCourierName,
+                        "courierBranch" to cleanCourierBranch,
+                        "courierSlipNo" to cleanCourierSlipNo,
+                        "conditionEnabled" to conditionEnabled,
+                        "conditionAmount" to cleanConditionAmt,
                         "deliveryAmount" to cleanDeliveryAmt,
                         "codAmount" to cleanCod,
                         "deliveryFee" to cleanFee,
@@ -769,8 +786,14 @@ class DailyOpsRepository(
                         "customerPhone" to cleanPhone,
                         "deliveryAddress" to cleanAddress,
                         "itemsSummary" to itemsSummary,
+                        "deliveryMedia" to deliveryMedia.name,
                         "driverName" to cleanDriver,
                         "vehicleNote" to cleanVehicle,
+                        "courierName" to cleanCourierName,
+                        "courierBranch" to cleanCourierBranch,
+                        "courierSlipNo" to cleanCourierSlipNo,
+                        "conditionEnabled" to conditionEnabled,
+                        "conditionAmount" to cleanConditionAmt,
                         "deliveryAmount" to cleanDeliveryAmt,
                         "codAmount" to cleanCod,
                         "deliveryFee" to cleanFee,
@@ -860,8 +883,14 @@ class DailyOpsRepository(
         customerPhone: String,
         deliveryAddress: String,
         itemsSummary: String,
+        deliveryMedia: DeliveryMedia,
         driverName: String,
         vehicleNote: String,
+        courierName: String,
+        courierBranch: String,
+        courierSlipNo: String,
+        conditionEnabled: Boolean,
+        conditionAmount: Double,
         codAmount: Double,
         deliveryFee: Double,
         notes: String,
@@ -875,6 +904,7 @@ class DailyOpsRepository(
             val cleanPhone = customerPhone.trim().take(30)
             val cleanAddress = deliveryAddress.trim().take(200)
             val cleanItems = itemsSummary.trim().take(200)
+            val cleanConditionAmt = if (conditionEnabled) conditionAmount.coerceIn(0.0, 100_000_000.0) else 0.0
             require(cleanCustomer.isNotEmpty()) { "Recipient name is required." }
             require(cleanItems.isNotEmpty()) { "Items summary is required." }
 
@@ -889,8 +919,15 @@ class DailyOpsRepository(
                     "customerPhone" to cleanPhone,
                     "deliveryAddress" to cleanAddress,
                     "itemsSummary" to cleanItems,
+                    "deliveryMedia" to deliveryMedia.name,
                     "driverName" to driverName.trim().take(60),
                     "vehicleNote" to vehicleNote.trim().take(60),
+                    "courierName" to courierName.trim().take(80),
+                    "courierBranch" to courierBranch.trim().take(80),
+                    "courierSlipNo" to courierSlipNo.trim().take(60),
+                    "conditionEnabled" to conditionEnabled,
+                    "conditionAmount" to cleanConditionAmt,
+                    "deliveryAmount" to delivery.deliveryAmount.coerceIn(0.0, 100_000_000.0),
                     "codAmount" to codAmount.coerceIn(0.0, 100_000_000.0),
                     "deliveryFee" to deliveryFee.coerceIn(0.0, 1_000_000.0),
                     "notes" to notes.trim().take(300),

@@ -156,55 +156,111 @@ object ReportDataBuilder {
                 ?: batch?.let { delivsByProdId[it.id] }
                 ?: delivsByOrderId[order.id]
 
-            val itemSummary = order.effectiveItems.joinToString(", ") {
-                "${it.itemName} (${DateKeyUtils.formatQty(it.quantity)} ${it.unit})"
-            }.ifBlank { order.itemName }
-
-            val prodText = if (batch != null) {
-                "${DateKeyUtils.formatQty(batch.producedQty)}/${DateKeyUtils.formatQty(batch.targetQty)}"
-            } else {
-                "0/${DateKeyUtils.formatQty(order.quantity)}"
-            }
             val delivText = deliv?.deliveryStatus?.label ?: "Not Sent"
-            val hasDue = order.dueAmount > 0.0 || deliv?.deliveryStatus != DeliveryStatus.DELIVERED
+            val orderItems = order.effectiveItems
+            val orderLineSum = orderItems.sumOf {
+                if (it.lineTotal > 0.0) it.lineTotal else it.quantity * it.unitPrice
+            }.takeIf { it > 0.0 } ?: order.totalAmount
 
-            rows.add(
-                ReportTableRow(
-                    cells = listOf(
-                        order.customerName.ifBlank { "Walk-in" },
-                        itemSummary,
-                        prodText,
-                        DateKeyUtils.formatCurrency(order.totalAmount),
-                        DateKeyUtils.formatCurrency(order.effectivePaidAmount),
-                        DateKeyUtils.formatCurrency(order.dueAmount),
-                        delivText
-                    ),
-                    statusBadge = delivText,
-                    highlightWarning = hasDue
+            if (orderItems.isEmpty()) {
+                val prodQty = batch?.producedQty ?: 0.0
+                val prodText = "${DateKeyUtils.formatQty(prodQty)}/${DateKeyUtils.formatQty(order.quantity)} ${order.unit}"
+                val hasDue = order.dueAmount > 0.0 || deliv?.deliveryStatus != DeliveryStatus.DELIVERED
+                rows.add(
+                    ReportTableRow(
+                        cells = listOf(
+                            order.customerName.ifBlank { "Walk-in" },
+                            order.itemName.ifBlank { "-" },
+                            prodText,
+                            DateKeyUtils.formatCurrency(order.totalAmount),
+                            DateKeyUtils.formatCurrency(order.effectivePaidAmount),
+                            DateKeyUtils.formatCurrency(order.dueAmount),
+                            delivText
+                        ),
+                        statusBadge = delivText,
+                        highlightWarning = hasDue
+                    )
                 )
-            )
+            } else {
+                orderItems.forEachIndexed { idx, lineItem ->
+                    val matchedProdLine = batch?.items?.let { pItems ->
+                        pItems.firstOrNull {
+                            it.itemName.trim().equals(lineItem.itemName.trim(), ignoreCase = true)
+                        } ?: pItems.getOrNull(idx)
+                    }
+                    val itemProduced = when {
+                        matchedProdLine != null -> matchedProdLine.producedQty
+                        orderItems.size == 1 && batch != null -> batch.producedQty
+                        else -> 0.0
+                    }
+                    val lineAmt = if (lineItem.lineTotal > 0.0) lineItem.lineTotal else lineItem.quantity * lineItem.unitPrice
+                    val ratio = if (orderLineSum > 0.0) (lineAmt / orderLineSum).coerceIn(0.0, 1.0) else (1.0 / orderItems.size)
+                    val itemTotal = if (order.totalAmount > 0.0) order.totalAmount * ratio else lineAmt
+                    val itemPaid = order.effectivePaidAmount * ratio
+                    val itemDue = (itemTotal - itemPaid).coerceAtLeast(0.0)
+                    val hasDue = itemDue > 0.0 || itemProduced < lineItem.quantity || deliv?.deliveryStatus != DeliveryStatus.DELIVERED
+
+                    rows.add(
+                        ReportTableRow(
+                            cells = listOf(
+                                order.customerName.ifBlank { "Walk-in" },
+                                "${lineItem.itemName} (${DateKeyUtils.formatQty(lineItem.quantity)} ${lineItem.unit})",
+                                "${DateKeyUtils.formatQty(itemProduced)}/${DateKeyUtils.formatQty(lineItem.quantity)} ${lineItem.unit}",
+                                DateKeyUtils.formatCurrency(itemTotal),
+                                DateKeyUtils.formatCurrency(itemPaid),
+                                DateKeyUtils.formatCurrency(itemDue),
+                                delivText
+                            ),
+                            statusBadge = delivText,
+                            highlightWarning = hasDue
+                        )
+                    )
+                }
+            }
         }
 
-        // Also include standalone production batches (not linked to an order on this date)
+        // Also include standalone production batches (not linked to an order on this date), one row per item
         dayProds.filter { it.id !in linkedBatchIds }.forEach { batch ->
             val deliv = batch.deliveryId.takeIf { it.isNotBlank() }?.let { delivsById[it] }
                 ?: delivsByProdId[batch.id]
             val delivText = deliv?.deliveryStatus?.label ?: "In Prod"
-            rows.add(
-                ReportTableRow(
-                    cells = listOf(
-                        batch.customerName.ifBlank { "Stock Batch" },
-                        batch.productName,
-                        "${DateKeyUtils.formatQty(batch.producedQty)}/${DateKeyUtils.formatQty(batch.targetQty)}",
-                        DateKeyUtils.formatCurrency(batch.codAmount),
-                        "৳0",
-                        DateKeyUtils.formatCurrency(batch.codAmount),
-                        delivText
-                    ),
-                    statusBadge = delivText,
-                    highlightWarning = batch.producedQty < batch.targetQty || deliv?.deliveryStatus != DeliveryStatus.DELIVERED
+            if (batch.items.isNotEmpty()) {
+                batch.items.forEach { pLine ->
+                    val lineValue = pLine.producedQty * pLine.unitPrice
+                    rows.add(
+                        ReportTableRow(
+                            cells = listOf(
+                                batch.customerName.ifBlank { "Stock Batch" },
+                                "${pLine.itemName} (${DateKeyUtils.formatQty(pLine.targetQty)} ${pLine.unit})",
+                                "${DateKeyUtils.formatQty(pLine.producedQty)}/${DateKeyUtils.formatQty(pLine.targetQty)} ${pLine.unit}",
+                                DateKeyUtils.formatCurrency(lineValue),
+                                "৳0",
+                                DateKeyUtils.formatCurrency(lineValue),
+                                delivText
+                            ),
+                            statusBadge = delivText,
+                            highlightWarning = pLine.producedQty < pLine.targetQty || deliv?.deliveryStatus != DeliveryStatus.DELIVERED
+                        )
+                    )
+                }
+            } else {
+                val prodVal = (batch.producedQty * batch.unitPrice).takeIf { it > 0.0 } ?: batch.codAmount
+                rows.add(
+                    ReportTableRow(
+                        cells = listOf(
+                            batch.customerName.ifBlank { "Stock Batch" },
+                            batch.productName,
+                            "${DateKeyUtils.formatQty(batch.producedQty)}/${DateKeyUtils.formatQty(batch.targetQty)} ${batch.unit}",
+                            DateKeyUtils.formatCurrency(prodVal),
+                            "৳0",
+                            DateKeyUtils.formatCurrency(batch.codAmount),
+                            delivText
+                        ),
+                        statusBadge = delivText,
+                        highlightWarning = batch.producedQty < batch.targetQty || deliv?.deliveryStatus != DeliveryStatus.DELIVERED
+                    )
                 )
-            )
+            }
         }
 
         val totalOrderAmt = dayOrders.sumOf { it.totalAmount }
@@ -223,9 +279,9 @@ object ReportDataBuilder {
             appendLine("Deliveries: $deliveredCount / ${dayDelivs.size} Delivered")
             if (rows.isNotEmpty()) {
                 appendLine()
-                appendLine("Details:")
-                rows.take(15).forEachIndexed { i, r ->
-                    appendLine("${i + 1}. ${r.cells[0]} | ${r.cells[1]} | Prod ${r.cells[2]} | Due ${r.cells[5]} | ${r.cells[6]}")
+                appendLine("Items Breakdown (${rows.size}):")
+                rows.take(40).forEachIndexed { i, r ->
+                    appendLine("${i + 1}. ${r.cells[0]} — ${r.cells[1]} | Prod ${r.cells[2]} | Amt ${r.cells[3]} | Due ${r.cells[5]} | ${r.cells[6]}")
                 }
             }
         }.trim()
@@ -446,7 +502,10 @@ object ReportDataBuilder {
         var totalProdRem = 0.0
         var totalUndelivered = 0
 
-        val rows = sortedBuckets.map { b ->
+        val batchesByOrderId = allProductions.filter { it.orderId.isNotBlank() }.associateBy { it.orderId }
+        val rows = mutableListOf<ReportTableRow>()
+
+        sortedBuckets.forEach { b ->
             val amt = b.orders.sumOf { it.totalAmount }
             val paid = b.orders.sumOf { it.effectivePaidAmount }
             val due = b.orders.sumOf { it.dueAmount }
@@ -461,19 +520,95 @@ object ReportDataBuilder {
             totalProdRem += remProdQty
             totalUndelivered += b.undeliveredCount
 
-            ReportTableRow(
-                cells = listOf(
-                    b.name,
-                    b.phone.ifBlank { "-" },
-                    "${b.orders.size}",
-                    DateKeyUtils.formatCurrency(amt),
-                    DateKeyUtils.formatCurrency(paid),
-                    DateKeyUtils.formatCurrency(due),
-                    "${DateKeyUtils.formatQty(remProdQty)} qty (${b.undeliveredCount} pend)"
-                ),
-                statusBadge = if (due > 0.0 || b.undeliveredCount > 0) "Due / Pend" else "Clear",
-                highlightWarning = due > 0.0 || b.undeliveredCount > 0
-            )
+            val custLabel = if (b.phone.isNotBlank()) "${b.name} (${b.phone})" else b.name
+            val linkedBatchIds = mutableSetOf<String>()
+
+            b.orders.forEach { order ->
+                val linkedBatch = batchesByOrderId[order.id]
+                if (linkedBatch != null) linkedBatchIds.add(linkedBatch.id)
+                val items = order.effectiveItems
+                val orderLineSum = items.sumOf {
+                    if (it.lineTotal > 0.0) it.lineTotal else it.quantity * it.unitPrice
+                }.takeIf { it > 0.0 } ?: order.totalAmount
+
+                items.forEachIndexed { idx, line ->
+                    val matchedProdLine = linkedBatch?.items?.let { pItems ->
+                        pItems.firstOrNull {
+                            it.itemName.trim().equals(line.itemName.trim(), ignoreCase = true)
+                        } ?: pItems.getOrNull(idx)
+                    }
+                    val itemProd = when {
+                        matchedProdLine != null -> matchedProdLine.producedQty
+                        items.size == 1 && linkedBatch != null -> linkedBatch.producedQty
+                        else -> 0.0
+                    }
+                    val itemRemProd = (line.quantity - itemProd).coerceAtLeast(0.0)
+                    val lineAmt = if (line.lineTotal > 0.0) line.lineTotal else line.quantity * line.unitPrice
+                    val ratio = if (orderLineSum > 0.0) (lineAmt / orderLineSum).coerceIn(0.0, 1.0) else (1.0 / items.size.coerceAtLeast(1))
+                    val itemTotal = if (order.totalAmount > 0.0) order.totalAmount * ratio else lineAmt
+                    val itemPaid = order.effectivePaidAmount * ratio
+                    val itemDue = (itemTotal - itemPaid).coerceAtLeast(0.0)
+                    val hasPending = itemDue > 0.0 || itemRemProd > 0.0
+
+                    rows.add(
+                        ReportTableRow(
+                            cells = listOf(
+                                custLabel,
+                                "${line.itemName} (${order.dateKey})",
+                                "${DateKeyUtils.formatQty(line.quantity)} ${line.unit}",
+                                DateKeyUtils.formatCurrency(itemTotal),
+                                DateKeyUtils.formatCurrency(itemPaid),
+                                DateKeyUtils.formatCurrency(itemDue),
+                                "${DateKeyUtils.formatQty(itemRemProd)} ${line.unit} rem"
+                            ),
+                            statusBadge = if (hasPending) "Due / Pend" else "Clear",
+                            highlightWarning = hasPending
+                        )
+                    )
+                }
+            }
+
+            // Include any standalone production batches for this customer not linked to an order above
+            b.batches.filter { it.id !in linkedBatchIds }.forEach { batch ->
+                if (batch.items.isNotEmpty()) {
+                    batch.items.forEach { line ->
+                        val rem = (line.targetQty - line.producedQty).coerceAtLeast(0.0)
+                        val amtLine = line.targetQty * line.unitPrice
+                        rows.add(
+                            ReportTableRow(
+                                cells = listOf(
+                                    custLabel,
+                                    "${line.itemName} (${batch.dateKey})",
+                                    "${DateKeyUtils.formatQty(line.targetQty)} ${line.unit}",
+                                    DateKeyUtils.formatCurrency(amtLine),
+                                    "৳0",
+                                    DateKeyUtils.formatCurrency(amtLine),
+                                    "${DateKeyUtils.formatQty(rem)} ${line.unit} rem"
+                                ),
+                                statusBadge = if (rem > 0.0) "Due / Pend" else "Clear",
+                                highlightWarning = rem > 0.0
+                            )
+                        )
+                    }
+                } else {
+                    val rem = (batch.targetQty - batch.producedQty).coerceAtLeast(0.0)
+                    rows.add(
+                        ReportTableRow(
+                            cells = listOf(
+                                custLabel,
+                                "${batch.productName} (${batch.dateKey})",
+                                "${DateKeyUtils.formatQty(batch.targetQty)} ${batch.unit}",
+                                DateKeyUtils.formatCurrency(batch.codAmount),
+                                "৳0",
+                                DateKeyUtils.formatCurrency(batch.codAmount),
+                                "${DateKeyUtils.formatQty(rem)} ${batch.unit} rem"
+                            ),
+                            statusBadge = if (rem > 0.0) "Due / Pend" else "Clear",
+                            highlightWarning = rem > 0.0 || batch.codAmount > 0.0
+                        )
+                    )
+                }
+            }
         }
 
         val summaryText = buildString {
@@ -484,8 +619,9 @@ object ReportDataBuilder {
             appendLine("Pending Prod Qty: ${DateKeyUtils.formatQty(totalProdRem)} ($totalUndelivered open batches)")
             if (rows.isNotEmpty()) {
                 appendLine()
-                rows.take(15).forEachIndexed { i, r ->
-                    appendLine("${i + 1}. ${r.cells[0]} (${r.cells[2]} ord) | Amt ${r.cells[3]} | Due ${r.cells[5]} | Prod Due: ${r.cells[6]}")
+                appendLine("Items Breakdown (${rows.size}):")
+                rows.take(40).forEachIndexed { i, r ->
+                    appendLine("${i + 1}. ${r.cells[0]} — ${r.cells[1]} (${r.cells[2]}) | Amt ${r.cells[3]} | Due ${r.cells[5]} | Prod Due: ${r.cells[6]}")
                 }
             }
         }.trim()
@@ -502,13 +638,13 @@ object ReportDataBuilder {
                 ReportMetricKpi("Prod Qty Due", DateKeyUtils.formatQty(totalProdRem)),
                 ReportMetricKpi("Open Batches", "$totalUndelivered")
             ),
-            columnHeaders = listOf("Customer", "Phone", "Orders", "Total", "Paid", "Pay Due", "Prod Due"),
-            columnWeights = listOf(1.5f, 1.1f, 0.65f, 1.0f, 1.0f, 1.0f, 1.35f),
+            columnHeaders = listOf("Customer", "Item (Date)", "Qty", "Total", "Paid", "Pay Due", "Prod Due"),
+            columnWeights = listOf(1.35f, 1.55f, 0.8f, 0.95f, 0.95f, 0.95f, 1.15f),
             rows = rows,
             totalsRow = listOf(
-                "TOTAL (${sortedBuckets.size})",
+                "TOTAL (${sortedBuckets.size} cust)",
+                "$totalOrders orders",
                 "-",
-                "$totalOrders",
                 DateKeyUtils.formatCurrency(totalAmt),
                 DateKeyUtils.formatCurrency(totalPaid),
                 DateKeyUtils.formatCurrency(totalDue),

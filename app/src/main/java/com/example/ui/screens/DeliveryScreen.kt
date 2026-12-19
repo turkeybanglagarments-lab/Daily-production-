@@ -53,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.DateKeyUtils
+import com.example.data.model.DeliveryMedia
 import com.example.data.model.DeliveryRecord
 import com.example.data.model.DeliveryStatus
 import com.example.ui.components.EmptyLedgerCard
@@ -266,7 +267,18 @@ private fun DeliveryRecordCard(
                         }
                     }
                 }
-                StatusBadge(delivery.deliveryStatus.label, bg, fg)
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    StatusBadge(delivery.deliveryStatus.label, bg, fg)
+                    val isCourier = delivery.mediaType == DeliveryMedia.COURIER
+                    StatusBadge(
+                        label = if (isCourier) "Courier" else "Rider",
+                        bgColor = if (isCourier) NeonBlue.copy(0.22f) else NeonCyan.copy(0.18f),
+                        fgColor = if (isCourier) NeonBlue else NeonCyan
+                    )
+                }
             }
 
             if (delivery.deliveryAddress.isNotBlank()) {
@@ -334,7 +346,48 @@ private fun DeliveryRecordCard(
                 }
             }
 
-            if (delivery.driverName.isNotBlank() || delivery.vehicleNote.isNotBlank() || delivery.deliveryFee > 0.0) {
+            if (delivery.mediaType == DeliveryMedia.COURIER) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = NeonBlue.copy(alpha = 0.12f),
+                    border = BorderStroke(0.8.dp, NeonCyan.copy(0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.LocalShipping,
+                                contentDescription = null,
+                                tint = NeonCyan,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "Courier: ${delivery.courierName.ifBlank { "Courier Service" }}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = TextIcePrimary
+                            )
+                        }
+                        val branchSlipParts = buildList {
+                            if (delivery.courierBranch.isNotBlank()) add("Branch: ${delivery.courierBranch}")
+                            if (delivery.courierSlipNo.isNotBlank()) add("Slip: ${delivery.courierSlipNo}")
+                            if (delivery.deliveryFee > 0.0) add("Charge: ${DateKeyUtils.formatCurrency(delivery.deliveryFee)}")
+                        }
+                        if (branchSlipParts.isNotEmpty()) {
+                            Text(
+                                text = branchSlipParts.joinToString("  •  "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextNebulaMuted
+                            )
+                        }
+                    }
+                }
+            } else if (delivery.driverName.isNotBlank() || delivery.vehicleNote.isNotBlank() || delivery.deliveryFee > 0.0) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -349,7 +402,7 @@ private fun DeliveryRecordCard(
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = delivery.driverName,
+                                text = "Rider: ${delivery.driverName}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextNebulaMuted
                             )
@@ -377,6 +430,36 @@ private fun DeliveryRecordCard(
                             style = MaterialTheme.typography.labelSmall,
                             fontFamily = JetBrainsMonoFamily,
                             color = TextNebulaMuted
+                        )
+                    }
+                }
+            }
+
+            if (delivery.conditionEnabled) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = PrestigeGold.copy(alpha = 0.16f),
+                    border = BorderStroke(0.8.dp, PrestigeGold.copy(0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Condition Amount",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = PrestigeGold
+                        )
+                        Text(
+                            text = DateKeyUtils.formatCurrency(delivery.conditionAmount),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                            color = PrestigeGold
                         )
                     }
                 }

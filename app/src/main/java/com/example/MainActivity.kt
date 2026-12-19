@@ -1,6 +1,7 @@
 package com.example
 
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -222,9 +223,19 @@ private fun DailyOpsMainFeature(
     val dashboardState by viewModel.dashboardState.collectAsStateWithLifecycle()
     val isSaving by viewModel.isSaving.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    var currentTab by rememberSaveable { mutableStateOf(DailyOpsTab.OVERVIEW) }
+    var activeEditor by remember { mutableStateOf<ActiveEditor?>(null) }
 
     LaunchedEffect(viewModel) {
         viewModel.messages.collect { message ->
+            if (activeEditor != null ||
+                message.contains("fail", ignoreCase = true) ||
+                message.contains("could not", ignoreCase = true) ||
+                message.contains("error", ignoreCase = true) ||
+                message.contains("denied", ignoreCase = true)
+            ) {
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            }
             snackbarHostState.showSnackbar(message)
         }
     }
@@ -246,9 +257,6 @@ private fun DailyOpsMainFeature(
         }
         return
     }
-
-    var currentTab by rememberSaveable { mutableStateOf(DailyOpsTab.OVERVIEW) }
-    var activeEditor by remember { mutableStateOf<ActiveEditor?>(null) }
 
     if (activeOverlay != OverlayHub.NONE) {
         BackHandler { activeOverlay = OverlayHub.NONE }
@@ -628,6 +636,7 @@ private fun DailyOpsMainFeature(
         is ActiveEditor.Production -> {
             ProductionEditorSheet(
                 existingBatch = editor.existing,
+                prevDueSummary = editor.existing?.let { successData?.customerPrevDueMap?.get(it.id) },
                 defaultDateKey = currentDateKey,
                 isSaving = isSaving,
                 onDismiss = { activeEditor = null },
@@ -681,8 +690,10 @@ private fun DailyOpsMainFeature(
                 isSaving = isSaving,
                 onDismiss = { activeEditor = null },
                 onSubmit = { producedQty, updatedItems, customerName, customerPhone,
-                             deliveryAddress, driverName, vehicleNote, deliveryAmount, codAmount,
-                             deliveryFee, notes ->
+                             deliveryAddress, deliveryMedia, driverName, vehicleNote,
+                             courierName, courierBranch, courierSlipNo,
+                             conditionEnabled, conditionAmount, deliveryAmount,
+                             codAmount, deliveryFee, notes ->
                     viewModel.submitProductionToDelivery(
                         batch = editor.batch,
                         producedQty = producedQty,
@@ -690,8 +701,14 @@ private fun DailyOpsMainFeature(
                         customerName = customerName,
                         customerPhone = customerPhone,
                         deliveryAddress = deliveryAddress,
+                        deliveryMedia = deliveryMedia,
                         driverName = driverName,
                         vehicleNote = vehicleNote,
+                        courierName = courierName,
+                        courierBranch = courierBranch,
+                        courierSlipNo = courierSlipNo,
+                        conditionEnabled = conditionEnabled,
+                        conditionAmount = conditionAmount,
                         deliveryAmount = deliveryAmount,
                         codAmount = codAmount,
                         deliveryFee = deliveryFee,
@@ -708,15 +725,23 @@ private fun DailyOpsMainFeature(
                 isSaving = isSaving,
                 onDismiss = { activeEditor = null },
                 onSave = { customerName, customerPhone, deliveryAddress, itemsSummary,
-                           driverName, vehicleNote, codAmount, deliveryFee, notes, status ->
+                           deliveryMedia, driverName, vehicleNote, courierName,
+                           courierBranch, courierSlipNo, conditionEnabled,
+                           conditionAmount, codAmount, deliveryFee, notes, status ->
                     viewModel.updateExistingDelivery(
                         delivery = editor.existing,
                         customerName = customerName,
                         customerPhone = customerPhone,
                         deliveryAddress = deliveryAddress,
                         itemsSummary = itemsSummary,
+                        deliveryMedia = deliveryMedia,
                         driverName = driverName,
                         vehicleNote = vehicleNote,
+                        courierName = courierName,
+                        courierBranch = courierBranch,
+                        courierSlipNo = courierSlipNo,
+                        conditionEnabled = conditionEnabled,
+                        conditionAmount = conditionAmount,
                         codAmount = codAmount,
                         deliveryFee = deliveryFee,
                         notes = notes,

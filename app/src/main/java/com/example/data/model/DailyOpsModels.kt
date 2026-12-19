@@ -58,6 +58,16 @@ enum class DeliveryStatus(val label: String) {
     }
 }
 
+enum class DeliveryMedia(val label: String) {
+    RIDER("Rider"),
+    COURIER("Courier");
+
+    companion object {
+        fun fromRaw(raw: String): DeliveryMedia =
+            entries.firstOrNull { it.name == raw } ?: RIDER
+    }
+}
+
 @Keep
 @IgnoreExtraProperties
 data class CustomerProfile(
@@ -232,8 +242,14 @@ data class DeliveryRecord(
     val customerPhone: String = "",
     val deliveryAddress: String = "",
     val itemsSummary: String = "",
+    val deliveryMedia: String = DeliveryMedia.RIDER.name,
     val driverName: String = "",
     val vehicleNote: String = "",
+    val courierName: String = "",
+    val courierBranch: String = "",
+    val courierSlipNo: String = "",
+    val conditionEnabled: Boolean = false,
+    val conditionAmount: Double = 0.0,
     val deliveryAmount: Double = 0.0,
     val codAmount: Double = 0.0,
     val deliveryFee: Double = 0.0,
@@ -243,6 +259,7 @@ data class DeliveryRecord(
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     val deliveryStatus: DeliveryStatus get() = DeliveryStatus.fromRaw(status)
+    val mediaType: DeliveryMedia get() = DeliveryMedia.fromRaw(deliveryMedia)
     val effectiveDeliveryAmount: Double
         get() = if (deliveryAmount > 0.0) deliveryAmount else codAmount
 }
@@ -282,6 +299,18 @@ data class PreviousCustomerDueItem(
     val codDueAmount: Double
 )
 
+data class ItemPreviousDueInfo(
+    val itemName: String,
+    val unit: String,
+    val unitPrice: Double,
+    val newOrderTargetQty: Double,
+    val prevDueProdQty: Double,
+    val totalTargetQty: Double,
+    val newOrderPrice: Double,
+    val prevDuePrice: Double,
+    val totalCombinedPrice: Double
+)
+
 data class CustomerProductionDueSummary(
     val customerKey: String,
     val customerDisplayName: String,
@@ -293,7 +322,12 @@ data class CustomerProductionDueSummary(
     val currentRemainingQty: Double,
     val combinedRemainingQty: Double,
     val previousUndeliveredItems: List<PreviousCustomerDueItem>,
-    val totalPendingCodDue: Double
+    val totalPendingCodDue: Double,
+    val matchingItemPrevDueQty: Double = 0.0,
+    val matchingItemPrevDuePrice: Double = 0.0,
+    val combinedTotalTargetQty: Double = 0.0,
+    val combinedTotalPrice: Double = 0.0,
+    val itemDueDetails: List<ItemPreviousDueInfo> = emptyList()
 )
 
 object CustomerIdentityUtils {

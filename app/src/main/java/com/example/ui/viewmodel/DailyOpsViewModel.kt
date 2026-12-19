@@ -9,8 +9,10 @@ import com.example.data.model.CustomerProductionDueSummary
 import com.example.data.model.CustomerProfile
 import com.example.data.model.DailySummary
 import com.example.data.model.DateKeyUtils
+import com.example.data.model.DeliveryMedia
 import com.example.data.model.DeliveryRecord
 import com.example.data.model.DeliveryStatus
+import com.example.data.model.ItemPreviousDueInfo
 import com.example.data.model.OrderLineItem
 import com.example.data.model.OrderStatus
 import com.example.data.model.PaymentStatus
@@ -195,6 +197,10 @@ class DailyOpsViewModel(
                 it.customerName.lowercase().contains(query) ||
                     it.itemsSummary.lowercase().contains(query) ||
                     it.driverName.lowercase().contains(query) ||
+                    it.courierName.lowercase().contains(query) ||
+                    it.courierBranch.lowercase().contains(query) ||
+                    it.courierSlipNo.lowercase().contains(query) ||
+                    it.deliveryMedia.lowercase().contains(query) ||
                     it.deliveryAddress.lowercase().contains(query) ||
                     it.customerPhone.lowercase().contains(query)
             }
@@ -482,8 +488,14 @@ class DailyOpsViewModel(
                 customerName = updatedBatch.customerName,
                 customerPhone = updatedBatch.customerPhone,
                 deliveryAddress = updatedBatch.deliveryAddress,
+                deliveryMedia = DeliveryMedia.RIDER,
                 driverName = "",
                 vehicleNote = "",
+                courierName = "",
+                courierBranch = "",
+                courierSlipNo = "",
+                conditionEnabled = false,
+                conditionAmount = 0.0,
                 deliveryAmount = pricing.producedValue,
                 codAmount = pricing.payableCod,
                 deliveryFee = 0.0,
@@ -529,8 +541,14 @@ class DailyOpsViewModel(
         customerName: String,
         customerPhone: String,
         deliveryAddress: String,
+        deliveryMedia: DeliveryMedia,
         driverName: String,
         vehicleNote: String,
+        courierName: String,
+        courierBranch: String,
+        courierSlipNo: String,
+        conditionEnabled: Boolean,
+        conditionAmount: Double,
         deliveryAmount: Double,
         codAmount: Double,
         deliveryFee: Double,
@@ -547,8 +565,14 @@ class DailyOpsViewModel(
                 customerName = customerName,
                 customerPhone = customerPhone,
                 deliveryAddress = deliveryAddress,
+                deliveryMedia = deliveryMedia,
                 driverName = driverName,
                 vehicleNote = vehicleNote,
+                courierName = courierName,
+                courierBranch = courierBranch,
+                courierSlipNo = courierSlipNo,
+                conditionEnabled = conditionEnabled,
+                conditionAmount = conditionAmount,
                 deliveryAmount = deliveryAmount,
                 codAmount = codAmount,
                 deliveryFee = deliveryFee,
@@ -586,8 +610,14 @@ class DailyOpsViewModel(
         customerPhone: String,
         deliveryAddress: String,
         itemsSummary: String,
+        deliveryMedia: DeliveryMedia,
         driverName: String,
         vehicleNote: String,
+        courierName: String,
+        courierBranch: String,
+        courierSlipNo: String,
+        conditionEnabled: Boolean,
+        conditionAmount: Double,
         codAmount: Double,
         deliveryFee: Double,
         notes: String,
@@ -603,8 +633,14 @@ class DailyOpsViewModel(
                 customerPhone = customerPhone,
                 deliveryAddress = deliveryAddress,
                 itemsSummary = itemsSummary,
+                deliveryMedia = deliveryMedia,
                 driverName = driverName,
                 vehicleNote = vehicleNote,
+                courierName = courierName,
+                courierBranch = courierBranch,
+                courierSlipNo = courierSlipNo,
+                conditionEnabled = conditionEnabled,
+                conditionAmount = conditionAmount,
                 codAmount = codAmount,
                 deliveryFee = deliveryFee,
                 notes = notes,
@@ -685,6 +721,9 @@ class DailyOpsViewModel(
             sorted.forEachIndexed { idx, current ->
                 if (idx == 0) return@forEachIndexed
                 val prevDueItems = mutableListOf<PreviousCustomerDueItem>()
+                val prevItemRemByName = mutableMapOf<String, Double>()
+                val prevItemPriceByName = mutableMapOf<String, Double>()
+
                 for (j in 0 until idx) {
                     val prevBatch = sorted[j]
                     val prevDelivery = resolveDelivery(prevBatch)
@@ -711,14 +750,101 @@ class DailyOpsViewModel(
                             )
                         )
                     }
+
+                    // Track item-level remaining production due (for matching with new order items)
+                    if (prevBatch.items.isNotEmpty()) {
+                        prevBatch.items.forEach { pLine ->
+                            val itemRem = (pLine.targetQty - pLine.producedQty).coerceAtLeast(0.0)
+                            if (itemRem > 0.0) {
+                                val itemKey = pLine.itemName.trim().lowercase()
+                                if (itemKey.isNotEmpty()) {
+                                    prevItemRemByName[itemKey] = (prevItemRemByName[itemKey] ?: 0.0) + itemRem
+                                    val unitP = when {
+                                        pLine.unitPrice > 0.0 -> pLine.unitPrice
+                                        prevBatch.unitPrice > 0.0 -> prevBatch.unitPrice
+                                        prevBatch.orderTotalAmount > 0.0 && prevBatch.targetQty > 0.0 ->
+                                            prevBatch.orderTotalAmount / prevBatch.targetQty
+                                        else -> 0.0
+                                    }
+                                    prevItemPriceByName[itemKey] = (prevItemPriceByName[itemKey] ?: 0.0) + (itemRem * unitP)
+                                }
+                            }
+                        }
+                    } else if (remProd > 0.0 && prevBatch.productName.isNotBlank()) {
+                        val itemKey = prevBatch.productName.trim().lowercase()
+                        prevItemRemByName[itemKey] = (prevItemRemByName[itemKey] ?: 0.0) + remProd
+                        val unitP = when {
+                            prevBatch.unitPrice > 0.0 -> prevBatch.unitPrice
+                            prevBatch.orderTotalAmount > 0.0 && prevBatch.targetQty > 0.0 ->
+                                prevBatch.orderTotalAmount / prevBatch.targetQty
+                            prevBatch.codAmount > 0.0 && prevBatch.targetQty > 0.0 ->
+                                (prevBatch.codAmount + prevBatch.orderPaidAmount) / prevBatch.targetQty
+                            else -> 0.0
+                        }
+                        prevItemPriceByName[itemKey] = (prevItemPriceByName[itemKey] ?: 0.0) + (remProd * unitP)
+                    }
                 }
 
-                if (prevDueItems.isNotEmpty()) {
+                val currentOrder = current.orderId.takeIf { it.isNotBlank() }?.let { ordersById[it] }
+                val itemDueDetails = if (current.items.isNotEmpty()) {
+                    current.items.map { line ->
+                        val itemKey = line.itemName.trim().lowercase()
+                        val prevQty = prevItemRemByName[itemKey] ?: 0.0
+                        val unitP = if (line.unitPrice > 0.0) line.unitPrice else current.unitPrice
+                        val prevPrice = (prevItemPriceByName[itemKey] ?: 0.0).let {
+                            if (it > 0.0) it else prevQty * unitP
+                        }
+                        val newPrice = line.targetQty * unitP
+                        ItemPreviousDueInfo(
+                            itemName = line.itemName,
+                            unit = line.unit,
+                            unitPrice = unitP,
+                            newOrderTargetQty = line.targetQty,
+                            prevDueProdQty = prevQty,
+                            totalTargetQty = line.targetQty + prevQty,
+                            newOrderPrice = newPrice,
+                            prevDuePrice = prevPrice,
+                            totalCombinedPrice = newPrice + prevPrice
+                        )
+                    }
+                } else {
+                    val itemKey = current.productName.trim().lowercase()
+                    val prevQty = prevItemRemByName[itemKey] ?: 0.0
+                    val unitP = when {
+                        current.unitPrice > 0.0 -> current.unitPrice
+                        current.orderTotalAmount > 0.0 && current.targetQty > 0.0 ->
+                            current.orderTotalAmount / current.targetQty
+                        else -> 0.0
+                    }
+                    val prevPrice = (prevItemPriceByName[itemKey] ?: 0.0).let {
+                        if (it > 0.0) it else prevQty * unitP
+                    }
+                    val newPrice = if (current.orderTotalAmount > 0.0) current.orderTotalAmount else current.targetQty * unitP
+                    listOf(
+                        ItemPreviousDueInfo(
+                            itemName = current.productName,
+                            unit = current.unit,
+                            unitPrice = unitP,
+                            newOrderTargetQty = current.targetQty,
+                            prevDueProdQty = prevQty,
+                            totalTargetQty = current.targetQty + prevQty,
+                            newOrderPrice = newPrice,
+                            prevDuePrice = prevPrice,
+                            totalCombinedPrice = newPrice + prevPrice
+                        )
+                    )
+                }
+
+                val matchingItemPrevDueQty = itemDueDetails.sumOf { it.prevDueProdQty }
+                val matchingItemPrevDuePrice = itemDueDetails.sumOf { it.prevDuePrice }
+                val combinedTotalTargetQty = itemDueDetails.sumOf { it.totalTargetQty }
+                val combinedTotalPrice = itemDueDetails.sumOf { it.totalCombinedPrice }
+
+                if (prevDueItems.isNotEmpty() || matchingItemPrevDueQty > 0.0) {
                     val prevTarget = prevDueItems.sumOf { it.targetQty }
                     val prevProduced = prevDueItems.sumOf { it.producedQty }
                     val prevRemaining = prevDueItems.sumOf { it.remainingProductionQty }
                     val currentRemaining = (current.targetQty - current.producedQty).coerceAtLeast(0.0)
-                    val currentOrder = current.orderId.takeIf { it.isNotBlank() }?.let { ordersById[it] }
                     val currentCod = currentOrder?.dueAmount ?: current.codAmount
                     val displayName = current.customerName.ifBlank { currentOrder?.customerName.orEmpty() }
 
@@ -733,7 +859,12 @@ class DailyOpsViewModel(
                         currentRemainingQty = currentRemaining,
                         combinedRemainingQty = prevRemaining + currentRemaining,
                         previousUndeliveredItems = prevDueItems,
-                        totalPendingCodDue = prevDueItems.sumOf { it.codDueAmount } + currentCod
+                        totalPendingCodDue = prevDueItems.sumOf { it.codDueAmount } + currentCod,
+                        matchingItemPrevDueQty = matchingItemPrevDueQty,
+                        matchingItemPrevDuePrice = matchingItemPrevDuePrice,
+                        combinedTotalTargetQty = combinedTotalTargetQty,
+                        combinedTotalPrice = combinedTotalPrice,
+                        itemDueDetails = itemDueDetails
                     )
                 }
             }

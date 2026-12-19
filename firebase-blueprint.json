@@ -13,6 +13,10 @@
           "type": "string",
           "description": "Customer display name."
         },
+        "businessType": {
+          "type": "string",
+          "description": "Customer business category (e.g., Retail, Wholesale, Factory)."
+        },
         "phone": {
           "type": "string",
           "description": "Customer phone number."
@@ -182,6 +186,18 @@
           "type": "number",
           "description": "Remaining due amount to collect upon delivery."
         },
+        "unitPrice": {
+          "type": "number",
+          "description": "Unit price for single-item production valuation."
+        },
+        "orderTotalAmount": {
+          "type": "number",
+          "description": "Total linked order value."
+        },
+        "orderPaidAmount": {
+          "type": "number",
+          "description": "Advance amount paid on the linked order."
+        },
         "deliveryId": {
           "type": "string",
           "description": "Linked DeliveryRecord document ID created when submitted."
@@ -192,7 +208,7 @@
         },
         "items": {
           "type": "array",
-          "description": "Bounded list of item production targets and produced counts."
+          "description": "Bounded list of item production targets, produced counts, and unit prices."
         },
         "batchCode": {
           "type": "string",
@@ -298,13 +314,42 @@
           "type": "string",
           "description": "Summary of produced items dispatched."
         },
+        "deliveryMedia": {
+          "type": "string",
+          "enum": ["RIDER", "COURIER"],
+          "description": "Delivery channel used for dispatch (Rider or Courier)."
+        },
         "driverName": {
           "type": "string",
-          "description": "Assigned driver or courier name."
+          "description": "Assigned driver or rider name."
         },
         "vehicleNote": {
           "type": "string",
-          "description": "Vehicle or tracking note."
+          "description": "Vehicle or rider contact note."
+        },
+        "courierName": {
+          "type": "string",
+          "description": "Courier company name when deliveryMedia is COURIER."
+        },
+        "courierBranch": {
+          "type": "string",
+          "description": "Courier destination branch name."
+        },
+        "courierSlipNo": {
+          "type": "string",
+          "description": "Courier receipt slip or tracking number."
+        },
+        "conditionEnabled": {
+          "type": "boolean",
+          "description": "Whether courier condition payment applies."
+        },
+        "conditionAmount": {
+          "type": "number",
+          "description": "Condition amount when conditionEnabled is true."
+        },
+        "deliveryAmount": {
+          "type": "number",
+          "description": "Calculated value of produced and delivered goods."
         },
         "codAmount": {
           "type": "number",

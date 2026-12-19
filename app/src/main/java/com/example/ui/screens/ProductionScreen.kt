@@ -429,7 +429,7 @@ private fun ProductionBatchCard(
                 }
             }
 
-            if (showPrevDueOption && prevDue != null && prevDue.previousPendingCount > 0) {
+            if (showPrevDueOption && prevDue != null && (prevDue.previousPendingCount > 0 || prevDue.matchingItemPrevDueQty > 0.0)) {
                 Surface(
                     shape = MaterialTheme.shapes.small,
                     color = PrestigeGold.copy(alpha = 0.13f),
@@ -462,14 +462,18 @@ private fun ProductionBatchCard(
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Prev Production Due (${prevDue.previousPendingCount} pending order${if (prevDue.previousPendingCount > 1) "s" else ""})",
+                                        text = if (prevDue.matchingItemPrevDueQty > 0.0) {
+                                            "Prev Item Due + Combined Target"
+                                        } else {
+                                            "Prev Production Due (${prevDue.previousPendingCount} pending order${if (prevDue.previousPendingCount > 1) "s" else ""})"
+                                        },
                                         style = MaterialTheme.typography.labelLarge,
                                         color = PrestigeGold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "Prev Rem: ${DateKeyUtils.formatQty(prevDue.previousRemainingProductionQty)} qty • Combined Rem: ${DateKeyUtils.formatQty(prevDue.combinedRemainingQty)} qty",
+                                        text = "Prev Due Qty: ${DateKeyUtils.formatQty(prevDue.matchingItemPrevDueQty)} ${batch.unit} • Customer Rem: ${DateKeyUtils.formatQty(prevDue.previousRemainingProductionQty)} qty",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontFamily = JetBrainsMonoFamily,
                                         color = TextIcePrimary
@@ -489,9 +493,84 @@ private fun ProductionBatchCard(
                             }
                         }
 
+                        // Dedicated separate Total Target Qty & Price field combining Previous Due + New Order
+                        if (prevDue.matchingItemPrevDueQty > 0.0) {
+                            Surface(
+                                shape = MaterialTheme.shapes.extraSmall,
+                                color = CosmicNavySurface.copy(alpha = 0.85f),
+                                border = BorderStroke(0.9.dp, NeonCyan.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Total Target Qty (New + Prev Due)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextNebulaMuted
+                                        )
+                                        Text(
+                                            text = "${DateKeyUtils.formatQty(batch.targetQty)} + ${DateKeyUtils.formatQty(prevDue.matchingItemPrevDueQty)} = ${DateKeyUtils.formatQty(prevDue.combinedTotalTargetQty)} ${batch.unit}",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            color = NeonCyan
+                                        )
+                                    }
+                                    if (prevDue.combinedTotalPrice > 0.0) {
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Text(
+                                                text = "Total Price",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = TextNebulaMuted
+                                            )
+                                            Text(
+                                                text = DateKeyUtils.formatCurrency(prevDue.combinedTotalPrice),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontFamily = JetBrainsMonoFamily,
+                                                fontWeight = FontWeight.Bold,
+                                                color = PrestigeGold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         AnimatedVisibility(visible = expandPrevDue) {
                             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                 HorizontalDivider(color = PrestigeGold.copy(alpha = 0.28f))
+                                if (prevDue.itemDueDetails.any { it.prevDueProdQty > 0.0 }) {
+                                    prevDue.itemDueDetails.filter { it.prevDueProdQty > 0.0 }.forEach { d ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "${d.itemName}: New ${DateKeyUtils.formatQty(d.newOrderTargetQty)} + Prev ${DateKeyUtils.formatQty(d.prevDueProdQty)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = TextIcePrimary,
+                                                modifier = Modifier.weight(1f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "Total ${DateKeyUtils.formatQty(d.totalTargetQty)} ${d.unit}" +
+                                                    if (d.totalCombinedPrice > 0.0) " • ${DateKeyUtils.formatCurrency(d.totalCombinedPrice)}" else "",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = JetBrainsMonoFamily,
+                                                color = NeonCyan
+                                            )
+                                        }
+                                    }
+                                    HorizontalDivider(color = PrestigeGold.copy(alpha = 0.2f))
+                                }
                                 prevDue.previousUndeliveredItems.forEach { item ->
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
