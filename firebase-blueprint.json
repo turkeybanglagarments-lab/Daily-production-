@@ -1,0 +1,270 @@
+{
+  "entities": {
+    "CustomerOrder": {
+      "title": "CustomerOrder",
+      "description": "A daily customer order record belonging to a business owner.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "dateKey": {
+          "type": "string",
+          "description": "Business day key in YYYY-MM-DD format."
+        },
+        "customerName": {
+          "type": "string",
+          "description": "Customer display name."
+        },
+        "customerPhone": {
+          "type": "string",
+          "description": "Customer phone number."
+        },
+        "itemName": {
+          "type": "string",
+          "description": "Ordered product or item description."
+        },
+        "quantity": {
+          "type": "number",
+          "description": "Ordered quantity."
+        },
+        "unit": {
+          "type": "string",
+          "description": "Quantity unit (e.g., pcs, kg, box, L)."
+        },
+        "unitPrice": {
+          "type": "number",
+          "description": "Price per unit."
+        },
+        "totalAmount": {
+          "type": "number",
+          "description": "Total order value."
+        },
+        "deliveryAddress": {
+          "type": "string",
+          "description": "Customer delivery address."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Additional order notes."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PENDING", "IN_PRODUCTION", "READY", "DELIVERED", "CANCELLED"],
+          "description": "Current fulfillment status of the order."
+        },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["UNPAID", "PARTIAL", "PAID"],
+          "description": "Payment collection status."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "dateKey",
+        "customerName",
+        "customerPhone",
+        "itemName",
+        "quantity",
+        "unit",
+        "unitPrice",
+        "totalAmount",
+        "deliveryAddress",
+        "notes",
+        "status",
+        "paymentStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProductionBatch": {
+      "title": "ProductionBatch",
+      "description": "A daily production batch record tracking planned vs produced quantities.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "dateKey": {
+          "type": "string",
+          "description": "Business day key in YYYY-MM-DD format."
+        },
+        "productName": {
+          "type": "string",
+          "description": "Product or item produced."
+        },
+        "batchCode": {
+          "type": "string",
+          "description": "Optional batch or lot identifier."
+        },
+        "targetQty": {
+          "type": "number",
+          "description": "Planned target quantity for the day."
+        },
+        "producedQty": {
+          "type": "number",
+          "description": "Actual quantity produced so far."
+        },
+        "unit": {
+          "type": "string",
+          "description": "Measurement unit (e.g., pcs, kg, box, L)."
+        },
+        "shiftOrLine": {
+          "type": "string",
+          "description": "Production shift or line name."
+        },
+        "supervisor": {
+          "type": "string",
+          "description": "Responsible supervisor or operator."
+        },
+        "rawMaterialNotes": {
+          "type": "string",
+          "description": "Notes on raw materials or quality checks."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PLANNED", "IN_PROGRESS", "COMPLETED"],
+          "description": "Current production batch status."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "dateKey",
+        "productName",
+        "batchCode",
+        "targetQty",
+        "producedQty",
+        "unit",
+        "shiftOrLine",
+        "supervisor",
+        "rawMaterialNotes",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DeliveryRecord": {
+      "title": "DeliveryRecord",
+      "description": "A daily dispatch and delivery record.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "dateKey": {
+          "type": "string",
+          "description": "Business day key in YYYY-MM-DD format."
+        },
+        "orderId": {
+          "type": "string",
+          "description": "Optional linked CustomerOrder document ID."
+        },
+        "customerName": {
+          "type": "string",
+          "description": "Recipient customer name."
+        },
+        "customerPhone": {
+          "type": "string",
+          "description": "Recipient phone number."
+        },
+        "deliveryAddress": {
+          "type": "string",
+          "description": "Drop-off destination address."
+        },
+        "itemsSummary": {
+          "type": "string",
+          "description": "Summary of items or packages dispatched."
+        },
+        "driverName": {
+          "type": "string",
+          "description": "Assigned driver or courier name."
+        },
+        "vehicleNote": {
+          "type": "string",
+          "description": "Vehicle or tracking note."
+        },
+        "codAmount": {
+          "type": "number",
+          "description": "Cash-on-delivery amount to collect."
+        },
+        "deliveryFee": {
+          "type": "number",
+          "description": "Delivery charge."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Delivery instructions or outcome notes."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PENDING", "OUT_FOR_DELIVERY", "DELIVERED", "FAILED"],
+          "description": "Current delivery dispatch status."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "dateKey",
+        "orderId",
+        "customerName",
+        "customerPhone",
+        "deliveryAddress",
+        "itemsSummary",
+        "driverName",
+        "vehicleNote",
+        "codAmount",
+        "deliveryFee",
+        "notes",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/CustomerOrder" },
+      "description": "Daily customer order records scoped to each authenticated user."
+    },
+    "/users/{userId}/productions/{productionId}": {
+      "schema": { "$ref": "#/entities/ProductionBatch" },
+      "description": "Daily production batch records scoped to each authenticated user."
+    },
+    "/users/{userId}/deliveries/{deliveryId}": {
+      "schema": { "$ref": "#/entities/DeliveryRecord" },
+      "description": "Daily delivery dispatch records scoped to each authenticated user."
+    }
+  }
+}

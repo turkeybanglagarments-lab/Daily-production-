@@ -1,0 +1,6 @@
+{
+  "name": "DailyOps",
+  "description": "Daily customer order, production batch, and delivery tracking manager.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
