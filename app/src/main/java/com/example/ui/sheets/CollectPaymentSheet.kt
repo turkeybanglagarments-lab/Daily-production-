@@ -22,6 +22,7 @@ import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Payments
+import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
@@ -83,6 +84,7 @@ val PAYMENT_METHODS = listOf(
 @Composable
 fun CollectPaymentSheet(
     order: CustomerOrder,
+    collectorSuggestions: List<String> = emptyList(),
     isSaving: Boolean,
     saveError: String? = null,
     onDismiss: () -> Unit,
@@ -90,6 +92,7 @@ fun CollectPaymentSheet(
         amountPaidNow: Double,
         paidDate: String,
         paymentMethod: String,
+        collectedBy: String,
         referenceNote: String
     ) -> Unit
 ) {
@@ -108,9 +111,25 @@ fun CollectPaymentSheet(
         )
     }
     var customMethodText by remember(order.id) { mutableStateOf("") }
+    var collectedBy by remember(order.id) {
+        mutableStateOf(order.lastCollectedBy.trim().take(80))
+    }
     var referenceNote by remember(order.id) { mutableStateOf("") }
     var showDatePicker by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
+
+    val quickCollectors = remember(collectorSuggestions) {
+        val defaults = listOf("Owner", "Manager", "Rider", "Cashier")
+        val seen = linkedSetOf<String>()
+        buildList {
+            (collectorSuggestions + defaults).forEach { raw ->
+                val clean = raw.trim().take(80)
+                if (clean.isNotEmpty() && seen.add(clean.lowercase())) {
+                    add(clean)
+                }
+            }
+        }
+    }
 
     val parsedAmount = DateKeyUtils.parseNumber(amountText) ?: 0.0
     val appliedPreview = parsedAmount.coerceIn(0.0, remainingDue)
@@ -349,6 +368,71 @@ fun CollectPaymentSheet(
                 )
             }
 
+            // Collected By (Who collected the money)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(
+                    value = collectedBy,
+                    onValueChange = { collectedBy = it.take(80) },
+                    label = { Text("Collected By (K Collect Koreche)") },
+                    placeholder = { Text("e.g., Owner, Rahim, Rider") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.PersonOutline,
+                            contentDescription = null,
+                            tint = NeonCyan,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    trailingIcon = {
+                        if (collectedBy.isNotEmpty()) {
+                            IconButton(onClick = { collectedBy = "" }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Clear collector name",
+                                    tint = TextNebulaMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("collect_payment_by_input")
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    quickCollectors.forEachIndexed { idx, person ->
+                        val selected = collectedBy.trim().equals(person, ignoreCase = true)
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                collectedBy = if (selected) "" else person
+                            },
+                            label = { Text(person) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = GlassNavySurface,
+                                labelColor = TextNebulaMuted,
+                                selectedContainerColor = NeonEmerald.copy(alpha = 0.22f),
+                                selectedLabelColor = NeonEmerald
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = selected,
+                                borderColor = GlassNavyElevated,
+                                selectedBorderColor = NeonEmerald
+                            ),
+                            modifier = Modifier.testTag("collector_chip_$idx")
+                        )
+                    }
+                }
+            }
+
             OutlinedTextField(
                 value = referenceNote,
                 onValueChange = { referenceNote = it },
@@ -405,9 +489,10 @@ fun CollectPaymentSheet(
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     order.paymentHistory.asReversed().forEach { entry ->
+                        val bySuffix = if (entry.collectedBy.isNotBlank()) " • by ${entry.collectedBy}" else ""
                         val noteSuffix = if (entry.referenceNote.isNotBlank()) " (${entry.referenceNote})" else ""
                         Text(
-                            text = "• ${entry.paidDate} — ${DateKeyUtils.formatCurrency(entry.amount)} via ${entry.paymentMethod}$noteSuffix",
+                            text = "• ${entry.paidDate} — ${DateKeyUtils.formatCurrency(entry.amount)} via ${entry.paymentMethod}$bySuffix$noteSuffix",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextNebulaMuted
                         )
@@ -460,6 +545,7 @@ fun CollectPaymentSheet(
                                     amt.coerceAtMost(remainingDue),
                                     paidDateKey,
                                     resolvedMethod,
+                                    collectedBy.trim(),
                                     referenceNote.trim()
                                 )
                             }

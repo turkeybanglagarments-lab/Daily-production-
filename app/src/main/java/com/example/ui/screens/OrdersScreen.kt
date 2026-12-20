@@ -65,6 +65,7 @@ import com.example.ui.theme.GlassNavySurface
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.NeonBlue
 import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.NeonEmerald
 import com.example.ui.theme.NeonRose
 import com.example.ui.theme.PrestigeGold
 import com.example.ui.theme.TextIcePrimary
@@ -348,8 +349,9 @@ private fun CustomerOrderCard(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            val sizeSuffix = if (line.itemSize.isNotBlank()) " (${line.itemSize})" else ""
                             Text(
-                                text = "${idx + 1}. ${line.itemName}",
+                                text = "${idx + 1}. ${line.itemName}$sizeSuffix",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Medium,
                                 color = TextIcePrimary,
@@ -418,6 +420,19 @@ private fun CustomerOrderCard(
                         color = PrestigeGold
                     )
                 }
+            }
+
+            if (order.effectivePaidAmount > 0.0 && (order.lastCollectedBy.isNotBlank() || order.lastPaidDate.isNotBlank())) {
+                val paidWhen = order.lastPaidDate.ifBlank { order.dateKey }
+                val paidMethod = order.lastPaymentMethod.ifBlank { "Cash" }
+                val collectedSuffix = if (order.lastCollectedBy.isNotBlank()) " • Collected by ${order.lastCollectedBy}" else ""
+                Text(
+                    text = "Paid $paidWhen ($paidMethod)$collectedSuffix",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = NeonEmerald,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
             Row(

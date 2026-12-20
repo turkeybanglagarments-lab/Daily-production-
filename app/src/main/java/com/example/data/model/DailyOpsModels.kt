@@ -90,6 +90,23 @@ data class SavedItem(
     val userId: String = "",
     val name: String = "",
     val nameLower: String = "",
+    val defaultSize: String = "",
+    val unit: String = "pcs",
+    val unitPrice: Double = 0.0,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CustomerItemPreset(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val customerKey: String = "",
+    val customerName: String = "",
+    val itemName: String = "",
+    val itemNameLower: String = "",
+    val itemSize: String = "",
     val unit: String = "pcs",
     val unitPrice: Double = 0.0,
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -100,6 +117,7 @@ data class SavedItem(
 @IgnoreExtraProperties
 data class OrderLineItem(
     val itemName: String = "",
+    val itemSize: String = "",
     val quantity: Double = 1.0,
     val unit: String = "pcs",
     val unitPrice: Double = 0.0,
@@ -110,6 +128,7 @@ data class OrderLineItem(
 @IgnoreExtraProperties
 data class ProductionLineItem(
     val itemName: String = "",
+    val itemSize: String = "",
     val targetQty: Double = 1.0,
     val producedQty: Double = 0.0,
     val unit: String = "pcs",
@@ -122,6 +141,7 @@ data class PaymentEntry(
     val amount: Double = 0.0,
     val paidDate: String = DateKeyUtils.todayKey(),
     val paymentMethod: String = "Cash",
+    val collectedBy: String = "",
     val referenceNote: String = ""
 )
 
@@ -148,6 +168,7 @@ data class CustomerOrder(
     val paymentStatus: String = PaymentStatus.UNPAID.name,
     val lastPaidDate: String = "",
     val lastPaymentMethod: String = "",
+    val lastCollectedBy: String = "",
     val paymentHistory: List<PaymentEntry> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -393,11 +414,23 @@ object CustomerIdentityUtils {
         val cleanName = name.trim().lowercase().replace(Regex("\\s+"), " ")
         return if (cleanName.isNotBlank()) "nm:$cleanName" else ""
     }
+
+    fun customerItemPresetDocId(customerKey: String, itemName: String): String {
+        val cleanCustomer = customerKey.trim().lowercase()
+        val cleanItem = ItemCatalogUtils.normalizeItemName(itemName).lowercase()
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("$cleanCustomer||$cleanItem".toByteArray(Charsets.UTF_8))
+        val hex = digest.joinToString("") { "%02x".format(it) }.take(24)
+        return "cip_$hex"
+    }
 }
 
 object ItemCatalogUtils {
     fun normalizeItemName(raw: String): String =
         raw.trim().replace(Regex("\\s+"), " ").take(100)
+
+    fun normalizeItemSize(raw: String): String =
+        raw.trim().replace(Regex("\\s+"), " ").take(60)
 
     fun catalogDocId(name: String): String {
         val cleanLower = normalizeItemName(name).lowercase()
@@ -424,6 +457,63 @@ object ItemCatalogUtils {
                 }
             }
             .sortedBy { it.name.lowercase() }
+    }
+}
+
+object CustomerItemPresetLookup {
+    private fun presetMatchesCustomer(
+        preset: CustomerItemPreset,
+        customerKey: String,
+        nameKey: String,
+        cleanCustomerLower: String
+    ): Boolean {
+        if (customerKey.isNotBlank() && preset.customerKey == customerKey) return true
+        val targetHasPhone = customerKey.startsWith("ph:")
+        val presetHasPhone = preset.customerKey.startsWith("ph:")
+        if (targetHasPhone && presetHasPhone) return false
+        if (nameKey.isNotBlank() && preset.customerKey == nameKey) return true
+        return cleanCustomerLower.isNotBlank() &&
+            preset.customerName.trim().replace(Regex("\\s+"), " ").lowercase() == cleanCustomerLower
+    }
+
+    fun findMatch(
+        presets: List<CustomerItemPreset>,
+        customerName: String,
+        customerPhone: String,
+        itemName: String
+    ): CustomerItemPreset? {
+        val cleanItemLower = ItemCatalogUtils.normalizeItemName(itemName).lowercase()
+        if (cleanItemLower.isEmpty()) return null
+        val customerKey = CustomerIdentityUtils.normalizeKey(customerName, customerPhone)
+        val nameKey = CustomerIdentityUtils.normalizeKey(customerName, "")
+        val cleanCustomerLower = customerName.trim().replace(Regex("\\s+"), " ").lowercase()
+        if (customerKey.isBlank() && cleanCustomerLower.isBlank()) return null
+
+        return presets.firstOrNull { preset ->
+            preset.itemNameLower == cleanItemLower &&
+                presetMatchesCustomer(preset, customerKey, nameKey, cleanCustomerLower)
+        }
+    }
+
+    fun forCustomer(
+        presets: List<CustomerItemPreset>,
+        customerName: String,
+        customerPhone: String
+    ): List<CustomerItemPreset> {
+        val customerKey = CustomerIdentityUtils.normalizeKey(customerName, customerPhone)
+        val nameKey = CustomerIdentityUtils.normalizeKey(customerName, "")
+        val cleanCustomerLower = customerName.trim().replace(Regex("\\s+"), " ").lowercase()
+        if (customerKey.isBlank() && cleanCustomerLower.isBlank()) return emptyList()
+
+        val byItem = linkedMapOf<String, CustomerItemPreset>()
+        presets.forEach { preset ->
+            if (preset.itemNameLower.isNotBlank() &&
+                presetMatchesCustomer(preset, customerKey, nameKey, cleanCustomerLower)
+            ) {
+                byItem.putIfAbsent(preset.itemNameLower, preset)
+            }
+        }
+        return byItem.values.sortedBy { it.itemName.lowercase() }
     }
 }
 

@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.model.CustomerIdentityUtils
+import com.example.data.model.CustomerItemPreset
 import com.example.data.model.CustomerOrder
 import com.example.data.model.CustomerProductionDueSummary
 import com.example.data.model.CustomerProfile
@@ -26,6 +27,7 @@ import com.example.data.model.SavedItem
 import com.example.data.repository.DailyOpsRepository
 import com.example.notifications.DeliveryReminderCalculator
 import com.example.notifications.DeliveryReminderItem
+import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -60,9 +62,18 @@ data class DailyOpsDashboardUi(
     val allDeliveries: List<DeliveryRecord> = emptyList(),
     val allCustomers: List<CustomerProfile> = emptyList(),
     val savedItems: List<SavedItem> = emptyList(),
+    val customerItemPresets: List<CustomerItemPreset> = emptyList(),
     val customerPrevDueMap: Map<String, CustomerProductionDueSummary> = emptyMap(),
     val deliveryReminders: List<DeliveryReminderItem> = emptyList(),
     val summary: DailySummary = DailySummary()
+)
+
+private data class DashboardTailInputs(
+    val itemsUi: UiState<List<SavedItem>>,
+    val presetsUi: UiState<List<CustomerItemPreset>>,
+    val dateKey: String,
+    val showAllDates: Boolean,
+    val query: String
 )
 
 class DailyOpsViewModel(
@@ -133,6 +144,24 @@ class DailyOpsViewModel(
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
             initialValue = UiState.Loading
         )
+
+    val customerItemPresetsState: StateFlow<UiState<List<CustomerItemPreset>>> =
+        repository.observeCustomerItemPresets(currentUserId)
+            .map<List<CustomerItemPreset>, UiState<List<CustomerItemPreset>>> { UiState.Success(it) }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                val rootError = firestoreError ?: error
+                Log.w(TAG, "Error observing customer item presets", rootError)
+                emit(UiState.Error(rootError.localizedMessage ?: "Failed to load customer item presets"))
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Loading
+            )
 
     val customersState: StateFlow<UiState<List<CustomerProfile>>> = repository.observeCustomers(currentUserId)
         .map<List<CustomerProfile>, UiState<List<CustomerProfile>>> { UiState.Success(it) }
@@ -207,12 +236,21 @@ class DailyOpsViewModel(
         productionsState,
         deliveriesState,
         customersState,
-        combine(savedItemsState, _selectedDateKey, _showAllDates, _searchQuery) { itemsUi, date, allDates, query ->
-            Pair(itemsUi, Triple(date, allDates, query))
+        combine(
+            savedItemsState,
+            customerItemPresetsState,
+            _selectedDateKey,
+            _showAllDates,
+            _searchQuery
+        ) { itemsUi, presetsUi, date, allDates, query ->
+            DashboardTailInputs(itemsUi, presetsUi, date, allDates, query)
         }
-    ) { ordersUi, prodUi, delivUi, custUi, tailPair ->
-        val (itemsUi, filterTriple) = tailPair
-        val (dateKey, allDates, rawQuery) = filterTriple
+    ) { ordersUi, prodUi, delivUi, custUi, tail ->
+        val itemsUi = tail.itemsUi
+        val presetsUi = tail.presetsUi
+        val dateKey = tail.dateKey
+        val allDates = tail.showAllDates
+        val rawQuery = tail.query
         val query = rawQuery.trim().lowercase()
 
         val firstError = (ordersUi as? UiState.Error)?.message
@@ -230,10 +268,15 @@ class DailyOpsViewModel(
             val allDelivs = (delivUi as? UiState.Success)?.data.orEmpty()
             val allCustomers = (custUi as? UiState.Success)?.data.orEmpty()
             val catalogItems = (itemsUi as? UiState.Success)?.data.orEmpty()
+            val firestorePresets = (presetsUi as? UiState.Success)?.data.orEmpty()
             val mergedSavedItems = mergeSavedCatalogItems(
                 catalogItems = catalogItems,
                 allOrders = allOrders,
                 allProds = allProds
+            )
+            val mergedCustomerItemPresets = mergeCustomerItemPresets(
+                firestorePresets = firestorePresets,
+                allOrders = allOrders
             )
 
             val dateOrders = if (allDates) allOrders else allOrders.filter { it.dateKey == dateKey }
@@ -327,6 +370,7 @@ class DailyOpsViewModel(
                     allDeliveries = allDelivs,
                     allCustomers = allCustomers,
                     savedItems = mergedSavedItems,
+                    customerItemPresets = mergedCustomerItemPresets,
                     customerPrevDueMap = customerPrevDueMap,
                     deliveryReminders = deliveryReminders,
                     summary = summary
@@ -406,19 +450,48 @@ class DailyOpsViewModel(
         }
     }
 
-    fun saveItemToCatalog(name: String, unit: String, unitPrice: Double) {
+    fun saveItemToCatalog(name: String, defaultSize: String = "", unit: String, unitPrice: Double) {
         val cleanName = ItemCatalogUtils.normalizeItemName(name)
         if (cleanName.isEmpty()) return
         viewModelScope.launch {
             val result = repository.saveItemToCatalog(
                 userId = currentUserId,
                 name = cleanName,
+                defaultSize = defaultSize,
                 unit = unit,
                 unitPrice = unitPrice,
                 onDelayedFailure = handleDelayedWriteError("saving item")
             )
             result.onFailure { err ->
                 Log.w(TAG, "Failed saving item to catalog", err)
+            }
+        }
+    }
+
+    fun saveCustomerItemPreset(
+        customerName: String,
+        customerPhone: String,
+        itemName: String,
+        itemSize: String,
+        unit: String,
+        unitPrice: Double
+    ) {
+        val cleanCustomer = customerName.trim().take(80)
+        val cleanItem = ItemCatalogUtils.normalizeItemName(itemName)
+        if (cleanCustomer.isEmpty() || cleanItem.isEmpty()) return
+        viewModelScope.launch {
+            val result = repository.saveCustomerItemPreset(
+                userId = currentUserId,
+                customerName = cleanCustomer,
+                customerPhone = customerPhone,
+                itemName = cleanItem,
+                itemSize = itemSize,
+                unit = unit,
+                unitPrice = unitPrice,
+                onDelayedFailure = handleDelayedWriteError("saving customer item preset")
+            )
+            result.onFailure { err ->
+                Log.w(TAG, "Failed saving customer item preset", err)
             }
         }
     }
@@ -439,6 +512,7 @@ class DailyOpsViewModel(
         notes: String,
         status: OrderStatus,
         paymentStatus: PaymentStatus,
+        collectedBy: String = "",
         saveCustomerToDirectory: Boolean,
         onSaved: () -> Unit
     ) {
@@ -468,6 +542,7 @@ class DailyOpsViewModel(
                 notes = notes,
                 status = status,
                 paymentStatus = paymentStatus,
+                collectedBy = collectedBy,
                 saveCustomerToDirectory = saveCustomerToDirectory,
                 onDelayedFailure = handleDelayedWriteError("saving order")
             )
@@ -498,6 +573,7 @@ class DailyOpsViewModel(
         amountPaidNow: Double,
         paidDate: String,
         paymentMethod: String,
+        collectedBy: String,
         referenceNote: String,
         onSaved: () -> Unit
     ) {
@@ -506,21 +582,24 @@ class DailyOpsViewModel(
             _syncAlert.value = null
             _isSaving.value = true
             val normalizedPaidDate = DateKeyUtils.normalizeDateKey(paidDate) ?: DateKeyUtils.todayKey()
+            val cleanCollector = collectedBy.trim().take(80)
             val result = repository.recordOrderPayment(
                 userId = currentUserId,
                 order = order,
                 amountPaidNow = amountPaidNow,
                 paidDate = normalizedPaidDate,
                 paymentMethod = paymentMethod,
+                collectedBy = cleanCollector,
                 referenceNote = referenceNote,
                 onDelayedFailure = handleDelayedWriteError("recording due payment")
             )
             _isSaving.value = false
             result.onSuccess { synced ->
                 _saveError.value = null
+                val bySuffix = if (cleanCollector.isNotBlank()) " by $cleanCollector" else ""
                 _messages.tryEmit(
                     if (synced) {
-                        "Payment ${DateKeyUtils.formatCurrency(amountPaidNow)} recorded ($paymentMethod)"
+                        "Payment ${DateKeyUtils.formatCurrency(amountPaidNow)} collected$bySuffix ($paymentMethod)"
                     } else {
                         "Payment saved offline — will sync when online"
                     }
@@ -1120,11 +1199,14 @@ class DailyOpsViewModel(
                 val cleanName = ItemCatalogUtils.normalizeItemName(line.itemName)
                 if (cleanName.isNotEmpty()) {
                     val key = cleanName.lowercase()
+                    val cleanSize = ItemCatalogUtils.normalizeItemSize(line.itemSize)
+                    val prevSize = byKey[key]?.defaultSize.orEmpty()
                     byKey[key] = SavedItem(
                         id = ItemCatalogUtils.catalogDocId(cleanName),
                         userId = currentUserId,
                         name = cleanName,
                         nameLower = key,
+                        defaultSize = cleanSize.ifBlank { prevSize },
                         unit = line.unit.trim().ifBlank { "pcs" }.take(20),
                         unitPrice = line.unitPrice.coerceAtLeast(0.0)
                     )
@@ -1144,6 +1226,7 @@ class DailyOpsViewModel(
                                 userId = currentUserId,
                                 name = cleanName,
                                 nameLower = key,
+                                defaultSize = ItemCatalogUtils.normalizeItemSize(line.itemSize),
                                 unit = line.unit.trim().ifBlank { "pcs" }.take(20),
                                 unitPrice = line.unitPrice.coerceAtLeast(0.0)
                             )
@@ -1161,6 +1244,7 @@ class DailyOpsViewModel(
                             userId = currentUserId,
                             name = cleanName,
                             nameLower = key,
+                            defaultSize = "",
                             unit = batch.unit.trim().ifBlank { "pcs" }.take(20),
                             unitPrice = batch.unitPrice.coerceAtLeast(0.0)
                         )
@@ -1171,10 +1255,81 @@ class DailyOpsViewModel(
         catalogItems.forEach { item ->
             val cleanName = ItemCatalogUtils.normalizeItemName(item.name)
             if (cleanName.isNotEmpty()) {
-                byKey[cleanName.lowercase()] = item.copy(name = cleanName, nameLower = cleanName.lowercase())
+                val key = cleanName.lowercase()
+                val fallbackSize = byKey[key]?.defaultSize.orEmpty()
+                byKey[key] = item.copy(
+                    name = cleanName,
+                    nameLower = key,
+                    defaultSize = item.defaultSize.ifBlank { fallbackSize }
+                )
             }
         }
         return byKey.values.sortedBy { it.name.lowercase() }
+    }
+
+    private fun mergeCustomerItemPresets(
+        firestorePresets: List<CustomerItemPreset>,
+        allOrders: List<CustomerOrder>
+    ): List<CustomerItemPreset> {
+        val byPair = linkedMapOf<String, CustomerItemPreset>()
+        firestorePresets
+            .sortedByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
+            .forEach { preset ->
+                val cleanCustomer = preset.customerName.trim().take(80)
+                val cleanItem = ItemCatalogUtils.normalizeItemName(preset.itemName)
+                val cKey = preset.customerKey.trim().lowercase().ifBlank {
+                    CustomerIdentityUtils.normalizeKey(cleanCustomer, "")
+                }
+                if (cKey.isNotEmpty() && cleanItem.isNotEmpty()) {
+                    val iLower = cleanItem.lowercase()
+                    val pairKey = "$cKey||$iLower"
+                    byPair.putIfAbsent(
+                        pairKey,
+                        preset.copy(
+                            customerKey = cKey,
+                            customerName = cleanCustomer,
+                            itemName = cleanItem,
+                            itemNameLower = iLower,
+                            itemSize = ItemCatalogUtils.normalizeItemSize(preset.itemSize),
+                            unit = preset.unit.trim().ifBlank { "pcs" }.take(20),
+                            unitPrice = preset.unitPrice.coerceAtLeast(0.0)
+                        )
+                    )
+                }
+            }
+
+        allOrders
+            .sortedByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
+            .forEach { order ->
+                val cleanCustomer = order.customerName.trim().take(80)
+                val cKey = CustomerIdentityUtils.normalizeKey(cleanCustomer, order.customerPhone)
+                if (cleanCustomer.isNotEmpty() && cKey.isNotEmpty()) {
+                    order.effectiveItems.forEach { line ->
+                        val cleanItem = ItemCatalogUtils.normalizeItemName(line.itemName)
+                        if (cleanItem.isNotEmpty()) {
+                            val iLower = cleanItem.lowercase()
+                            val pairKey = "$cKey||$iLower"
+                            byPair.putIfAbsent(
+                                pairKey,
+                                CustomerItemPreset(
+                                    id = CustomerIdentityUtils.customerItemPresetDocId(cKey, cleanItem),
+                                    userId = currentUserId,
+                                    customerKey = cKey,
+                                    customerName = cleanCustomer,
+                                    itemName = cleanItem,
+                                    itemNameLower = iLower,
+                                    itemSize = ItemCatalogUtils.normalizeItemSize(line.itemSize),
+                                    unit = line.unit.trim().ifBlank { "pcs" }.take(20),
+                                    unitPrice = line.unitPrice.coerceAtLeast(0.0),
+                                    createdAt = order.createdAt,
+                                    updatedAt = order.updatedAt
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        return byPair.values.toList()
     }
 
     private companion object {

@@ -50,6 +50,20 @@ service cloud.firestore {
       return data.userId == userId &&
              data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
              data.nameLower is string && data.nameLower.size() >= 1 && data.nameLower.size() <= 100 &&
+             (!('defaultSize' in data) || (data.defaultSize is string && data.defaultSize.size() <= 60)) &&
+             data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 20 &&
+             data.unitPrice is number && data.unitPrice >= 0 && data.unitPrice <= 10000000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCustomerItemPreset(data, userId) {
+      return data.userId == userId &&
+             data.customerKey is string && data.customerKey.size() >= 1 && data.customerKey.size() <= 100 &&
+             data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 80 &&
+             data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 100 &&
+             data.itemNameLower is string && data.itemNameLower.size() >= 1 && data.itemNameLower.size() <= 100 &&
+             (!('itemSize' in data) || (data.itemSize is string && data.itemSize.size() <= 60)) &&
              data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 20 &&
              data.unitPrice is number && data.unitPrice >= 0 && data.unitPrice <= 10000000 &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
@@ -70,7 +84,8 @@ service cloud.firestore {
                data.items[0] is map &&
                data.items[0].itemName is string &&
                data.items[0].itemName.size() >= 1 &&
-               data.items[0].itemName.size() <= 100
+               data.items[0].itemName.size() <= 100 &&
+               (!('itemSize' in data.items[0]) || (data.items[0].itemSize is string && data.items[0].itemSize.size() <= 60))
              )) &&
              data.quantity is number && data.quantity > 0 && data.quantity <= 1000000 &&
              data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 20 &&
@@ -84,6 +99,7 @@ service cloud.firestore {
              data.paymentStatus in ['UNPAID', 'PARTIAL', 'PAID'] &&
              (!('lastPaidDate' in data) || data.lastPaidDate == '' || isValidDateKey(data.lastPaidDate)) &&
              (!('lastPaymentMethod' in data) || (data.lastPaymentMethod is string && data.lastPaymentMethod.size() <= 60)) &&
+             (!('lastCollectedBy' in data) || (data.lastCollectedBy is string && data.lastCollectedBy.size() <= 80)) &&
              (!('paymentHistory' in data) || (
                data.paymentHistory is list &&
                data.paymentHistory.size() <= 50 &&
@@ -96,6 +112,7 @@ service cloud.firestore {
                  data.paymentHistory[0].paymentMethod is string &&
                  data.paymentHistory[0].paymentMethod.size() >= 1 &&
                  data.paymentHistory[0].paymentMethod.size() <= 60 &&
+                 (!('collectedBy' in data.paymentHistory[0]) || (data.paymentHistory[0].collectedBy is string && data.paymentHistory[0].collectedBy.size() <= 80)) &&
                  (!('referenceNote' in data.paymentHistory[0]) || (data.paymentHistory[0].referenceNote is string && data.paymentHistory[0].referenceNote.size() <= 150))
                ))
              )) &&
@@ -124,7 +141,8 @@ service cloud.firestore {
                  data.items[0] is map &&
                  data.items[0].itemName is string &&
                  data.items[0].itemName.size() >= 1 &&
-                 data.items[0].itemName.size() <= 100
+                 data.items[0].itemName.size() <= 100 &&
+                 (!('itemSize' in data.items[0]) || (data.items[0].itemSize is string && data.items[0].itemSize.size() <= 60))
                ))
              )) &&
              data.batchCode is string && data.batchCode.size() <= 40 &&
@@ -208,7 +226,7 @@ service cloud.firestore {
                            'createdAt', 'updatedAt'
                          ]) &&
                          incoming().keys().hasOnly([
-                           'userId', 'name', 'nameLower', 'unit', 'unitPrice',
+                           'userId', 'name', 'nameLower', 'defaultSize', 'unit', 'unitPrice',
                            'createdAt', 'updatedAt'
                          ]) &&
                          isValidSavedItem(incoming(), userId);
@@ -219,10 +237,39 @@ service cloud.firestore {
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
                          incoming().diff(existing()).affectedKeys().hasOnly([
-                           'name', 'nameLower', 'unit', 'unitPrice', 'updatedAt'
+                           'name', 'nameLower', 'defaultSize', 'unit', 'unitPrice', 'updatedAt'
                          ]);
 
         allow delete: if isOwner(userId) && isValidId(itemId);
+      }
+
+      match /customerItemPrices/{presetId} {
+        allow get: if isOwner(userId) && isValidId(presetId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(presetId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'customerKey', 'customerName', 'itemName', 'itemNameLower',
+                           'unit', 'unitPrice', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'customerKey', 'customerName', 'itemName', 'itemNameLower',
+                           'itemSize', 'unit', 'unitPrice', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidCustomerItemPreset(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(presetId) &&
+                         isValidCustomerItemPreset(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'customerKey', 'customerName', 'itemName', 'itemNameLower',
+                           'itemSize', 'unit', 'unitPrice', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(presetId);
       }
 
       match /orders/{orderId} {
@@ -242,7 +289,7 @@ service cloud.firestore {
                            'itemName', 'items', 'quantity', 'unit', 'unitPrice',
                            'totalAmount', 'paidAmount', 'deliveryAddress', 'estimatedDeliveryDate',
                            'notes', 'status', 'paymentStatus',
-                           'lastPaidDate', 'lastPaymentMethod', 'paymentHistory',
+                           'lastPaidDate', 'lastPaymentMethod', 'lastCollectedBy', 'paymentHistory',
                            'createdAt', 'updatedAt'
                          ]) &&
                          isValidOrder(incoming(), userId);
@@ -258,10 +305,10 @@ service cloud.firestore {
                            (incoming().diff(existing()).affectedKeys().hasOnly([
                              'status', 'paymentStatus', 'paidAmount', 'updatedAt'
                            ])) ||
-                           // Action: Collect due / partial payment with date, method, and optional status
+                           // Action: Collect due / partial payment with date, method, collector, and optional status
                            (incoming().diff(existing()).affectedKeys().hasOnly([
                              'status', 'paymentStatus', 'paidAmount', 'lastPaidDate',
-                             'lastPaymentMethod', 'paymentHistory', 'updatedAt'
+                             'lastPaymentMethod', 'lastCollectedBy', 'paymentHistory', 'updatedAt'
                            ])) ||
                            // Action: Full order details edit
                            (incoming().diff(existing()).affectedKeys().hasOnly([
@@ -269,7 +316,7 @@ service cloud.firestore {
                              'itemName', 'items', 'quantity', 'unit', 'unitPrice',
                              'totalAmount', 'paidAmount', 'deliveryAddress', 'estimatedDeliveryDate',
                              'notes', 'status', 'paymentStatus',
-                             'lastPaidDate', 'lastPaymentMethod', 'paymentHistory',
+                             'lastPaidDate', 'lastPaymentMethod', 'lastCollectedBy', 'paymentHistory',
                              'updatedAt'
                            ]))
                          );

@@ -611,8 +611,9 @@ fun ProductionEditorSheet(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1.25f)) {
+                                    val sizeSuffix = if (item.itemSize.isNotBlank()) " (${item.itemSize})" else ""
                                     Text(
-                                        text = "${idx + 1}. ${item.itemName}",
+                                        text = "${idx + 1}. ${item.itemName}$sizeSuffix",
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Medium,
                                         maxLines = 1,
@@ -1065,8 +1066,9 @@ fun SubmitProductionToDeliverySheet(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1.3f)) {
+                            val sizeSuffix = if (item.itemSize.isNotBlank()) " (${item.itemSize})" else ""
                             Text(
-                                text = item.itemName,
+                                text = "${item.itemName}$sizeSuffix",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,

@@ -4,6 +4,8 @@ import android.content.Context
 import com.example.R
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.handleFirestoreError
+import com.example.data.model.CustomerIdentityUtils
+import com.example.data.model.CustomerItemPreset
 import com.example.data.model.CustomerOrder
 import com.example.data.model.CustomerProfile
 import com.example.data.model.DateKeyUtils
@@ -161,6 +163,32 @@ class DailyOpsRepository(
                         SavedItem::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     ).sortedBy { it.name.lowercase() }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeCustomerItemPresets(userId: String): Flow<List<CustomerItemPreset>> = flow {
+        val uid = requireMatchingUser(userId)
+        val path = "users/$uid/customerItemPrices"
+        emitAll(
+            db.collection("users").document(uid).collection("customerItemPrices")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        CustomerItemPreset::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -364,49 +392,122 @@ class DailyOpsRepository(
         }
     }
 
-    // --- Permanent Saved Items Catalog ---
+    // --- Permanent Saved Items Catalog & Per-Customer Size/Price Presets ---
+
+    private data class CatalogItemDraft(
+        val name: String,
+        val defaultSize: String,
+        val unit: String,
+        val unitPrice: Double
+    )
 
     private suspend fun upsertSavedItemsInBatch(
         uid: String,
         userDoc: DocumentReference,
         batch: com.google.firebase.firestore.WriteBatch,
-        entries: List<Triple<String, String, Double>>
+        entries: List<CatalogItemDraft>
     ) {
-        val deduped = linkedMapOf<String, Triple<String, String, Double>>()
-        entries.forEach { (rawName, rawUnit, rawPrice) ->
-            val cleanName = ItemCatalogUtils.normalizeItemName(rawName)
+        val deduped = linkedMapOf<String, CatalogItemDraft>()
+        entries.forEach { entry ->
+            val cleanName = ItemCatalogUtils.normalizeItemName(entry.name)
             if (cleanName.isNotEmpty()) {
-                val cleanUnit = rawUnit.trim().ifBlank { "pcs" }.take(20)
-                val cleanPrice = rawPrice.coerceIn(0.0, 10_000_000.0)
+                val cleanSize = ItemCatalogUtils.normalizeItemSize(entry.defaultSize)
+                val cleanUnit = entry.unit.trim().ifBlank { "pcs" }.take(20)
+                val cleanPrice = entry.unitPrice.coerceIn(0.0, 10_000_000.0)
                 val docId = ItemCatalogUtils.catalogDocId(cleanName)
-                deduped[docId] = Triple(cleanName, cleanUnit, cleanPrice)
+                deduped[docId] = CatalogItemDraft(cleanName, cleanSize, cleanUnit, cleanPrice)
             }
         }
         val itemsCol = userDoc.collection("items")
-        deduped.entries.take(50).forEach { (docId, itemTriple) ->
-            val (cleanName, cleanUnit, cleanPrice) = itemTriple
+        deduped.entries.take(50).forEach { (docId, itemDraft) ->
             val itemRef = itemsCol.document(docId)
             val existingDoc = getDocumentSafe(itemRef)
             if (existingDoc != null && existingDoc.exists()) {
-                batch.update(
-                    itemRef,
-                    mapOf(
-                        "name" to cleanName,
-                        "nameLower" to cleanName.lowercase(),
-                        "unit" to cleanUnit,
-                        "unitPrice" to cleanPrice,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
+                val updateFields = mutableMapOf<String, Any>(
+                    "name" to itemDraft.name,
+                    "nameLower" to itemDraft.name.lowercase(),
+                    "unit" to itemDraft.unit,
+                    "unitPrice" to itemDraft.unitPrice,
+                    "updatedAt" to FieldValue.serverTimestamp()
                 )
+                if (itemDraft.defaultSize.isNotEmpty()) {
+                    updateFields["defaultSize"] = itemDraft.defaultSize
+                }
+                batch.update(itemRef, updateFields)
             } else {
                 batch.set(
                     itemRef,
                     mapOf(
                         "userId" to uid,
-                        "name" to cleanName,
-                        "nameLower" to cleanName.lowercase(),
-                        "unit" to cleanUnit,
-                        "unitPrice" to cleanPrice,
+                        "name" to itemDraft.name,
+                        "nameLower" to itemDraft.name.lowercase(),
+                        "defaultSize" to itemDraft.defaultSize,
+                        "unit" to itemDraft.unit,
+                        "unitPrice" to itemDraft.unitPrice,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+        }
+    }
+
+    private suspend fun upsertCustomerItemPresetsInBatch(
+        uid: String,
+        userDoc: DocumentReference,
+        batch: com.google.firebase.firestore.WriteBatch,
+        customerName: String,
+        customerPhone: String,
+        items: List<OrderLineItem>
+    ) {
+        val cleanCustomerName = customerName.trim().take(80)
+        val customerKey = CustomerIdentityUtils.normalizeKey(cleanCustomerName, customerPhone)
+        if (cleanCustomerName.isEmpty() || customerKey.isEmpty()) return
+
+        val deduped = linkedMapOf<String, OrderLineItem>()
+        items.forEach { line ->
+            val cleanItem = ItemCatalogUtils.normalizeItemName(line.itemName)
+            if (cleanItem.isNotEmpty()) {
+                deduped[cleanItem.lowercase()] = line.copy(
+                    itemName = cleanItem,
+                    itemSize = ItemCatalogUtils.normalizeItemSize(line.itemSize),
+                    unit = line.unit.trim().ifBlank { "pcs" }.take(20),
+                    unitPrice = line.unitPrice.coerceIn(0.0, 10_000_000.0)
+                )
+            }
+        }
+
+        val presetsCol = userDoc.collection("customerItemPrices")
+        deduped.values.take(50).forEach { line ->
+            val docId = CustomerIdentityUtils.customerItemPresetDocId(customerKey, line.itemName)
+            val docRef = presetsCol.document(docId)
+            val existingDoc = getDocumentSafe(docRef)
+            if (existingDoc != null && existingDoc.exists()) {
+                batch.update(
+                    docRef,
+                    mapOf(
+                        "customerKey" to customerKey,
+                        "customerName" to cleanCustomerName,
+                        "itemName" to line.itemName,
+                        "itemNameLower" to line.itemName.lowercase(),
+                        "itemSize" to line.itemSize,
+                        "unit" to line.unit,
+                        "unitPrice" to line.unitPrice,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else {
+                batch.set(
+                    docRef,
+                    mapOf(
+                        "userId" to uid,
+                        "customerKey" to customerKey,
+                        "customerName" to cleanCustomerName,
+                        "itemName" to line.itemName,
+                        "itemNameLower" to line.itemName.lowercase(),
+                        "itemSize" to line.itemSize,
+                        "unit" to line.unit,
+                        "unitPrice" to line.unitPrice,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -418,6 +519,7 @@ class DailyOpsRepository(
     suspend fun saveItemToCatalog(
         userId: String,
         name: String,
+        defaultSize: String = "",
         unit: String,
         unitPrice: Double,
         onDelayedFailure: ((Throwable) -> Unit)? = null
@@ -427,6 +529,7 @@ class DailyOpsRepository(
             val uid = requireMatchingUser(userId)
             val cleanName = ItemCatalogUtils.normalizeItemName(name)
             require(cleanName.isNotEmpty()) { "Item name is required." }
+            val cleanSize = ItemCatalogUtils.normalizeItemSize(defaultSize)
             val cleanUnit = unit.trim().ifBlank { "pcs" }.take(20)
             val cleanPrice = unitPrice.coerceIn(0.0, 10_000_000.0)
             val docId = ItemCatalogUtils.catalogDocId(cleanName)
@@ -434,10 +537,76 @@ class DailyOpsRepository(
             docPath = docRef.path
             val existingDoc = getDocumentSafe(docRef)
             val synced = if (existingDoc != null && existingDoc.exists()) {
-                docRef.update(
+                val updateMap = mutableMapOf<String, Any>(
+                    "name" to cleanName,
+                    "nameLower" to cleanName.lowercase(),
+                    "unit" to cleanUnit,
+                    "unitPrice" to cleanPrice,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (cleanSize.isNotEmpty()) {
+                    updateMap["defaultSize"] = cleanSize
+                }
+                docRef.update(updateMap).awaitWrite(OperationType.UPDATE, docPath, onDelayedFailure)
+            } else {
+                docRef.set(
                     mapOf(
+                        "userId" to uid,
                         "name" to cleanName,
                         "nameLower" to cleanName.lowercase(),
+                        "defaultSize" to cleanSize,
+                        "unit" to cleanUnit,
+                        "unitPrice" to cleanPrice,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).awaitWrite(OperationType.CREATE, docPath, onDelayedFailure)
+            }
+            Result.success(synced)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveCustomerItemPreset(
+        userId: String,
+        customerName: String,
+        customerPhone: String,
+        itemName: String,
+        itemSize: String,
+        unit: String,
+        unitPrice: Double,
+        onDelayedFailure: ((Throwable) -> Unit)? = null
+    ): Result<Boolean> {
+        var docPath = "users/$userId/customerItemPrices"
+        return try {
+            val uid = requireMatchingUser(userId)
+            val cleanCustomerName = customerName.trim().take(80)
+            val cleanItemName = ItemCatalogUtils.normalizeItemName(itemName)
+            val customerKey = CustomerIdentityUtils.normalizeKey(cleanCustomerName, customerPhone)
+            require(cleanCustomerName.isNotEmpty() && customerKey.isNotEmpty()) {
+                "Customer name is required to save customer item preset."
+            }
+            require(cleanItemName.isNotEmpty()) { "Item name is required." }
+
+            val cleanSize = ItemCatalogUtils.normalizeItemSize(itemSize)
+            val cleanUnit = unit.trim().ifBlank { "pcs" }.take(20)
+            val cleanPrice = unitPrice.coerceIn(0.0, 10_000_000.0)
+            val docId = CustomerIdentityUtils.customerItemPresetDocId(customerKey, cleanItemName)
+            val docRef = db.collection("users").document(uid).collection("customerItemPrices").document(docId)
+            docPath = docRef.path
+            val existingDoc = getDocumentSafe(docRef)
+            val synced = if (existingDoc != null && existingDoc.exists()) {
+                docRef.update(
+                    mapOf(
+                        "customerKey" to customerKey,
+                        "customerName" to cleanCustomerName,
+                        "itemName" to cleanItemName,
+                        "itemNameLower" to cleanItemName.lowercase(),
+                        "itemSize" to cleanSize,
                         "unit" to cleanUnit,
                         "unitPrice" to cleanPrice,
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -447,8 +616,11 @@ class DailyOpsRepository(
                 docRef.set(
                     mapOf(
                         "userId" to uid,
-                        "name" to cleanName,
-                        "nameLower" to cleanName.lowercase(),
+                        "customerKey" to customerKey,
+                        "customerName" to cleanCustomerName,
+                        "itemName" to cleanItemName,
+                        "itemNameLower" to cleanItemName.lowercase(),
+                        "itemSize" to cleanSize,
                         "unit" to cleanUnit,
                         "unitPrice" to cleanPrice,
                         "createdAt" to FieldValue.serverTimestamp(),
@@ -483,6 +655,7 @@ class DailyOpsRepository(
         notes: String,
         status: OrderStatus,
         paymentStatus: PaymentStatus,
+        collectedBy: String = "",
         saveCustomerToDirectory: Boolean,
         onDelayedFailure: ((Throwable) -> Unit)? = null
     ): Result<Boolean> {
@@ -495,6 +668,7 @@ class DailyOpsRepository(
             val cleanPhone = customerPhone.trim().take(30)
             val cleanAddress = deliveryAddress.trim().take(200)
             val cleanNotes = notes.trim().take(300)
+            val cleanCollector = collectedBy.trim().take(80)
 
             require(cleanCustomer.isNotEmpty()) { "Customer name is required." }
             require(items.isNotEmpty() && items.size <= 50) { "Order must contain 1 to 50 items." }
@@ -504,10 +678,12 @@ class DailyOpsRepository(
                 require(itemTitle.isNotEmpty()) { "Every item must have a name." }
                 require(line.quantity > 0.0 && line.quantity <= 1_000_000.0) { "Item quantity must be greater than 0." }
                 require(line.unitPrice >= 0.0 && line.unitPrice <= 10_000_000.0) { "Unit price is out of range." }
+                val cleanSize = ItemCatalogUtils.normalizeItemSize(line.itemSize)
                 val cleanUnit = line.unit.trim().ifBlank { "pcs" }.take(20)
                 val computedLineTotal = (line.quantity * line.unitPrice).coerceAtLeast(0.0)
                 OrderLineItem(
                     itemName = itemTitle,
+                    itemSize = cleanSize,
                     quantity = line.quantity,
                     unit = cleanUnit,
                     unitPrice = line.unitPrice,
@@ -535,6 +711,7 @@ class DailyOpsRepository(
             val itemMapList = sanitizedItems.map { line ->
                 mapOf(
                     "itemName" to line.itemName,
+                    "itemSize" to line.itemSize,
                     "quantity" to line.quantity,
                     "unit" to line.unit,
                     "unitPrice" to line.unitPrice,
@@ -574,6 +751,7 @@ class DailyOpsRepository(
                             "amount" to resolvedPaid,
                             "paidDate" to normalizedDateKey,
                             "paymentMethod" to "Cash",
+                            "collectedBy" to cleanCollector,
                             "referenceNote" to if (paymentStatus == PaymentStatus.PAID) "Full payment on order" else "Advance payment"
                         )
                     )
@@ -600,17 +778,19 @@ class DailyOpsRepository(
                     "paymentStatus" to paymentStatus.name,
                     "lastPaidDate" to if (resolvedPaid > 0.0) normalizedDateKey else "",
                     "lastPaymentMethod" to if (resolvedPaid > 0.0) "Cash" else "",
+                    "lastCollectedBy" to if (resolvedPaid > 0.0) cleanCollector else "",
                     "paymentHistory" to initialHistoryMapList,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 batch.set(orderRef, orderPayload)
 
-                // Automatically create linked Production entry from new Customer Order (preserving item unit prices)
+                // Automatically create linked Production entry from new Customer Order (preserving item unit prices & size)
                 val prodRef = userDoc.collection("productions").document()
                 val prodItemsMap = sanitizedItems.map { line ->
                     mapOf(
                         "itemName" to line.itemName,
+                        "itemSize" to line.itemSize,
                         "targetQty" to line.quantity,
                         "producedQty" to 0.0,
                         "unit" to line.unit,
@@ -650,7 +830,15 @@ class DailyOpsRepository(
                     uid = uid,
                     userDoc = userDoc,
                     batch = batch,
-                    entries = sanitizedItems.map { Triple(it.itemName, it.unit, it.unitPrice) }
+                    entries = sanitizedItems.map { CatalogItemDraft(it.itemName, it.itemSize, it.unit, it.unitPrice) }
+                )
+                upsertCustomerItemPresetsInBatch(
+                    uid = uid,
+                    userDoc = userDoc,
+                    batch = batch,
+                    customerName = cleanCustomer,
+                    customerPhone = cleanPhone,
+                    items = sanitizedItems
                 )
 
                 val synced = batch.commit().awaitWrite(OperationType.CREATE, docPath, onDelayedFailure)
@@ -666,6 +854,10 @@ class DailyOpsRepository(
                 val prevPaid = latestOrder?.effectivePaidAmount ?: 0.0
                 val todayKey = DateKeyUtils.todayKey()
 
+                val resolvedCollectorForDelta = cleanCollector.ifBlank {
+                    latestOrder?.lastCollectedBy?.trim()?.take(80).orEmpty()
+                }
+
                 val updatedHistoryMaps: List<Map<String, Any>>? = when {
                     resolvedPaid <= 0.0 -> emptyList()
                     resolvedPaid > prevPaid + 0.009 -> {
@@ -677,6 +869,7 @@ class DailyOpsRepository(
                                     amount = prevPaid,
                                     paidDate = DateKeyUtils.normalizeDateKey(latestOrder?.dateKey ?: normalizedDateKey) ?: normalizedDateKey,
                                     paymentMethod = latestOrder?.lastPaymentMethod?.ifBlank { "Cash" } ?: "Cash",
+                                    collectedBy = latestOrder?.lastCollectedBy?.trim()?.take(80).orEmpty(),
                                     referenceNote = "Prior paid balance"
                                 )
                             )
@@ -686,6 +879,7 @@ class DailyOpsRepository(
                                 amount = delta,
                                 paidDate = todayKey,
                                 paymentMethod = latestOrder?.lastPaymentMethod?.ifBlank { "Cash" } ?: "Cash",
+                                collectedBy = resolvedCollectorForDelta,
                                 referenceNote = "Updated via order edit"
                             )
                         )
@@ -694,6 +888,7 @@ class DailyOpsRepository(
                                 "amount" to entry.amount.coerceIn(0.01, 100_000_000.0),
                                 "paidDate" to (DateKeyUtils.normalizeDateKey(entry.paidDate) ?: todayKey),
                                 "paymentMethod" to entry.paymentMethod.trim().ifBlank { "Cash" }.take(60),
+                                "collectedBy" to entry.collectedBy.trim().take(80),
                                 "referenceNote" to entry.referenceNote.trim().take(150)
                             )
                         }
@@ -723,11 +918,15 @@ class DailyOpsRepository(
                 if (resolvedPaid <= 0.0) {
                     orderUpdateFields["lastPaidDate"] = ""
                     orderUpdateFields["lastPaymentMethod"] = ""
+                    orderUpdateFields["lastCollectedBy"] = ""
                     orderUpdateFields["paymentHistory"] = emptyList<Map<String, Any>>()
                 } else if (updatedHistoryMaps != null) {
                     orderUpdateFields["lastPaidDate"] = todayKey
                     orderUpdateFields["lastPaymentMethod"] = latestOrder?.lastPaymentMethod?.ifBlank { "Cash" } ?: "Cash"
+                    orderUpdateFields["lastCollectedBy"] = resolvedCollectorForDelta
                     orderUpdateFields["paymentHistory"] = updatedHistoryMaps
+                } else if (cleanCollector.isNotBlank() && cleanCollector != latestOrder?.lastCollectedBy) {
+                    orderUpdateFields["lastCollectedBy"] = cleanCollector
                 }
 
                 val writeBatch = db.batch()
@@ -746,6 +945,7 @@ class DailyOpsRepository(
                         val prevProduced = existingProdByName[line.itemName.trim().lowercase()]?.producedQty ?: 0.0
                         mapOf(
                             "itemName" to line.itemName,
+                            "itemSize" to line.itemSize,
                             "targetQty" to line.quantity,
                             "producedQty" to prevProduced.coerceAtLeast(0.0),
                             "unit" to line.unit,
@@ -801,7 +1001,15 @@ class DailyOpsRepository(
                     uid = uid,
                     userDoc = userDoc,
                     batch = writeBatch,
-                    entries = sanitizedItems.map { Triple(it.itemName, it.unit, it.unitPrice) }
+                    entries = sanitizedItems.map { CatalogItemDraft(it.itemName, it.itemSize, it.unit, it.unitPrice) }
+                )
+                upsertCustomerItemPresetsInBatch(
+                    uid = uid,
+                    userDoc = userDoc,
+                    batch = writeBatch,
+                    customerName = cleanCustomer,
+                    customerPhone = cleanPhone,
+                    items = sanitizedItems
                 )
 
                 val synced = writeBatch.commit().awaitWrite(OperationType.UPDATE, docPath, onDelayedFailure)
@@ -825,6 +1033,7 @@ class DailyOpsRepository(
         amountPaidNow: Double,
         paidDate: String,
         paymentMethod: String,
+        collectedBy: String,
         referenceNote: String,
         onDelayedFailure: ((Throwable) -> Unit)? = null
     ): Result<Boolean> {
@@ -837,6 +1046,7 @@ class DailyOpsRepository(
             val normalizedPaidDate = validateDateKey(paidDate)
             val cleanMethod = paymentMethod.trim().take(60)
             require(cleanMethod.isNotEmpty()) { "Payment method is required." }
+            val cleanCollector = collectedBy.trim().take(80)
             val cleanRef = referenceNote.trim().take(150)
 
             val userDoc = db.collection("users").document(uid)
@@ -873,6 +1083,7 @@ class DailyOpsRepository(
                         amount = currentPaid,
                         paidDate = DateKeyUtils.normalizeDateKey(latestOrder.dateKey) ?: normalizedPaidDate,
                         paymentMethod = latestOrder.lastPaymentMethod.ifBlank { "Previous Payment" },
+                        collectedBy = latestOrder.lastCollectedBy.trim().take(80),
                         referenceNote = "Prior paid balance"
                     )
                 )
@@ -882,6 +1093,7 @@ class DailyOpsRepository(
                     amount = appliedNow,
                     paidDate = normalizedPaidDate,
                     paymentMethod = cleanMethod,
+                    collectedBy = cleanCollector,
                     referenceNote = cleanRef
                 )
             )
@@ -890,6 +1102,7 @@ class DailyOpsRepository(
                     "amount" to entry.amount.coerceIn(0.01, 100_000_000.0),
                     "paidDate" to (DateKeyUtils.normalizeDateKey(entry.paidDate) ?: normalizedPaidDate),
                     "paymentMethod" to entry.paymentMethod.trim().ifBlank { cleanMethod }.take(60),
+                    "collectedBy" to entry.collectedBy.trim().take(80),
                     "referenceNote" to entry.referenceNote.trim().take(150)
                 )
             }
@@ -902,6 +1115,7 @@ class DailyOpsRepository(
                     "paidAmount" to finalPaid,
                     "lastPaidDate" to normalizedPaidDate,
                     "lastPaymentMethod" to cleanMethod,
+                    "lastCollectedBy" to cleanCollector,
                     "paymentHistory" to boundedHistoryMaps,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -992,9 +1206,11 @@ class DailyOpsRepository(
             if (finalPaid <= 0.0) {
                 orderUpdateMap["lastPaidDate"] = ""
                 orderUpdateMap["lastPaymentMethod"] = ""
+                orderUpdateMap["lastCollectedBy"] = ""
                 orderUpdateMap["paymentHistory"] = emptyList<Map<String, Any>>()
             } else if (finalPaid > prevPaid + 0.009) {
                 val delta = finalPaid - prevPaid
+                val existingCollector = latestOrder?.lastCollectedBy?.trim()?.take(80).orEmpty()
                 val historyList = (latestOrder?.paymentHistory ?: emptyList()).toMutableList()
                 if (historyList.isEmpty() && prevPaid > 0.0) {
                     val orderDate = DateKeyUtils.normalizeDateKey(latestOrder?.dateKey ?: todayKey) ?: todayKey
@@ -1003,6 +1219,7 @@ class DailyOpsRepository(
                             amount = prevPaid,
                             paidDate = orderDate,
                             paymentMethod = latestOrder?.lastPaymentMethod?.ifBlank { "Cash" } ?: "Cash",
+                            collectedBy = existingCollector,
                             referenceNote = "Prior paid balance"
                         )
                     )
@@ -1012,16 +1229,19 @@ class DailyOpsRepository(
                         amount = delta,
                         paidDate = todayKey,
                         paymentMethod = latestOrder?.lastPaymentMethod?.ifBlank { "Cash" } ?: "Cash",
+                        collectedBy = existingCollector,
                         referenceNote = "Marked ${paymentStatus.label}"
                     )
                 )
                 orderUpdateMap["lastPaidDate"] = todayKey
                 orderUpdateMap["lastPaymentMethod"] = latestOrder?.lastPaymentMethod?.ifBlank { "Cash" } ?: "Cash"
+                orderUpdateMap["lastCollectedBy"] = existingCollector
                 orderUpdateMap["paymentHistory"] = historyList.takeLast(50).map { entry ->
                     mapOf(
                         "amount" to entry.amount.coerceIn(0.01, 100_000_000.0),
                         "paidDate" to (DateKeyUtils.normalizeDateKey(entry.paidDate) ?: todayKey),
                         "paymentMethod" to entry.paymentMethod.trim().ifBlank { "Cash" }.take(60),
+                        "collectedBy" to entry.collectedBy.trim().take(80),
                         "referenceNote" to entry.referenceNote.trim().take(150)
                     )
                 }
@@ -1131,6 +1351,7 @@ class DailyOpsRepository(
             val itemsMap = items.take(50).map { line ->
                 mapOf(
                     "itemName" to line.itemName.trim().take(100),
+                    "itemSize" to ItemCatalogUtils.normalizeItemSize(line.itemSize),
                     "targetQty" to line.targetQty.coerceIn(0.01, 1_000_000.0),
                     "producedQty" to line.producedQty.coerceIn(0.0, 1_000_000.0),
                     "unit" to line.unit.trim().ifBlank { "pcs" }.take(20),
@@ -1142,9 +1363,9 @@ class DailyOpsRepository(
             val col = userDoc.collection("productions")
             val catalogEntries = buildList {
                 if (items.isNotEmpty()) {
-                    items.forEach { add(Triple(it.itemName, it.unit, it.unitPrice)) }
+                    items.forEach { add(CatalogItemDraft(it.itemName, it.itemSize, it.unit, it.unitPrice)) }
                 } else {
-                    add(Triple(cleanProduct, cleanUnit, cleanUnitPrice))
+                    add(CatalogItemDraft(cleanProduct, "", cleanUnit, cleanUnitPrice))
                 }
             }
             if (existingBatch == null || existingBatch.id.isBlank()) {
@@ -1244,6 +1465,7 @@ class DailyOpsRepository(
             val itemsMap = updatedItems.take(50).map { line ->
                 mapOf(
                     "itemName" to line.itemName.trim().take(100),
+                    "itemSize" to ItemCatalogUtils.normalizeItemSize(line.itemSize),
                     "targetQty" to line.targetQty.coerceIn(0.01, 1_000_000.0),
                     "producedQty" to line.producedQty.coerceIn(0.0, 1_000_000.0),
                     "unit" to line.unit.trim().ifBlank { "pcs" }.take(20),
@@ -1318,7 +1540,8 @@ class DailyOpsRepository(
             val summaryItems = updatedItems.filter { it.producedQty > 0.0 }
             val itemsSummary = if (summaryItems.isNotEmpty()) {
                 summaryItems.joinToString(", ") {
-                    "${DateKeyUtils.formatQty(it.producedQty)} ${it.unit} ${it.itemName}"
+                    val sizePart = it.itemSize.takeIf { s -> s.isNotBlank() }?.let { s -> " ($s)" }.orEmpty()
+                    "${DateKeyUtils.formatQty(it.producedQty)} ${it.unit} ${it.itemName}$sizePart"
                 }.take(200)
             } else {
                 "${DateKeyUtils.formatQty(producedQty)} ${batch.unit} ${batch.productName}".take(200)
@@ -1327,6 +1550,7 @@ class DailyOpsRepository(
             val itemsMap = updatedItems.take(50).map { line ->
                 mapOf(
                     "itemName" to line.itemName.trim().take(100),
+                    "itemSize" to ItemCatalogUtils.normalizeItemSize(line.itemSize),
                     "targetQty" to line.targetQty.coerceIn(0.01, 1_000_000.0),
                     "producedQty" to line.producedQty.coerceIn(0.0, 1_000_000.0),
                     "unit" to line.unit.trim().ifBlank { "pcs" }.take(20),

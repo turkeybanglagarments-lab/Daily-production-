@@ -642,8 +642,9 @@ private fun ProductionBatchCard(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                val sizeSuffix = if (line.itemSize.isNotBlank()) " (${line.itemSize})" else ""
                                 Text(
-                                    text = "${idx + 1}. ${line.itemName}",
+                                    text = "${idx + 1}. ${line.itemName}$sizeSuffix",
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = FontWeight.Medium,
                                     color = TextIcePrimary,

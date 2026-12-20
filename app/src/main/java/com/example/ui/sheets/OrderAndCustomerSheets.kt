@@ -21,10 +21,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.PersonSearch
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -49,6 +51,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +64,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.CustomerIdentityUtils
+import com.example.data.model.CustomerItemPreset
+import com.example.data.model.CustomerItemPresetLookup
 import com.example.data.model.CustomerOrder
 import com.example.data.model.CustomerProfile
 import com.example.data.model.DateKeyUtils
@@ -95,11 +101,21 @@ fun OrderEditorSheet(
     prefillCustomer: CustomerProfile?,
     savedCustomers: List<CustomerProfile>,
     savedItems: List<SavedItem>,
+    customerItemPresets: List<CustomerItemPreset> = emptyList(),
+    collectorSuggestions: List<String> = emptyList(),
     defaultDateKey: String,
     isSaving: Boolean,
     saveError: String? = null,
     onDismiss: () -> Unit,
-    onSaveItemToCatalog: (name: String, unit: String, unitPrice: Double) -> Unit,
+    onSaveItemToCatalog: (name: String, defaultSize: String, unit: String, unitPrice: Double) -> Unit,
+    onSaveCustomerItemPreset: (
+        customerName: String,
+        customerPhone: String,
+        itemName: String,
+        itemSize: String,
+        unit: String,
+        unitPrice: Double
+    ) -> Unit = { _, _, _, _, _, _ -> },
     onSave: (
         dateKey: String,
         customerId: String,
@@ -113,6 +129,7 @@ fun OrderEditorSheet(
         notes: String,
         status: OrderStatus,
         paymentStatus: PaymentStatus,
+        collectedBy: String,
         saveCustomerToDirectory: Boolean
     ) -> Unit
 ) {
@@ -149,13 +166,45 @@ fun OrderEditorSheet(
 
     // Current draft item inputs
     var draftItemName by remember { mutableStateOf("") }
+    var draftItemSize by remember { mutableStateOf("") }
     var draftQtyText by remember { mutableStateOf("1") }
     var draftUnit by remember { mutableStateOf("pcs") }
     var draftUnitPriceText by remember { mutableStateOf("0") }
+    var editingItemIndex by remember { mutableStateOf<Int?>(null) }
     var suppressSuggestionsForName by remember { mutableStateOf<String?>(null) }
+    var presetBannerText by remember { mutableStateOf<String?>(null) }
+    var lastAutoFilledPair by remember { mutableStateOf<String?>(null) }
 
-    val matchedItemSuggestions = remember(draftItemName, savedItems) {
-        ItemCatalogUtils.filterByFirstWordPrefix(savedItems, draftItemName)
+    val customerSavedPresets = remember(customerItemPresets, customerName, customerPhone) {
+        CustomerItemPresetLookup.forCustomer(
+            presets = customerItemPresets,
+            customerName = customerName,
+            customerPhone = customerPhone
+        )
+    }
+
+    val allSearchableSavedItems = remember(savedItems, customerSavedPresets) {
+        val byLower = linkedMapOf<String, SavedItem>()
+        savedItems.forEach { byLower[it.nameLower.ifBlank { it.name.lowercase() }] = it }
+        customerSavedPresets.forEach { preset ->
+            byLower.putIfAbsent(
+                preset.itemNameLower,
+                SavedItem(
+                    id = preset.id,
+                    userId = preset.userId,
+                    name = preset.itemName,
+                    nameLower = preset.itemNameLower,
+                    defaultSize = preset.itemSize,
+                    unit = preset.unit,
+                    unitPrice = preset.unitPrice
+                )
+            )
+        }
+        byLower.values.sortedBy { it.name.lowercase() }
+    }
+
+    val matchedItemSuggestions = remember(draftItemName, allSearchableSavedItems) {
+        ItemCatalogUtils.filterByFirstWordPrefix(allSearchableSavedItems, draftItemName)
     }
 
     var paymentStatus by remember(existingOrder) {
@@ -169,6 +218,21 @@ fun OrderEditorSheet(
             } ?: ""
         )
     }
+    var collectedBy by remember(existingOrder) {
+        mutableStateOf(existingOrder?.lastCollectedBy?.trim()?.take(80) ?: "")
+    }
+    val quickCollectors = remember(collectorSuggestions) {
+        val defaults = listOf("Owner", "Manager", "Rider", "Cashier")
+        val seen = linkedSetOf<String>()
+        buildList {
+            (collectorSuggestions + defaults).forEach { raw ->
+                val clean = raw.trim().take(80)
+                if (clean.isNotEmpty() && seen.add(clean.lowercase())) {
+                    add(clean)
+                }
+            }
+        }
+    }
     var status by remember(existingOrder) {
         mutableStateOf(existingOrder?.orderStatus ?: OrderStatus.PENDING)
     }
@@ -181,11 +245,91 @@ fun OrderEditorSheet(
 
     val displayedError = validationError?.takeIf { it.isNotBlank() } ?: saveError?.takeIf { it.isNotBlank() }
 
-    val itemsTotal = orderItems.sumOf { it.lineTotal }
+    // Auto-fill size & price whenever customer + item match a saved customer preset
+    LaunchedEffect(
+        selectedCustomerId,
+        customerName,
+        customerPhone,
+        draftItemName,
+        customerItemPresets,
+        editingItemIndex
+    ) {
+        if (isCancelled || editingItemIndex != null) return@LaunchedEffect
+        val cleanItem = ItemCatalogUtils.normalizeItemName(draftItemName)
+        val cleanCustomer = customerName.trim()
+        if (cleanItem.isEmpty() || cleanCustomer.isEmpty()) {
+            if (cleanItem.isEmpty()) {
+                presetBannerText = null
+                lastAutoFilledPair = null
+            }
+            return@LaunchedEffect
+        }
+        val custKey = CustomerIdentityUtils.normalizeKey(cleanCustomer, customerPhone)
+        val pairKey = "$custKey||${cleanItem.lowercase()}"
+        val customerMatch = CustomerItemPresetLookup.findMatch(
+            presets = customerItemPresets,
+            customerName = cleanCustomer,
+            customerPhone = customerPhone,
+            itemName = cleanItem
+        )
+        if (customerMatch != null && lastAutoFilledPair != pairKey) {
+            draftItemSize = customerMatch.itemSize
+            draftUnit = customerMatch.unit.ifBlank { "pcs" }
+            draftUnitPriceText = DateKeyUtils.formatQty(customerMatch.unitPrice)
+            lastAutoFilledPair = pairKey
+            val sizePart = if (customerMatch.itemSize.isNotBlank()) "Size: ${customerMatch.itemSize} • " else ""
+            presetBannerText = "Auto-filled for $cleanCustomer: $sizePart${DateKeyUtils.formatCurrency(customerMatch.unitPrice)}/${draftUnit} (editable)"
+        } else if (customerMatch == null) {
+            presetBannerText = null
+        }
+    }
+
+    fun applyItemSelection(
+        itemName: String,
+        fallbackSize: String,
+        fallbackUnit: String,
+        fallbackPrice: Double
+    ) {
+        val cleanName = ItemCatalogUtils.normalizeItemName(itemName)
+        val customerMatch = CustomerItemPresetLookup.findMatch(
+            presets = customerItemPresets,
+            customerName = customerName,
+            customerPhone = customerPhone,
+            itemName = cleanName
+        )
+        val resolvedSize = customerMatch?.itemSize ?: fallbackSize
+        val resolvedUnit = (customerMatch?.unit ?: fallbackUnit).ifBlank { "pcs" }
+        val resolvedPrice = customerMatch?.unitPrice ?: fallbackPrice
+
+        draftItemName = cleanName
+        draftItemSize = resolvedSize
+        draftUnit = resolvedUnit
+        draftUnitPriceText = DateKeyUtils.formatQty(resolvedPrice)
+        suppressSuggestionsForName = cleanName
+        validationError = null
+
+        val custKey = CustomerIdentityUtils.normalizeKey(customerName, customerPhone)
+        lastAutoFilledPair = "$custKey||${cleanName.lowercase()}"
+        presetBannerText = if (customerMatch != null) {
+            val sizePart = if (resolvedSize.isNotBlank()) "Size: $resolvedSize • " else ""
+            "Saved for ${customerName.trim()}: $sizePart${DateKeyUtils.formatCurrency(resolvedPrice)}/$resolvedUnit (editable)"
+        } else {
+            null
+        }
+    }
+
     val draftQty = DateKeyUtils.parseNumber(draftQtyText) ?: 0.0
     val draftPrice = DateKeyUtils.parseNumber(draftUnitPriceText) ?: 0.0
+    val activeEditIdx = editingItemIndex?.takeIf { it in orderItems.indices }
+    val itemsTotal = orderItems.sumOf { it.lineTotal }
     val previewTotal = if (orderItems.isNotEmpty()) {
-        itemsTotal + if (draftItemName.isNotBlank() && draftQty > 0.0) (draftQty * draftPrice) else 0.0
+        if (activeEditIdx != null) {
+            val otherItemsTotal = orderItems.filterIndexed { idx, _ -> idx != activeEditIdx }.sumOf { it.lineTotal }
+            val activeLineTotal = if (draftItemName.isNotBlank() && draftQty > 0.0) draftQty * draftPrice else orderItems[activeEditIdx].lineTotal
+            otherItemsTotal + activeLineTotal
+        } else {
+            itemsTotal + if (draftItemName.isNotBlank() && draftQty > 0.0) (draftQty * draftPrice) else 0.0
+        }
     } else {
         (draftQty * draftPrice).coerceAtLeast(0.0)
     }
@@ -196,10 +340,22 @@ fun OrderEditorSheet(
     }
     val previewDue = (previewTotal - parsedPaid).coerceAtLeast(0.0)
 
-    fun addDraftItemToList(): Boolean {
+    fun resetDraftInputs() {
+        draftItemName = ""
+        draftItemSize = ""
+        draftQtyText = "1"
+        draftUnitPriceText = "0"
+        editingItemIndex = null
+        suppressSuggestionsForName = null
+        presetBannerText = null
+        lastAutoFilledPair = null
+    }
+
+    fun addOrUpdateDraftItemInList(): Boolean {
         val cleanName = draftItemName.trim()
         val qty = DateKeyUtils.parseNumber(draftQtyText)
         val price = DateKeyUtils.parseNumber(draftUnitPriceText) ?: 0.0
+        val currentEditIdx = editingItemIndex?.takeIf { it in orderItems.indices }
         return when {
             cleanName.isEmpty() -> {
                 validationError = "Enter item name before adding to list."
@@ -213,28 +369,33 @@ fun OrderEditorSheet(
                 validationError = "Unit price cannot be negative."
                 false
             }
-            orderItems.size >= 50 -> {
+            currentEditIdx == null && orderItems.size >= 50 -> {
                 validationError = "Maximum 50 items per order."
                 false
             }
             else -> {
                 validationError = null
                 val finalName = ItemCatalogUtils.normalizeItemName(cleanName)
+                val finalSize = ItemCatalogUtils.normalizeItemSize(draftItemSize)
                 val finalUnit = draftUnit.trim().ifBlank { "pcs" }.take(20)
-                orderItems.add(
-                    OrderLineItem(
-                        itemName = finalName,
-                        quantity = qty,
-                        unit = finalUnit,
-                        unitPrice = price,
-                        lineTotal = qty * price
-                    )
+                val lineItem = OrderLineItem(
+                    itemName = finalName,
+                    itemSize = finalSize,
+                    quantity = qty,
+                    unit = finalUnit,
+                    unitPrice = price,
+                    lineTotal = qty * price
                 )
-                onSaveItemToCatalog(finalName, finalUnit, price)
-                draftItemName = ""
-                draftQtyText = "1"
-                draftUnitPriceText = "0"
-                suppressSuggestionsForName = null
+                if (currentEditIdx != null) {
+                    orderItems[currentEditIdx] = lineItem
+                } else {
+                    orderItems.add(lineItem)
+                }
+                onSaveItemToCatalog(finalName, finalSize, finalUnit, price)
+                if (customerName.isNotBlank()) {
+                    onSaveCustomerItemPreset(customerName, customerPhone, finalName, finalSize, finalUnit, price)
+                }
+                resetDraftInputs()
                 true
             }
         }
@@ -462,7 +623,62 @@ fun OrderEditorSheet(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
             // Multi-item Entry Builder
-            Text("Add Order Items", style = MaterialTheme.typography.titleSmall)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (editingItemIndex != null) "Edit Order Item #${editingItemIndex!! + 1}" else "Add Order Items",
+                    style = MaterialTheme.typography.titleSmall
+                )
+                if (editingItemIndex != null) {
+                    TextButton(onClick = { resetDraftInputs() }) {
+                        Text("Cancel Edit")
+                    }
+                }
+            }
+
+            if (!isCancelled && customerSavedPresets.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Saved Items for ${customerName.trim()} (${customerSavedPresets.size})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .testTag("customer_saved_items_strip")
+                    ) {
+                        customerSavedPresets.forEachIndexed { idx, preset ->
+                            val sizePart = if (preset.itemSize.isNotBlank()) " (${preset.itemSize})" else ""
+                            FilterChip(
+                                selected = draftItemName.equals(preset.itemName, ignoreCase = true),
+                                onClick = {
+                                    editingItemIndex = null
+                                    applyItemSelection(
+                                        itemName = preset.itemName,
+                                        fallbackSize = preset.itemSize,
+                                        fallbackUnit = preset.unit,
+                                        fallbackPrice = preset.unitPrice
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = "${preset.itemName}$sizePart • ${DateKeyUtils.formatCurrency(preset.unitPrice)}",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                modifier = Modifier.testTag("customer_preset_chip_$idx")
+                            )
+                        }
+                    }
+                }
+            }
 
             OutlinedTextField(
                 value = draftItemName,
@@ -474,8 +690,8 @@ fun OrderEditorSheet(
                     }
                 },
                 label = { Text("Item / Product Name *") },
-                supportingText = if (!isCancelled && savedItems.isNotEmpty() && draftItemName.isBlank()) {
-                    { Text("Type 1st letter to pick from ${savedItems.size} saved items") }
+                supportingText = if (!isCancelled && allSearchableSavedItems.isNotEmpty() && draftItemName.isBlank()) {
+                    { Text("Type 1st letter to pick from ${allSearchableSavedItems.size} saved items") }
                 } else {
                     null
                 },
@@ -513,19 +729,32 @@ fun OrderEditorSheet(
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         matchedItemSuggestions.forEachIndexed { idx, suggestion ->
+                            val customerMatch = CustomerItemPresetLookup.findMatch(
+                                presets = customerItemPresets,
+                                customerName = customerName,
+                                customerPhone = customerPhone,
+                                itemName = suggestion.name
+                            )
+                            val shownSize = customerMatch?.itemSize ?: suggestion.defaultSize
+                            val shownUnit = (customerMatch?.unit ?: suggestion.unit).ifBlank { "pcs" }
+                            val shownPrice = customerMatch?.unitPrice ?: suggestion.unitPrice
+                            val detailPrefix = if (customerMatch != null) "Customer Preset • " else ""
+                            val sizeLabel = if (shownSize.isNotBlank()) "Size: $shownSize • " else ""
+
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
                                     .clickable {
-                                        draftItemName = suggestion.name
-                                        draftUnit = suggestion.unit.ifBlank { "pcs" }
-                                        draftUnitPriceText = DateKeyUtils.formatQty(suggestion.unitPrice)
-                                        suppressSuggestionsForName = suggestion.name
-                                        validationError = null
+                                        applyItemSelection(
+                                            itemName = suggestion.name,
+                                            fallbackSize = suggestion.defaultSize,
+                                            fallbackUnit = suggestion.unit,
+                                            fallbackPrice = suggestion.unitPrice
+                                        )
                                     }
                                     .padding(horizontal = 12.dp, vertical = 8.dp)
-                                    .testTag("item_suggestion_row_${idx}"),
+                                    .testTag("item_suggestion_row_$idx"),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
@@ -538,10 +767,14 @@ fun OrderEditorSheet(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "${suggestion.unit} • ${DateKeyUtils.formatCurrency(suggestion.unitPrice)}",
+                                        text = "$detailPrefix$sizeLabel$shownUnit • ${DateKeyUtils.formatCurrency(shownPrice)}",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontFamily = JetBrainsMonoFamily,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = if (customerMatch != null) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
                                     )
                                 }
                                 Spacer(modifier = Modifier.width(8.dp))
@@ -560,6 +793,59 @@ fun OrderEditorSheet(
                 }
             }
 
+            if (!presetBannerText.isNullOrBlank()) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("customer_preset_autofill_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = presetBannerText.orEmpty(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                    }
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedTextField(
+                    value = draftItemSize,
+                    onValueChange = { draftItemSize = it.take(60) },
+                    label = { Text("Item Size") },
+                    placeholder = { Text("e.g. 12x12, L, 500ml") },
+                    enabled = !isCancelled,
+                    singleLine = true,
+                    modifier = Modifier
+                        .weight(1.25f)
+                        .testTag("order_item_size_input")
+                )
+                OutlinedTextField(
+                    value = draftUnit,
+                    onValueChange = { draftUnit = it.take(20) },
+                    label = { Text("Unit") },
+                    enabled = !isCancelled,
+                    singleLine = true,
+                    modifier = Modifier.weight(0.75f)
+                )
+            }
+
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -576,21 +862,15 @@ fun OrderEditorSheet(
                         .testTag("order_quantity_input")
                 )
                 OutlinedTextField(
-                    value = draftUnit,
-                    onValueChange = { draftUnit = it.take(20) },
-                    label = { Text("Unit") },
-                    enabled = !isCancelled,
-                    singleLine = true,
-                    modifier = Modifier.weight(0.8f)
-                )
-                OutlinedTextField(
                     value = draftUnitPriceText,
                     onValueChange = { draftUnitPriceText = it },
-                    label = { Text("Unit Price") },
+                    label = { Text("Unit Price (৳)") },
                     enabled = !isCancelled,
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("order_unit_price_input")
                 )
             }
 
@@ -610,19 +890,19 @@ fun OrderEditorSheet(
             }
 
             FilledTonalButton(
-                onClick = { addDraftItemToList() },
+                onClick = { addOrUpdateDraftItemInList() },
                 enabled = !isCancelled,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("add_item_to_order_button")
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.Add,
+                    imageVector = if (editingItemIndex != null) Icons.Outlined.Edit else Icons.Outlined.Add,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Add Item to List")
+                Text(if (editingItemIndex != null) "Update Item & Save Preset" else "Add Item to List")
             }
 
             // Item List Shown Directly Below
@@ -674,6 +954,13 @@ fun OrderEditorSheet(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    if (item.itemSize.isNotBlank()) {
+                                        Text(
+                                            text = "Size: ${item.itemSize}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                     Text(
                                         text = "${DateKeyUtils.formatQty(item.quantity)} ${item.unit} × ${DateKeyUtils.formatCurrency(item.unitPrice)} = ${DateKeyUtils.formatCurrency(item.lineTotal)}",
                                         style = MaterialTheme.typography.bodySmall,
@@ -682,13 +969,46 @@ fun OrderEditorSheet(
                                     )
                                 }
                                 if (!isCancelled) {
-                                    IconButton(onClick = { orderItems.removeAt(index) }) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.DeleteOutline,
-                                            contentDescription = "Remove ${item.itemName}",
-                                            tint = MaterialTheme.colorScheme.error,
-                                            modifier = Modifier.size(20.dp)
-                                        )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = {
+                                                editingItemIndex = index
+                                                draftItemName = item.itemName
+                                                draftItemSize = item.itemSize
+                                                draftQtyText = DateKeyUtils.formatQty(item.quantity)
+                                                draftUnit = item.unit.ifBlank { "pcs" }
+                                                draftUnitPriceText = DateKeyUtils.formatQty(item.unitPrice)
+                                                suppressSuggestionsForName = item.itemName
+                                                presetBannerText = "Editing item #${index + 1} — updated size & price will be saved"
+                                                validationError = null
+                                            },
+                                            modifier = Modifier.testTag("edit_order_item_$index")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Edit,
+                                                contentDescription = "Edit ${item.itemName}",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                if (editingItemIndex == index) {
+                                                    resetDraftInputs()
+                                                } else if (editingItemIndex != null && editingItemIndex!! > index) {
+                                                    editingItemIndex = editingItemIndex!! - 1
+                                                }
+                                                orderItems.removeAt(index)
+                                            },
+                                            modifier = Modifier.testTag("remove_order_item_$index")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.DeleteOutline,
+                                                contentDescription = "Remove ${item.itemName}",
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -779,6 +1099,51 @@ fun OrderEditorSheet(
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
+                        }
+                    }
+                }
+            }
+
+            if (paymentStatus == PaymentStatus.PAID || paymentStatus == PaymentStatus.PARTIAL) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = collectedBy,
+                        onValueChange = { collectedBy = it.take(80) },
+                        label = { Text("Collected By (Optional)") },
+                        placeholder = { Text("Who collected the payment?") },
+                        enabled = !isCancelled,
+                        singleLine = true,
+                        trailingIcon = {
+                            if (!isCancelled && collectedBy.isNotEmpty()) {
+                                IconButton(onClick = { collectedBy = "" }) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = "Clear collector name"
+                                    )
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("order_collected_by_input")
+                    )
+                    if (!isCancelled && quickCollectors.isNotEmpty()) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                        ) {
+                            quickCollectors.forEach { person ->
+                                val selected = collectedBy.trim().equals(person, ignoreCase = true)
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        collectedBy = if (selected) "" else person
+                                    },
+                                    label = { Text(person) }
+                                )
+                            }
                         }
                     }
                 }
@@ -922,15 +1287,20 @@ fun OrderEditorSheet(
                                 validationError = "Check your pending item quantity and price."
                                 return@Button
                             }
-                            finalItems.add(
-                                OrderLineItem(
-                                    itemName = draftItemName.trim().take(100),
-                                    quantity = qty,
-                                    unit = draftUnit.trim().ifBlank { "pcs" }.take(20),
-                                    unitPrice = price,
-                                    lineTotal = qty * price
-                                )
+                            val pendingLine = OrderLineItem(
+                                itemName = ItemCatalogUtils.normalizeItemName(draftItemName),
+                                itemSize = ItemCatalogUtils.normalizeItemSize(draftItemSize),
+                                quantity = qty,
+                                unit = draftUnit.trim().ifBlank { "pcs" }.take(20),
+                                unitPrice = price,
+                                lineTotal = qty * price
                             )
+                            val editIdx = editingItemIndex?.takeIf { it in finalItems.indices }
+                            if (editIdx != null) {
+                                finalItems[editIdx] = pendingLine
+                            } else {
+                                finalItems.add(pendingLine)
+                            }
                         }
                         val finalTotal = finalItems.sumOf { it.lineTotal }
                         val partialPaid = DateKeyUtils.parseNumber(paidAmountText)
@@ -972,6 +1342,7 @@ fun OrderEditorSheet(
                                     notes,
                                     status,
                                     paymentStatus,
+                                    if (paymentStatus == PaymentStatus.UNPAID) "" else collectedBy.trim(),
                                     saveCustomerChecked
                                 )
                             }

@@ -149,8 +149,12 @@ fun DueListScreen(
                     order.customerPhone.lowercase().contains(q) ||
                     order.itemName.lowercase().contains(q) ||
                     order.lastPaymentMethod.lowercase().contains(q) ||
+                    order.lastCollectedBy.lowercase().contains(q) ||
                     order.items.any { it.itemName.lowercase().contains(q) } ||
-                    order.paymentHistory.any { it.paymentMethod.lowercase().contains(q) }
+                    order.paymentHistory.any {
+                        it.paymentMethod.lowercase().contains(q) ||
+                            it.collectedBy.lowercase().contains(q)
+                    }
             }
         }
         if (selectedFilter == DueListFilter.SETTLED) {
@@ -274,7 +278,7 @@ fun DueListScreen(
             onValueChange = { searchQuery = it },
             placeholder = {
                 Text(
-                    text = "Search customer, phone, item, method...",
+                    text = "Search customer, phone, item, method, collector...",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextNebulaMuted,
                     maxLines = 1,
@@ -558,12 +562,13 @@ private fun DueOrderCard(
                     verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     order.effectiveItems.forEachIndexed { idx, line ->
+                        val sizeSuffix = if (line.itemSize.isNotBlank()) " (${line.itemSize})" else ""
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "${idx + 1}. ${line.itemName}",
+                                text = "${idx + 1}. ${line.itemName}$sizeSuffix",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextIcePrimary,
                                 modifier = Modifier.weight(1f),
@@ -623,9 +628,10 @@ private fun DueOrderCard(
                                 tint = NeonEmerald,
                                 modifier = Modifier.size(14.dp)
                             )
+                            val lastBySuffix = if (order.lastCollectedBy.isNotBlank()) " • by ${order.lastCollectedBy}" else ""
                             Text(
                                 text = if (order.lastPaidDate.isNotBlank()) {
-                                    "Last Paid: ${DateKeyUtils.formatDisplay(order.lastPaidDate)} via ${order.lastPaymentMethod.ifBlank { "Cash" }}"
+                                    "Last Paid: ${DateKeyUtils.formatDisplay(order.lastPaidDate)} via ${order.lastPaymentMethod.ifBlank { "Cash" }}$lastBySuffix"
                                 } else {
                                     "Payment History (${order.paymentHistory.size})"
                                 },
@@ -634,9 +640,10 @@ private fun DueOrderCard(
                             )
                         }
                         order.paymentHistory.asReversed().take(4).forEach { entry ->
+                            val bySuffix = if (entry.collectedBy.isNotBlank()) " • by ${entry.collectedBy}" else ""
                             val refSuffix = if (entry.referenceNote.isNotBlank()) " • ${entry.referenceNote}" else ""
                             Text(
-                                text = "• ${entry.paidDate}: ${DateKeyUtils.formatCurrency(entry.amount)} (${entry.paymentMethod})$refSuffix",
+                                text = "• ${entry.paidDate}: ${DateKeyUtils.formatCurrency(entry.amount)} (${entry.paymentMethod})$bySuffix$refSuffix",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextNebulaMuted
                             )

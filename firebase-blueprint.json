@@ -133,9 +133,13 @@
           "type": "string",
           "description": "Latest payment method (e.g., Cash, bKash, Nagad, Bank Transfer)."
         },
+        "lastCollectedBy": {
+          "type": "string",
+          "description": "Name or role of the person who collected the latest payment."
+        },
         "paymentHistory": {
           "type": "array",
-          "description": "Chronological payment collection entries (amount, paidDate, paymentMethod, referenceNote)."
+          "description": "Chronological payment collection entries (amount, paidDate, paymentMethod, collectedBy, referenceNote)."
         },
         "createdAt": {
           "type": "string",
@@ -435,6 +439,10 @@
           "type": "string",
           "description": "Lowercase normalized item name for lookup and deduplication."
         },
+        "defaultSize": {
+          "type": "string",
+          "description": "Optional default size or dimension label for this item."
+        },
         "unit": {
           "type": "string",
           "description": "Default measurement unit for this item."
@@ -463,6 +471,66 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "CustomerItemPreset": {
+      "title": "CustomerItemPreset",
+      "description": "Permanent per-customer item size and unit price memory for automatic order prefill.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "customerKey": {
+          "type": "string",
+          "description": "Normalized customer identity key (ph:digits or nm:name)."
+        },
+        "customerName": {
+          "type": "string",
+          "description": "Customer display name."
+        },
+        "itemName": {
+          "type": "string",
+          "description": "Item or product display name."
+        },
+        "itemNameLower": {
+          "type": "string",
+          "description": "Lowercase normalized item name."
+        },
+        "itemSize": {
+          "type": "string",
+          "description": "Saved item size for this customer (e.g., 12x12, XL, 500ml)."
+        },
+        "unit": {
+          "type": "string",
+          "description": "Saved measurement unit for this customer item."
+        },
+        "unitPrice": {
+          "type": "number",
+          "description": "Saved unit price for this customer item."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "customerKey",
+        "customerName",
+        "itemName",
+        "itemNameLower",
+        "unit",
+        "unitPrice",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -473,6 +541,10 @@
     "/users/{userId}/items/{itemId}": {
       "schema": { "$ref": "#/entities/SavedItem" },
       "description": "Permanently saved item catalog entries scoped to each authenticated user."
+    },
+    "/users/{userId}/customerItemPrices/{presetId}": {
+      "schema": { "$ref": "#/entities/CustomerItemPreset" },
+      "description": "Per-customer item size and price presets scoped to each authenticated user."
     },
     "/users/{userId}/orders/{orderId}": {
       "schema": { "$ref": "#/entities/CustomerOrder" },

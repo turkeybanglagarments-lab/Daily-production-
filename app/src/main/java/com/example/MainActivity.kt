@@ -800,6 +800,30 @@ private fun DailyOpsMainFeature(
     val currentDateKey = successData?.selectedDateKey ?: vmSelectedDateKey
     val savedCustomers = successData?.allCustomers.orEmpty()
     val savedItems = successData?.savedItems.orEmpty()
+    val customerItemPresets = successData?.customerItemPresets.orEmpty()
+    val collectorSuggestions = remember(
+        userName,
+        successData?.allOrders,
+        successData?.allDeliveries
+    ) {
+        val seen = linkedSetOf<String>()
+        buildList {
+            fun addUnique(raw: String?) {
+                val clean = raw?.trim()?.take(80).orEmpty()
+                if (clean.isNotEmpty() && seen.add(clean.lowercase())) {
+                    add(clean)
+                }
+            }
+            addUnique(userName)
+            successData?.allOrders?.forEach { order ->
+                addUnique(order.lastCollectedBy)
+                order.paymentHistory.forEach { addUnique(it.collectedBy) }
+            }
+            successData?.allDeliveries?.forEach { deliv ->
+                addUnique(deliv.driverName)
+            }
+        }
+    }
 
     when (val editor = activeEditor) {
         is ActiveEditor.Order -> {
@@ -808,6 +832,8 @@ private fun DailyOpsMainFeature(
                 prefillCustomer = editor.prefillCustomer,
                 savedCustomers = savedCustomers,
                 savedItems = savedItems,
+                customerItemPresets = customerItemPresets,
+                collectorSuggestions = collectorSuggestions,
                 defaultDateKey = currentDateKey,
                 isSaving = isSaving,
                 saveError = saveError,
@@ -815,12 +841,22 @@ private fun DailyOpsMainFeature(
                     viewModel.clearSaveError()
                     activeEditor = null
                 },
-                onSaveItemToCatalog = { name, unit, unitPrice ->
-                    viewModel.saveItemToCatalog(name, unit, unitPrice)
+                onSaveItemToCatalog = { name, defaultSize, unit, unitPrice ->
+                    viewModel.saveItemToCatalog(name, defaultSize, unit, unitPrice)
+                },
+                onSaveCustomerItemPreset = { custName, custPhone, itemName, itemSize, unit, unitPrice ->
+                    viewModel.saveCustomerItemPreset(
+                        customerName = custName,
+                        customerPhone = custPhone,
+                        itemName = itemName,
+                        itemSize = itemSize,
+                        unit = unit,
+                        unitPrice = unitPrice
+                    )
                 },
                 onSave = { dateKey, customerId, customerName, customerPhone, items,
                            totalAmount, paidAmount, deliveryAddress, estimatedDeliveryDate, notes, status,
-                           paymentStatus, saveCustomerToDirectory ->
+                           paymentStatus, collectedBy, saveCustomerToDirectory ->
                     viewModel.saveOrder(
                         existingOrder = editor.existing,
                         dateKey = dateKey,
@@ -835,6 +871,7 @@ private fun DailyOpsMainFeature(
                         notes = notes,
                         status = status,
                         paymentStatus = paymentStatus,
+                        collectedBy = collectedBy,
                         saveCustomerToDirectory = saveCustomerToDirectory,
                         onSaved = { activeEditor = null }
                     )
@@ -1000,18 +1037,20 @@ private fun DailyOpsMainFeature(
         is ActiveEditor.CollectPayment -> {
             CollectPaymentSheet(
                 order = editor.order,
+                collectorSuggestions = collectorSuggestions,
                 isSaving = isSaving,
                 saveError = saveError,
                 onDismiss = {
                     viewModel.clearSaveError()
                     activeEditor = null
                 },
-                onConfirmPayment = { amountPaidNow, paidDate, paymentMethod, referenceNote ->
+                onConfirmPayment = { amountPaidNow, paidDate, paymentMethod, collectedBy, referenceNote ->
                     viewModel.collectDuePayment(
                         order = editor.order,
                         amountPaidNow = amountPaidNow,
                         paidDate = paidDate,
                         paymentMethod = paymentMethod,
+                        collectedBy = collectedBy,
                         referenceNote = referenceNote,
                         onSaved = { activeEditor = null }
                     )

@@ -37,8 +37,26 @@ function validSavedItemPayload(uid, overrides = {}) {
     userId: uid,
     name: "Artisan Bakery Box",
     nameLower: "artisan bakery box",
+    defaultSize: "12x12",
     unit: "box",
     unitPrice: 120,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+function validCustomerItemPresetPayload(uid, overrides = {}) {
+  const now = new Date(Date.now() - 2000);
+  return {
+    userId: uid,
+    customerKey: "ph:01711000111",
+    customerName: "Rahim Traders",
+    itemName: "Artisan Bakery Box",
+    itemNameLower: "artisan bakery box",
+    itemSize: "12x12",
+    unit: "box",
+    unitPrice: 125,
     createdAt: now,
     updatedAt: now,
     ...overrides,
@@ -57,6 +75,7 @@ function validOrderPayload(uid, overrides = {}) {
     items: [
       {
         itemName: "Artisan Bakery Box",
+        itemSize: "12x12",
         quantity: 20,
         unit: "box",
         unitPrice: 120,
@@ -64,6 +83,7 @@ function validOrderPayload(uid, overrides = {}) {
       },
       {
         itemName: "Butter Loaf",
+        itemSize: "500g",
         quantity: 5,
         unit: "pcs",
         unitPrice: 120,
@@ -82,11 +102,13 @@ function validOrderPayload(uid, overrides = {}) {
     paymentStatus: "PARTIAL",
     lastPaidDate: "2026-12-18",
     lastPaymentMethod: "Cash",
+    lastCollectedBy: "Owner",
     paymentHistory: [
       {
         amount: 1000,
         paidDate: "2026-12-18",
         paymentMethod: "Cash",
+        collectedBy: "Owner",
         referenceNote: "Advance payment",
       },
     ],
@@ -196,10 +218,11 @@ beforeEach(async () => {
   }
 });
 
-test("Unauthenticated access is denied across customers, orders, productions, and deliveries", async () => {
+test("Unauthenticated access is denied across customers, items, customerItemPrices, orders, productions, and deliveries", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
   await assertFails(unauthDb.collection(`users/${ALICE_UID}/customers`).get());
   await assertFails(unauthDb.collection(`users/${ALICE_UID}/items`).get());
+  await assertFails(unauthDb.collection(`users/${ALICE_UID}/customerItemPrices`).get());
   await assertFails(unauthDb.collection(`users/${ALICE_UID}/orders`).get());
   await assertFails(unauthDb.collection(`users/${ALICE_UID}/productions`).get());
   await assertFails(unauthDb.collection(`users/${ALICE_UID}/deliveries`).get());
@@ -210,15 +233,19 @@ test("Unauthenticated access is denied across customers, orders, productions, an
     unauthDb.doc(`users/${ALICE_UID}/items/item_1`).set(validSavedItemPayload(ALICE_UID))
   );
   await assertFails(
+    unauthDb.doc(`users/${ALICE_UID}/customerItemPrices/cip_1`).set(validCustomerItemPresetPayload(ALICE_UID))
+  );
+  await assertFails(
     unauthDb.doc(`users/${ALICE_UID}/orders/order_1`).set(validOrderPayload(ALICE_UID))
   );
 });
 
-test("Cross-user isolation: Bob cannot read or write Alice's customers, items, orders, productions, or deliveries", async () => {
+test("Cross-user isolation: Bob cannot read or write Alice's customers, items, customerItemPrices, orders, productions, or deliveries", async () => {
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
     await db.doc(`users/${ALICE_UID}/customers/c1`).set(validCustomerPayload(ALICE_UID));
     await db.doc(`users/${ALICE_UID}/items/item_1`).set(validSavedItemPayload(ALICE_UID));
+    await db.doc(`users/${ALICE_UID}/customerItemPrices/cip_1`).set(validCustomerItemPresetPayload(ALICE_UID));
     await db.doc(`users/${ALICE_UID}/orders/o1`).set(validOrderPayload(ALICE_UID));
     await db.doc(`users/${ALICE_UID}/productions/p1`).set(validProductionPayload(ALICE_UID));
     await db.doc(`users/${ALICE_UID}/deliveries/d1`).set(validDeliveryPayload(ALICE_UID));
@@ -234,6 +261,11 @@ test("Cross-user isolation: Bob cannot read or write Alice's customers, items, o
   await assertFails(bobDb.doc(`users/${ALICE_UID}/items/item_1`).get());
   await assertFails(
     bobDb.doc(`users/${ALICE_UID}/items/item_1`).update({ unitPrice: 99, updatedAt: new Date(Date.now() - 500) })
+  );
+  await assertFails(bobDb.collection(`users/${ALICE_UID}/customerItemPrices`).get());
+  await assertFails(bobDb.doc(`users/${ALICE_UID}/customerItemPrices/cip_1`).get());
+  await assertFails(
+    bobDb.doc(`users/${ALICE_UID}/customerItemPrices/cip_1`).update({ unitPrice: 99, updatedAt: new Date(Date.now() - 500) })
   );
   await assertFails(bobDb.collection(`users/${ALICE_UID}/orders`).get());
   await assertFails(bobDb.doc(`users/${ALICE_UID}/orders/o1`).get());
@@ -273,6 +305,7 @@ test("Owner customer & multi-item order CRUD: valid Kotlin-aligned payloads succ
     itemRef.update({
       name: "Artisan Bakery Box",
       nameLower: "artisan bakery box",
+      defaultSize: "14x14",
       unit: "pcs",
       unitPrice: 135,
       updatedAt: new Date(Date.now() - 400),
@@ -281,6 +314,28 @@ test("Owner customer & multi-item order CRUD: valid Kotlin-aligned payloads succ
   await assertFails(
     aliceDb.doc(`users/${ALICE_UID}/items/item_bad`).set(
       validSavedItemPayload(ALICE_UID, { name: "", unitPrice: -5 })
+    )
+  );
+
+  // Per-customer item size & price preset create, update, list & invalid rejection
+  const cipRef = aliceDb.doc(`users/${ALICE_UID}/customerItemPrices/cip_rahim_1`);
+  await assertSucceeds(cipRef.set(validCustomerItemPresetPayload(ALICE_UID)));
+  await assertSucceeds(aliceDb.collection(`users/${ALICE_UID}/customerItemPrices`).get());
+  await assertSucceeds(
+    cipRef.update({
+      customerKey: "ph:01711000111",
+      customerName: "Rahim Traders",
+      itemName: "Artisan Bakery Box",
+      itemNameLower: "artisan bakery box",
+      itemSize: "16x16",
+      unit: "box",
+      unitPrice: 145,
+      updatedAt: new Date(Date.now() - 350),
+    })
+  );
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/customerItemPrices/cip_bad`).set(
+      validCustomerItemPresetPayload(ALICE_UID, { itemName: "", unitPrice: -10 })
     )
   );
 
@@ -304,7 +359,7 @@ test("Owner customer & multi-item order CRUD: valid Kotlin-aligned payloads succ
     })
   );
 
-  // Due list payment collection update with status, paidDate, paymentMethod, paymentHistory succeeds
+  // Due list payment collection update with status, paidDate, paymentMethod, collectedBy, paymentHistory succeeds
   await assertSucceeds(
     orderRef.update({
       status: "READY",
@@ -312,21 +367,45 @@ test("Owner customer & multi-item order CRUD: valid Kotlin-aligned payloads succ
       paidAmount: 3000,
       lastPaidDate: "2026-12-20",
       lastPaymentMethod: "bKash",
+      lastCollectedBy: "Rahim (Rider)",
       paymentHistory: [
         {
           amount: 1500,
           paidDate: "2026-12-18",
           paymentMethod: "Cash",
+          collectedBy: "Owner",
           referenceNote: "Advance",
         },
         {
           amount: 1500,
           paidDate: "2026-12-20",
           paymentMethod: "bKash",
+          collectedBy: "Rahim (Rider)",
           referenceNote: "TrxID 9X88AA",
         },
       ],
       updatedAt: new Date(Date.now() - 450),
+    })
+  );
+
+  // Oversized lastCollectedBy (> 80 chars) is rejected
+  await assertFails(
+    orderRef.update({
+      paymentStatus: "PARTIAL",
+      paidAmount: 2000,
+      lastPaidDate: "2026-12-20",
+      lastPaymentMethod: "Cash",
+      lastCollectedBy: "X".repeat(85),
+      paymentHistory: [
+        {
+          amount: 2000,
+          paidDate: "2026-12-20",
+          paymentMethod: "Cash",
+          collectedBy: "X".repeat(85),
+          referenceNote: "",
+        },
+      ],
+      updatedAt: new Date(Date.now() - 430),
     })
   );
 
@@ -337,11 +416,13 @@ test("Owner customer & multi-item order CRUD: valid Kotlin-aligned payloads succ
       paidAmount: 2000,
       lastPaidDate: "20-12-2026",
       lastPaymentMethod: "Cash",
+      lastCollectedBy: "Owner",
       paymentHistory: [
         {
           amount: 2000,
           paidDate: "20-12-2026",
           paymentMethod: "Cash",
+          collectedBy: "Owner",
           referenceNote: "",
         },
       ],
