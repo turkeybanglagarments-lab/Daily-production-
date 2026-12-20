@@ -80,6 +80,16 @@ function validOrderPayload(uid, overrides = {}) {
     notes: "Morning batch",
     status: "PENDING",
     paymentStatus: "PARTIAL",
+    lastPaidDate: "2026-12-18",
+    lastPaymentMethod: "Cash",
+    paymentHistory: [
+      {
+        amount: 1000,
+        paidDate: "2026-12-18",
+        paymentMethod: "Cash",
+        referenceNote: "Advance payment",
+      },
+    ],
     createdAt: now,
     updatedAt: now,
     ...overrides,
@@ -294,6 +304,51 @@ test("Owner customer & multi-item order CRUD: valid Kotlin-aligned payloads succ
     })
   );
 
+  // Due list payment collection update with status, paidDate, paymentMethod, paymentHistory succeeds
+  await assertSucceeds(
+    orderRef.update({
+      status: "READY",
+      paymentStatus: "PAID",
+      paidAmount: 3000,
+      lastPaidDate: "2026-12-20",
+      lastPaymentMethod: "bKash",
+      paymentHistory: [
+        {
+          amount: 1500,
+          paidDate: "2026-12-18",
+          paymentMethod: "Cash",
+          referenceNote: "Advance",
+        },
+        {
+          amount: 1500,
+          paidDate: "2026-12-20",
+          paymentMethod: "bKash",
+          referenceNote: "TrxID 9X88AA",
+        },
+      ],
+      updatedAt: new Date(Date.now() - 450),
+    })
+  );
+
+  // Invalid paidDate format on payment collection is rejected
+  await assertFails(
+    orderRef.update({
+      paymentStatus: "PARTIAL",
+      paidAmount: 2000,
+      lastPaidDate: "20-12-2026",
+      lastPaymentMethod: "Cash",
+      paymentHistory: [
+        {
+          amount: 2000,
+          paidDate: "20-12-2026",
+          paymentMethod: "Cash",
+          referenceNote: "",
+        },
+      ],
+      updatedAt: new Date(Date.now() - 420),
+    })
+  );
+
   // Empty estimatedDeliveryDate is allowed; invalid format is rejected
   await assertSucceeds(
     aliceDb.doc(`users/${ALICE_UID}/orders/order_no_est`).set(
@@ -399,6 +454,19 @@ test("Owner production-to-delivery CRUD with Rider/Courier/Condition succeeds; i
   );
 
   await assertSucceeds(delivRef.set(validDeliveryPayload(ALICE_UID)));
+  await assertSucceeds(
+    prodRef.update({
+      orderPaidAmount: 3000,
+      codAmount: 0,
+      updatedAt: new Date(Date.now() - 520),
+    })
+  );
+  await assertSucceeds(
+    delivRef.update({
+      codAmount: 0,
+      updatedAt: new Date(Date.now() - 510),
+    })
+  );
   await assertSucceeds(
     delivRef.update({
       deliveryMedia: "RIDER",

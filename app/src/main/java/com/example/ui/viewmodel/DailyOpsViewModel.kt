@@ -275,6 +275,12 @@ class DailyOpsViewModel(
             }
 
             val nonCancelledOrders = dateOrders.filter { it.orderStatus != OrderStatus.CANCELLED }
+            val allNonCancelledOrders = allOrders.filter { it.orderStatus != OrderStatus.CANCELLED }
+            val collectedForSelectedPeriod = if (allDates) {
+                allNonCancelledOrders.sumOf { it.effectivePaidAmount }
+            } else {
+                allNonCancelledOrders.sumOf { it.collectedAmountOnDate(dateKey) }
+            }
             val summary = DailySummary(
                 totalOrders = dateOrders.size,
                 activeOrders = dateOrders.count {
@@ -282,7 +288,7 @@ class DailyOpsViewModel(
                 },
                 readyOrders = dateOrders.count { it.orderStatus == OrderStatus.READY },
                 totalOrderValue = nonCancelledOrders.sumOf { it.totalAmount },
-                totalPaidValue = nonCancelledOrders.sumOf { it.effectivePaidAmount },
+                totalPaidValue = collectedForSelectedPeriod,
                 paidOrdersCount = nonCancelledOrders.count { it.paymentState == PaymentStatus.PAID },
                 totalBatches = dateProds.size,
                 completedBatches = dateProds.count { it.productionStatus == ProductionStatus.COMPLETED },
@@ -481,6 +487,47 @@ class DailyOpsViewModel(
                 onSaved()
             }.onFailure { err ->
                 val msg = formatSaveError(err, "Failed to save order")
+                _saveError.value = msg
+                _messages.tryEmit(msg)
+            }
+        }
+    }
+
+    fun collectDuePayment(
+        order: CustomerOrder,
+        amountPaidNow: Double,
+        paidDate: String,
+        paymentMethod: String,
+        referenceNote: String,
+        onSaved: () -> Unit
+    ) {
+        viewModelScope.launch {
+            _saveError.value = null
+            _syncAlert.value = null
+            _isSaving.value = true
+            val normalizedPaidDate = DateKeyUtils.normalizeDateKey(paidDate) ?: DateKeyUtils.todayKey()
+            val result = repository.recordOrderPayment(
+                userId = currentUserId,
+                order = order,
+                amountPaidNow = amountPaidNow,
+                paidDate = normalizedPaidDate,
+                paymentMethod = paymentMethod,
+                referenceNote = referenceNote,
+                onDelayedFailure = handleDelayedWriteError("recording due payment")
+            )
+            _isSaving.value = false
+            result.onSuccess { synced ->
+                _saveError.value = null
+                _messages.tryEmit(
+                    if (synced) {
+                        "Payment ${DateKeyUtils.formatCurrency(amountPaidNow)} recorded ($paymentMethod)"
+                    } else {
+                        "Payment saved offline — will sync when online"
+                    }
+                )
+                onSaved()
+            }.onFailure { err ->
+                val msg = formatSaveError(err, "Failed to record payment")
                 _saveError.value = msg
                 _messages.tryEmit(msg)
             }

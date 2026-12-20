@@ -118,6 +118,15 @@ data class ProductionLineItem(
 
 @Keep
 @IgnoreExtraProperties
+data class PaymentEntry(
+    val amount: Double = 0.0,
+    val paidDate: String = DateKeyUtils.todayKey(),
+    val paymentMethod: String = "Cash",
+    val referenceNote: String = ""
+)
+
+@Keep
+@IgnoreExtraProperties
 data class CustomerOrder(
     @DocumentId val id: String = "",
     val userId: String = "",
@@ -137,6 +146,9 @@ data class CustomerOrder(
     val notes: String = "",
     val status: String = OrderStatus.PENDING.name,
     val paymentStatus: String = PaymentStatus.UNPAID.name,
+    val lastPaidDate: String = "",
+    val lastPaymentMethod: String = "",
+    val paymentHistory: List<PaymentEntry> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -162,13 +174,41 @@ data class CustomerOrder(
 
     val effectivePaidAmount: Double
         get() = when (paymentState) {
-            PaymentStatus.PAID -> if (paidAmount > 0.0) paidAmount.coerceAtMost(totalAmount) else totalAmount
+            PaymentStatus.PAID -> totalAmount.coerceAtLeast(0.0)
             PaymentStatus.UNPAID -> 0.0
-            PaymentStatus.PARTIAL -> paidAmount.coerceIn(0.0, totalAmount)
+            PaymentStatus.PARTIAL -> paidAmount.coerceIn(0.0, totalAmount.coerceAtLeast(0.0))
         }
 
     val dueAmount: Double
         get() = (totalAmount - effectivePaidAmount).coerceAtLeast(0.0)
+
+    /**
+     * Returns how much money was collected for this order on [targetDateKey],
+     * using [paymentHistory] entries first and falling back to [lastPaidDate] / [dateKey]
+     * for any legacy or manually edited paid balance not covered by history entries.
+     */
+    fun collectedAmountOnDate(targetDateKey: String): Double {
+        if (orderStatus == OrderStatus.CANCELLED) return 0.0
+        val effectivePaid = effectivePaidAmount
+        if (effectivePaid <= 0.0) return 0.0
+
+        val normalizedTarget = DateKeyUtils.normalizeDateKey(targetDateKey) ?: targetDateKey
+        if (paymentHistory.isEmpty()) {
+            val fallbackDate = lastPaidDate.ifBlank { dateKey }
+            return if (fallbackDate == normalizedTarget) effectivePaid else 0.0
+        }
+
+        val historyMatched = paymentHistory
+            .filter { (DateKeyUtils.normalizeDateKey(it.paidDate) ?: it.paidDate) == normalizedTarget }
+            .sumOf { it.amount.coerceAtLeast(0.0) }
+
+        val historyTotal = paymentHistory.sumOf { it.amount.coerceAtLeast(0.0) }
+        val unrecordedDelta = (effectivePaid - historyTotal).coerceAtLeast(0.0)
+        val fallbackDate = lastPaidDate.ifBlank { dateKey }
+        val deltaForTarget = if (unrecordedDelta > 0.009 && fallbackDate == normalizedTarget) unrecordedDelta else 0.0
+
+        return (historyMatched + deltaForTarget).coerceAtMost(effectivePaid)
+    }
 }
 
 @Keep

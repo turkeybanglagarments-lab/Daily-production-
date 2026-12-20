@@ -80,6 +80,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.ai.configureAppCheck
 import com.example.auth.signOut
+import com.example.data.model.CustomerIdentityUtils
 import com.example.data.model.CustomerOrder
 import com.example.data.model.CustomerProfile
 import com.example.data.model.DeliveryRecord
@@ -89,6 +90,7 @@ import com.example.data.repository.DailyOpsRepository
 import com.example.notifications.DeliveryNotificationHelper
 import com.example.notifications.DeliveryReminderPrefs
 import com.example.notifications.DeliveryReminderScheduler
+import com.example.reports.ReportMode
 import com.example.ui.components.DailyOpsTopHeader
 import com.example.ui.components.DateNavigatorBar
 import com.example.ui.components.SearchFieldBar
@@ -98,11 +100,13 @@ import com.example.ui.screens.AiToolsDashboardScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CustomersScreen
 import com.example.ui.screens.DeliveryScreen
+import com.example.ui.screens.DueListScreen
 import com.example.ui.screens.OrdersScreen
 import com.example.ui.screens.OverviewScreen
 import com.example.ui.screens.ProductionScreen
 import com.example.ui.screens.ReportsScreen
 import com.example.ui.screens.SecurityScannerScreen
+import com.example.ui.sheets.CollectPaymentSheet
 import com.example.ui.sheets.CustomerEditorSheet
 import com.example.ui.sheets.DeliveryEditorSheet
 import com.example.ui.sheets.DeliveryNotificationsSheet
@@ -142,6 +146,7 @@ private enum class DailyOpsTab(
 private enum class OverlayHub {
     NONE,
     REPORTS,
+    DUE_LIST,
     AI_TOOLS,
     SECURITY_VAULT
 }
@@ -152,6 +157,7 @@ private sealed interface ActiveEditor {
         val prefillCustomer: CustomerProfile? = null
     ) : ActiveEditor
 
+    data class CollectPayment(val order: CustomerOrder) : ActiveEditor
     data class Production(val existing: ProductionBatch? = null) : ActiveEditor
     data class SubmitToDelivery(val batch: ProductionBatch) : ActiveEditor
     data class Delivery(val existing: DeliveryRecord) : ActiveEditor
@@ -233,6 +239,8 @@ private fun DailyOpsMainFeature(
 
     var isVaultLocked by rememberSaveable { mutableStateOf(VaultSecurityPrefs.isLockEnabled(context)) }
     var activeOverlay by rememberSaveable { mutableStateOf(OverlayHub.NONE) }
+    var reportInitialCustomerKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var reportInitialMode by rememberSaveable { mutableStateOf<ReportMode?>(null) }
 
     val viewModel: DailyOpsViewModel = viewModel(
         key = currentUserId,
@@ -343,7 +351,11 @@ private fun DailyOpsMainFeature(
     }
 
     if (activeOverlay != OverlayHub.NONE) {
-        BackHandler { activeOverlay = OverlayHub.NONE }
+        BackHandler {
+            activeOverlay = OverlayHub.NONE
+            reportInitialCustomerKey = null
+            reportInitialMode = null
+        }
     } else if (currentTab != DailyOpsTab.OVERVIEW) {
         BackHandler { currentTab = DailyOpsTab.OVERVIEW }
     }
@@ -490,7 +502,11 @@ private fun DailyOpsMainFeature(
                                     readInAppKeys = DeliveryReminderPrefs.getReadInAppKeys(context)
                                     showNotificationsSheet = true
                                 },
-                                onOpenReports = { activeOverlay = OverlayHub.REPORTS },
+                                onOpenReports = {
+                                    reportInitialCustomerKey = null
+                                    reportInitialMode = null
+                                    activeOverlay = OverlayHub.REPORTS
+                                },
                                 onOpenAiHub = { activeOverlay = OverlayHub.AI_TOOLS },
                                 onOpenSecurityVault = { activeOverlay = OverlayHub.SECURITY_VAULT },
                                 onSignOutConfirmed = {
@@ -550,11 +566,15 @@ private fun DailyOpsMainFeature(
                                     val data = (dashboardState as? UiState.Success)?.data ?: DailyOpsDashboardUi()
                                     ReportsScreen(
                                         dashboard = data,
+                                        initialCustomerKey = reportInitialCustomerKey,
+                                        initialMode = reportInitialMode,
                                         onShowMessage = { msg ->
                                             scope.launch { snackbarHostState.showSnackbar(msg) }
                                         },
                                         onBackToHome = {
                                             activeOverlay = OverlayHub.NONE
+                                            reportInitialCustomerKey = null
+                                            reportInitialMode = null
                                             currentTab = DailyOpsTab.OVERVIEW
                                         },
                                         modifier = Modifier.weight(1f)
@@ -565,6 +585,24 @@ private fun DailyOpsMainFeature(
                                     SecurityScannerScreen(
                                         isLockGate = false,
                                         onUnlocked = {},
+                                        onBackToHome = {
+                                            activeOverlay = OverlayHub.NONE
+                                            currentTab = DailyOpsTab.OVERVIEW
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+
+                                OverlayHub.DUE_LIST -> {
+                                    val data = (dashboardState as? UiState.Success)?.data ?: DailyOpsDashboardUi()
+                                    DueListScreen(
+                                        dashboard = data,
+                                        onCollectPayment = { order ->
+                                            activeEditor = ActiveEditor.CollectPayment(order)
+                                        },
+                                        onEditOrder = { order ->
+                                            activeEditor = ActiveEditor.Order(existing = order)
+                                        },
                                         onBackToHome = {
                                             activeOverlay = OverlayHub.NONE
                                             currentTab = DailyOpsTab.OVERVIEW
@@ -656,7 +694,12 @@ private fun DailyOpsMainFeature(
                                                     onAddOrderClick = { activeEditor = ActiveEditor.Order() },
                                                     onAddProductionClick = { activeEditor = ActiveEditor.Production() },
                                                     onAddCustomerClick = { activeEditor = ActiveEditor.Customer() },
-                                                    onOpenReports = { activeOverlay = OverlayHub.REPORTS },
+                                                    onOpenReports = {
+                                                        reportInitialCustomerKey = null
+                                                        reportInitialMode = null
+                                                        activeOverlay = OverlayHub.REPORTS
+                                                    },
+                                                    onOpenDueList = { activeOverlay = OverlayHub.DUE_LIST },
                                                     onOpenAiHub = { activeOverlay = OverlayHub.AI_TOOLS },
                                                     onOpenSecurityVault = { activeOverlay = OverlayHub.SECURITY_VAULT },
                                                     onNavigateOrders = { currentTab = DailyOpsTab.ORDERS },
@@ -685,7 +728,9 @@ private fun DailyOpsMainFeature(
                                                     orders = data.orders,
                                                     showDateBadge = data.showAllDates,
                                                     onAddOrder = { activeEditor = ActiveEditor.Order() },
+                                                    onOpenDueList = { activeOverlay = OverlayHub.DUE_LIST },
                                                     onEditOrder = { order -> activeEditor = ActiveEditor.Order(existing = order) },
+                                                    onCollectPayment = { order -> activeEditor = ActiveEditor.CollectPayment(order) },
                                                     onUpdateOrderStatus = { order, status, pay ->
                                                         viewModel.updateOrderStatus(order, status, pay)
                                                     },
@@ -727,6 +772,14 @@ private fun DailyOpsMainFeature(
                                                     onEditCustomer = { customer -> activeEditor = ActiveEditor.Customer(customer) },
                                                     onCreateOrderForCustomer = { customer ->
                                                         activeEditor = ActiveEditor.Order(prefillCustomer = customer)
+                                                    },
+                                                    onOpenReport = { customer ->
+                                                        reportInitialCustomerKey = CustomerIdentityUtils.normalizeKey(
+                                                            customer.name,
+                                                            customer.phone
+                                                        )
+                                                        reportInitialMode = ReportMode.CUSTOMER_WISE
+                                                        activeOverlay = OverlayHub.REPORTS
                                                     },
                                                     onDeleteCustomer = { customerId -> viewModel.deleteCustomer(customerId) },
                                                     modifier = Modifier.weight(1f)
@@ -938,6 +991,28 @@ private fun DailyOpsMainFeature(
                         phone = phone,
                         address = address,
                         notes = notes,
+                        onSaved = { activeEditor = null }
+                    )
+                }
+            )
+        }
+
+        is ActiveEditor.CollectPayment -> {
+            CollectPaymentSheet(
+                order = editor.order,
+                isSaving = isSaving,
+                saveError = saveError,
+                onDismiss = {
+                    viewModel.clearSaveError()
+                    activeEditor = null
+                },
+                onConfirmPayment = { amountPaidNow, paidDate, paymentMethod, referenceNote ->
+                    viewModel.collectDuePayment(
+                        order = editor.order,
+                        amountPaidNow = amountPaidNow,
+                        paidDate = paidDate,
+                        paymentMethod = paymentMethod,
+                        referenceNote = referenceNote,
                         onSaved = { activeEditor = null }
                     )
                 }

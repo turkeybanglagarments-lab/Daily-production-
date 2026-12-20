@@ -6,6 +6,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -29,9 +30,13 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Email
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.People
+import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Print
 import androidx.compose.material.icons.outlined.Search
@@ -45,13 +50,16 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,6 +76,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.DateKeyUtils
+import com.example.reports.ReportCustomerOption
 import com.example.reports.ReportDataBuilder
 import com.example.reports.ReportExportFormat
 import com.example.reports.ReportMode
@@ -79,6 +88,7 @@ import com.example.ui.components.FuturisticGradientButton
 import com.example.ui.components.GlassNeonCard
 import com.example.ui.theme.CosmicNavySurface
 import com.example.ui.theme.CyberPurple
+import com.example.ui.theme.DeepNavyBg
 import com.example.ui.theme.GlassNavyElevated
 import com.example.ui.theme.GlassNavySurface
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -94,6 +104,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 
 private enum class DateTargetField {
     DAILY,
@@ -107,19 +118,34 @@ fun ReportsScreen(
     dashboard: DailyOpsDashboardUi,
     onShowMessage: (String) -> Unit,
     onBackToHome: () -> Unit,
+    initialCustomerKey: String? = null,
+    initialMode: ReportMode? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var selectedMode by rememberSaveable { mutableStateOf(ReportMode.DAILY_WISE) }
+    var selectedMode by rememberSaveable { mutableStateOf(initialMode ?: ReportMode.DAILY_WISE) }
     var shareFormat by rememberSaveable { mutableStateOf(ReportExportFormat.PDF) }
     var dailyDateKey by rememberSaveable(dashboard.selectedDateKey) { mutableStateOf(dashboard.selectedDateKey) }
     var rangeStartKey by rememberSaveable { mutableStateOf(DateKeyUtils.shiftDays(DateKeyUtils.todayKey(), -6)) }
     var rangeEndKey by rememberSaveable { mutableStateOf(DateKeyUtils.todayKey()) }
     var filterQuery by rememberSaveable { mutableStateOf("") }
+    var selectedCustomerKey by rememberSaveable { mutableStateOf(initialCustomerKey) }
+    var customerUseDateRange by rememberSaveable { mutableStateOf(false) }
+    var showCustomerPickerSheet by remember { mutableStateOf(false) }
     var isExporting by remember { mutableStateOf(false) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(initialCustomerKey, initialMode) {
+        if (initialCustomerKey != null) {
+            selectedCustomerKey = initialCustomerKey
+            filterQuery = ""
+        }
+        if (initialMode != null) {
+            selectedMode = initialMode
+        }
+    }
 
     var activeDateField by remember { mutableStateOf<DateTargetField?>(null) }
     var pendingSafSourceFile by remember { mutableStateOf<File?>(null) }
@@ -146,12 +172,33 @@ fun ReportsScreen(
         }
     }
 
+    val customerOptions = remember(
+        dashboard.allCustomers,
+        dashboard.allOrders,
+        dashboard.allProductions,
+        dashboard.allDeliveries
+    ) {
+        ReportDataBuilder.collectCustomerOptions(
+            allCustomers = dashboard.allCustomers,
+            allOrders = dashboard.allOrders,
+            allProductions = dashboard.allProductions,
+            allDeliveries = dashboard.allDeliveries
+        )
+    }
+
+    val selectedCustomerOption = remember(selectedCustomerKey, customerOptions) {
+        selectedCustomerKey?.let { key -> customerOptions.firstOrNull { it.key == key } }
+    }
+
     val reportDoc = remember(
         selectedMode,
         dailyDateKey,
         rangeStartKey,
         rangeEndKey,
         filterQuery,
+        selectedCustomerKey,
+        selectedCustomerOption,
+        customerUseDateRange,
         dashboard.allOrders,
         dashboard.allProductions,
         dashboard.allDeliveries
@@ -164,7 +211,10 @@ fun ReportsScreen(
             filterQuery = filterQuery,
             allOrders = dashboard.allOrders,
             allProductions = dashboard.allProductions,
-            allDeliveries = dashboard.allDeliveries
+            allDeliveries = dashboard.allDeliveries,
+            selectedCustomerKey = selectedCustomerKey,
+            selectedCustomerOption = selectedCustomerOption,
+            customerUseDateRange = customerUseDateRange
         )
     }
 
@@ -401,16 +451,141 @@ fun ReportsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = selectedMode.shortSubtitle,
+                            text = if (selectedCustomerOption != null) {
+                                "${selectedMode.label} • ${selectedCustomerOption.name}"
+                            } else {
+                                selectedMode.shortSubtitle
+                            },
                             style = MaterialTheme.typography.labelLarge,
-                            color = NeonCyan
+                            color = NeonCyan,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = "${reportDoc.rows.size} row(s)",
                             style = MaterialTheme.typography.labelMedium,
                             fontFamily = JetBrainsMonoFamily,
                             color = PrestigeGold
                         )
+                    }
+
+                    // Universal Customer Scope Selector (applies to ALL 4 report modes)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Customer Report Filter",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TextNebulaMuted
+                            )
+                            if (selectedCustomerOption != null) {
+                                TextButton(
+                                    onClick = { selectedCustomerKey = null },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("report_customer_clear")
+                                ) {
+                                    Text("Show All Customers", color = PrestigeGold, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+
+                        Surface(
+                            onClick = { showCustomerPickerSheet = true },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (selectedCustomerOption != null) {
+                                PrestigeGold.copy(alpha = 0.14f)
+                            } else {
+                                CosmicNavySurface.copy(alpha = 0.85f)
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (selectedCustomerOption != null) PrestigeGold.copy(0.65f) else NeonCyan.copy(0.45f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .testTag("report_customer_picker_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (selectedCustomerOption != null) {
+                                        Icons.Outlined.PersonOutline
+                                    } else {
+                                        Icons.Outlined.People
+                                    },
+                                    contentDescription = null,
+                                    tint = if (selectedCustomerOption != null) PrestigeGold else NeonCyan,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = selectedCustomerOption?.name ?: "All Customers (Combined Report)",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = TextIcePrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val subText = if (selectedCustomerOption != null) {
+                                        buildString {
+                                            append(selectedCustomerOption.businessType.ifBlank { "Customer" })
+                                            if (selectedCustomerOption.phone.isNotBlank()) {
+                                                append(" • ${selectedCustomerOption.phone}")
+                                            }
+                                            append(" • ${selectedCustomerOption.ordersCount} orders")
+                                        }
+                                    } else {
+                                        "Tap to view separate report for any customer"
+                                    }
+                                    Text(
+                                        text = subText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (selectedCustomerOption != null) PrestigeGold else TextNebulaMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Outlined.ExpandMore,
+                                    contentDescription = "Choose customer",
+                                    tint = if (selectedCustomerOption != null) PrestigeGold else NeonCyan
+                                )
+                            }
+                        }
+
+                        if (customerOptions.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                QuickSelectableChip(
+                                    label = "All Customers",
+                                    selected = selectedCustomerKey == null,
+                                    onClick = { selectedCustomerKey = null }
+                                )
+                                customerOptions.take(12).forEach { cust ->
+                                    QuickSelectableChip(
+                                        label = cust.name,
+                                        selected = selectedCustomerKey == cust.key,
+                                        onClick = {
+                                            selectedCustomerKey = if (selectedCustomerKey == cust.key) null else cust.key
+                                            filterQuery = ""
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     when (selectedMode) {
@@ -517,23 +692,72 @@ fun ReportsScreen(
                         }
 
                         ReportMode.CUSTOMER_WISE -> {
-                            ReportFilterBox(
-                                query = filterQuery,
-                                placeholder = "Filter by customer name or phone...",
-                                onQueryChange = { filterQuery = it }
-                            )
-                            if (dashboard.allCustomers.isNotEmpty()) {
+                            if (selectedCustomerOption != null) {
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    QuickRangeChip("All Customers") { filterQuery = "" }
-                                    dashboard.allCustomers.take(8).forEach { cust ->
-                                        QuickRangeChip(cust.name) { filterQuery = cust.name }
+                                    QuickSelectableChip(
+                                        label = "All Time",
+                                        selected = !customerUseDateRange,
+                                        onClick = { customerUseDateRange = false }
+                                    )
+                                    QuickSelectableChip(
+                                        label = "Date Range",
+                                        selected = customerUseDateRange,
+                                        onClick = { customerUseDateRange = true }
+                                    )
+                                }
+                                if (customerUseDateRange) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        DateRangeChipButton(
+                                            label = "From",
+                                            dateKey = rangeStartKey,
+                                            onClick = { activeDateField = DateTargetField.RANGE_START },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        DateRangeChipButton(
+                                            label = "To",
+                                            dateKey = rangeEndKey,
+                                            onClick = { activeDateField = DateTargetField.RANGE_END },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        val today = DateKeyUtils.todayKey()
+                                        QuickRangeChip("Today") {
+                                            rangeStartKey = today
+                                            rangeEndKey = today
+                                        }
+                                        QuickRangeChip("Last 7 Days") {
+                                            rangeStartKey = DateKeyUtils.shiftDays(today, -6)
+                                            rangeEndKey = today
+                                        }
+                                        QuickRangeChip("Last 30 Days") {
+                                            rangeStartKey = DateKeyUtils.shiftDays(today, -29)
+                                            rangeEndKey = today
+                                        }
                                     }
                                 }
+                                ReportFilterBox(
+                                    query = filterQuery,
+                                    placeholder = "Filter items inside ${selectedCustomerOption.name}'s report...",
+                                    onQueryChange = { filterQuery = it }
+                                )
+                            } else {
+                                ReportFilterBox(
+                                    query = filterQuery,
+                                    placeholder = "Filter customer list by name or phone...",
+                                    onQueryChange = { filterQuery = it }
+                                )
                             }
                         }
 
@@ -868,7 +1092,7 @@ fun ReportsScreen(
                                             style = MaterialTheme.typography.bodySmall,
                                             fontFamily = JetBrainsMonoFamily,
                                             color = TextIcePrimary,
-                                            maxLines = 2,
+                                            maxLines = 4,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
@@ -888,7 +1112,7 @@ fun ReportsScreen(
                                                 } else {
                                                     NeonCyan
                                                 },
-                                                maxLines = 2,
+                                                maxLines = 4,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
@@ -943,6 +1167,253 @@ fun ReportsScreen(
             }
         ) {
             DatePicker(state = pickerState)
+        }
+    }
+
+    if (showCustomerPickerSheet) {
+        ReportCustomerPickerSheet(
+            customers = customerOptions,
+            selectedCustomerKey = selectedCustomerKey,
+            onSelectAll = {
+                selectedCustomerKey = null
+                filterQuery = ""
+                showCustomerPickerSheet = false
+            },
+            onSelectCustomer = { option ->
+                selectedCustomerKey = option.key
+                filterQuery = ""
+                showCustomerPickerSheet = false
+            },
+            onDismiss = { showCustomerPickerSheet = false }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ReportCustomerPickerSheet(
+    customers: List<ReportCustomerOption>,
+    selectedCustomerKey: String?,
+    onSelectAll: () -> Unit,
+    onSelectCustomer: (ReportCustomerOption) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var search by remember { mutableStateOf("") }
+    val filtered = remember(customers, search) {
+        val q = search.trim().lowercase()
+        if (q.isBlank()) {
+            customers
+        } else {
+            customers.filter {
+                it.name.lowercase().contains(q) ||
+                    it.phone.lowercase().contains(q) ||
+                    it.businessType.lowercase().contains(q)
+            }
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = DeepNavyBg
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Select Customer for Report",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextIcePrimary
+                    )
+                    Text(
+                        text = "${customers.size} customer(s) available",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = NeonCyan
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Close customer picker",
+                        tint = TextNebulaMuted
+                    )
+                }
+            }
+
+            ReportFilterBox(
+                query = search,
+                placeholder = "Search customer by name, phone, or business...",
+                onQueryChange = { search = it }
+            )
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                item {
+                    val isAllSelected = selectedCustomerKey == null
+                    Surface(
+                        onClick = onSelectAll,
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (isAllSelected) NeonCyan.copy(alpha = 0.16f) else CosmicNavySurface.copy(alpha = 0.88f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isAllSelected) NeonCyan else GlassNavyElevated
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .testTag("report_customer_option_all")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.People,
+                                contentDescription = null,
+                                tint = NeonCyan
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "All Customers (Combined Report)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = TextIcePrimary
+                                )
+                                Text(
+                                    text = "Include records from all customers",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextNebulaMuted
+                                )
+                            }
+                            if (isAllSelected) {
+                                Icon(
+                                    imageVector = Icons.Outlined.CheckCircle,
+                                    contentDescription = "Selected",
+                                    tint = NeonCyan
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (filtered.isEmpty()) {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 20.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "No customers matched \"$search\"",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextNebulaMuted
+                            )
+                        }
+                    }
+                } else {
+                    items(filtered, key = { it.key }) { cust ->
+                        val isSelected = selectedCustomerKey == cust.key
+                        Surface(
+                            onClick = { onSelectCustomer(cust) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isSelected) PrestigeGold.copy(alpha = 0.16f) else GlassNavySurface.copy(alpha = 0.78f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSelected) PrestigeGold else GlassNavyElevated
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .testTag("report_customer_option_${cust.key}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.PersonOutline,
+                                    contentDescription = null,
+                                    tint = if (isSelected) PrestigeGold else NeonCyan
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = cust.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = TextIcePrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (cust.businessType.isNotBlank()) {
+                                            Surface(
+                                                shape = RoundedCornerShape(100.dp),
+                                                color = CyberPurple.copy(alpha = 0.22f)
+                                            ) {
+                                                Text(
+                                                    text = cust.businessType,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = NeonCyan,
+                                                    maxLines = 1,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    val meta = buildString {
+                                        if (cust.phone.isNotBlank()) append("${cust.phone} • ")
+                                        append("${cust.ordersCount} order(s)")
+                                        append(" • Total ${String.format(Locale.US, "%.0f", cust.totalAmount)}")
+                                    }
+                                    Text(
+                                        text = meta,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextNebulaMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    if (cust.dueAmount > 0.01) {
+                                        Text(
+                                            text = "Due ${String.format(Locale.US, "%.0f", cust.dueAmount)}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            color = PrestigeGold
+                                        )
+                                    } else {
+                                        Text(
+                                            text = "Clear",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = NeonEmerald
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1061,6 +1532,37 @@ private fun QuickRangeChip(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
                 color = NeonCyan,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickSelectableChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(100.dp),
+        color = if (selected) PrestigeGold.copy(alpha = 0.22f) else GlassNavySurface.copy(alpha = 0.8f),
+        border = BorderStroke(
+            1.dp,
+            if (selected) PrestigeGold else CyberPurple.copy(0.5f)
+        ),
+        modifier = Modifier.heightIn(min = 48.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) PrestigeGold else NeonCyan,
                 maxLines = 1
             )
         }

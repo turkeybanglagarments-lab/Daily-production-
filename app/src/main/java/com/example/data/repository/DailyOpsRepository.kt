@@ -13,6 +13,7 @@ import com.example.data.model.DeliveryStatus
 import com.example.data.model.ItemCatalogUtils
 import com.example.data.model.OrderLineItem
 import com.example.data.model.OrderStatus
+import com.example.data.model.PaymentEntry
 import com.example.data.model.PaymentStatus
 import com.example.data.model.ProductionBatch
 import com.example.data.model.ProductionLineItem
@@ -567,6 +568,18 @@ class DailyOpsRepository(
 
                 val orderRef = ordersCol.document()
                 docPath = orderRef.path
+                val initialHistoryMapList = if (resolvedPaid > 0.0) {
+                    listOf(
+                        mapOf(
+                            "amount" to resolvedPaid,
+                            "paidDate" to normalizedDateKey,
+                            "paymentMethod" to "Cash",
+                            "referenceNote" to if (paymentStatus == PaymentStatus.PAID) "Full payment on order" else "Advance payment"
+                        )
+                    )
+                } else {
+                    emptyList()
+                }
                 val orderPayload = mapOf(
                     "userId" to uid,
                     "dateKey" to normalizedDateKey,
@@ -585,6 +598,9 @@ class DailyOpsRepository(
                     "notes" to cleanNotes,
                     "status" to status.name,
                     "paymentStatus" to paymentStatus.name,
+                    "lastPaidDate" to if (resolvedPaid > 0.0) normalizedDateKey else "",
+                    "lastPaymentMethod" to if (resolvedPaid > 0.0) "Cash" else "",
+                    "paymentHistory" to initialHistoryMapList,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -645,29 +661,77 @@ class DailyOpsRepository(
                 }
                 val docRef = ordersCol.document(existingOrderId)
                 docPath = docRef.path
-                val writeBatch = db.batch()
-                writeBatch.update(
-                    docRef,
-                    mapOf(
-                        "dateKey" to normalizedDateKey,
-                        "customerId" to customerId.trim().take(128),
-                        "customerName" to cleanCustomer,
-                        "customerPhone" to cleanPhone,
-                        "itemName" to summaryTitle,
-                        "items" to itemMapList,
-                        "quantity" to totalQty,
-                        "unit" to primaryItem.unit,
-                        "unitPrice" to primaryItem.unitPrice,
-                        "totalAmount" to totalAmount,
-                        "paidAmount" to resolvedPaid,
-                        "deliveryAddress" to cleanAddress,
-                        "estimatedDeliveryDate" to normalizedEstDeliveryDate,
-                        "notes" to cleanNotes,
-                        "status" to status.name,
-                        "paymentStatus" to paymentStatus.name,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
+                val latestSnapshot = getDocumentSafe(docRef)
+                val latestOrder = latestSnapshot?.toObject(CustomerOrder::class.java)
+                val prevPaid = latestOrder?.effectivePaidAmount ?: 0.0
+                val todayKey = DateKeyUtils.todayKey()
+
+                val updatedHistoryMaps: List<Map<String, Any>>? = when {
+                    resolvedPaid <= 0.0 -> emptyList()
+                    resolvedPaid > prevPaid + 0.009 -> {
+                        val delta = resolvedPaid - prevPaid
+                        val list = (latestOrder?.paymentHistory ?: emptyList()).toMutableList()
+                        if (list.isEmpty() && prevPaid > 0.0) {
+                            list.add(
+                                PaymentEntry(
+                                    amount = prevPaid,
+                                    paidDate = DateKeyUtils.normalizeDateKey(latestOrder?.dateKey ?: normalizedDateKey) ?: normalizedDateKey,
+                                    paymentMethod = latestOrder?.lastPaymentMethod?.ifBlank { "Cash" } ?: "Cash",
+                                    referenceNote = "Prior paid balance"
+                                )
+                            )
+                        }
+                        list.add(
+                            PaymentEntry(
+                                amount = delta,
+                                paidDate = todayKey,
+                                paymentMethod = latestOrder?.lastPaymentMethod?.ifBlank { "Cash" } ?: "Cash",
+                                referenceNote = "Updated via order edit"
+                            )
+                        )
+                        list.takeLast(50).map { entry ->
+                            mapOf(
+                                "amount" to entry.amount.coerceIn(0.01, 100_000_000.0),
+                                "paidDate" to (DateKeyUtils.normalizeDateKey(entry.paidDate) ?: todayKey),
+                                "paymentMethod" to entry.paymentMethod.trim().ifBlank { "Cash" }.take(60),
+                                "referenceNote" to entry.referenceNote.trim().take(150)
+                            )
+                        }
+                    }
+                    else -> null
+                }
+
+                val orderUpdateFields = mutableMapOf<String, Any>(
+                    "dateKey" to normalizedDateKey,
+                    "customerId" to customerId.trim().take(128),
+                    "customerName" to cleanCustomer,
+                    "customerPhone" to cleanPhone,
+                    "itemName" to summaryTitle,
+                    "items" to itemMapList,
+                    "quantity" to totalQty,
+                    "unit" to primaryItem.unit,
+                    "unitPrice" to primaryItem.unitPrice,
+                    "totalAmount" to totalAmount,
+                    "paidAmount" to resolvedPaid,
+                    "deliveryAddress" to cleanAddress,
+                    "estimatedDeliveryDate" to normalizedEstDeliveryDate,
+                    "notes" to cleanNotes,
+                    "status" to status.name,
+                    "paymentStatus" to paymentStatus.name,
+                    "updatedAt" to FieldValue.serverTimestamp()
                 )
+                if (resolvedPaid <= 0.0) {
+                    orderUpdateFields["lastPaidDate"] = ""
+                    orderUpdateFields["lastPaymentMethod"] = ""
+                    orderUpdateFields["paymentHistory"] = emptyList<Map<String, Any>>()
+                } else if (updatedHistoryMaps != null) {
+                    orderUpdateFields["lastPaidDate"] = todayKey
+                    orderUpdateFields["lastPaymentMethod"] = latestOrder?.lastPaymentMethod?.ifBlank { "Cash" } ?: "Cash"
+                    orderUpdateFields["paymentHistory"] = updatedHistoryMaps
+                }
+
+                val writeBatch = db.batch()
+                writeBatch.update(docRef, orderUpdateFields)
 
                 // Keep linked production batch in sync with edited order fields
                 val linkedProdsSnap = getQuerySafe(
@@ -710,6 +774,29 @@ class DailyOpsRepository(
                     )
                 }
 
+                // Keep linked open DeliveryRecord COD balance synced with edited order payment
+                val linkedDelivsSnap = getQuerySafe(
+                    userDoc.collection("deliveries").whereEqualTo("orderId", existingOrderId)
+                )
+                linkedDelivsSnap?.documents?.forEach { delivDoc ->
+                    val delivStatus = delivDoc.getString("status") ?: DeliveryStatus.PENDING.name
+                    if (delivStatus != DeliveryStatus.DELIVERED.name) {
+                        val delivAmt = (delivDoc.getDouble("deliveryAmount") ?: 0.0).coerceAtLeast(0.0)
+                        val updatedCod = if (delivAmt > 0.0) {
+                            (delivAmt - resolvedPaid).coerceAtLeast(0.0)
+                        } else {
+                            dueAmount
+                        }
+                        writeBatch.update(
+                            delivDoc.reference,
+                            mapOf(
+                                "codAmount" to updatedCod,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
+
                 upsertSavedItemsInBatch(
                     uid = uid,
                     userDoc = userDoc,
@@ -732,6 +819,143 @@ class DailyOpsRepository(
         }
     }
 
+    suspend fun recordOrderPayment(
+        userId: String,
+        order: CustomerOrder,
+        amountPaidNow: Double,
+        paidDate: String,
+        paymentMethod: String,
+        referenceNote: String,
+        onDelayedFailure: ((Throwable) -> Unit)? = null
+    ): Result<Boolean> {
+        var docPath = "users/$userId/orders/${order.id}"
+        return try {
+            val uid = requireMatchingUser(userId)
+            require(order.id.isNotBlank()) { "Order ID is required." }
+            require(order.orderStatus != OrderStatus.CANCELLED) { "Cancelled orders cannot accept payment." }
+
+            val normalizedPaidDate = validateDateKey(paidDate)
+            val cleanMethod = paymentMethod.trim().take(60)
+            require(cleanMethod.isNotEmpty()) { "Payment method is required." }
+            val cleanRef = referenceNote.trim().take(150)
+
+            val userDoc = db.collection("users").document(uid)
+            val orderRef = userDoc.collection("orders").document(order.id)
+            docPath = orderRef.path
+
+            val latestSnapshot = getDocumentSafe(orderRef)
+            val latestOrder = latestSnapshot?.toObject(CustomerOrder::class.java) ?: order
+            require(latestOrder.orderStatus != OrderStatus.CANCELLED) { "Cancelled orders cannot accept payment." }
+
+            val total = latestOrder.totalAmount.coerceAtLeast(0.0)
+            val currentPaid = latestOrder.effectivePaidAmount
+            val currentDue = (total - currentPaid).coerceAtLeast(0.0)
+            require(currentDue > 0.009) { "This order has no remaining due balance." }
+            require(amountPaidNow > 0.0 && amountPaidNow <= 100_000_000.0) {
+                "Payment amount must be greater than 0."
+            }
+
+            val appliedNow = amountPaidNow.coerceAtMost(currentDue)
+            val rawNewPaid = (currentPaid + appliedNow).coerceIn(0.0, total)
+            val remainingAfter = (total - rawNewPaid).coerceAtLeast(0.0)
+            val nextPaymentStatus = when {
+                remainingAfter <= 0.009 -> PaymentStatus.PAID
+                rawNewPaid > 0.0 -> PaymentStatus.PARTIAL
+                else -> PaymentStatus.UNPAID
+            }
+            val finalPaid = if (nextPaymentStatus == PaymentStatus.PAID) total else rawNewPaid
+            val finalDue = (total - finalPaid).coerceAtLeast(0.0)
+
+            val baseHistory = latestOrder.paymentHistory.toMutableList()
+            if (baseHistory.isEmpty() && currentPaid > 0.0) {
+                baseHistory.add(
+                    PaymentEntry(
+                        amount = currentPaid,
+                        paidDate = DateKeyUtils.normalizeDateKey(latestOrder.dateKey) ?: normalizedPaidDate,
+                        paymentMethod = latestOrder.lastPaymentMethod.ifBlank { "Previous Payment" },
+                        referenceNote = "Prior paid balance"
+                    )
+                )
+            }
+            baseHistory.add(
+                PaymentEntry(
+                    amount = appliedNow,
+                    paidDate = normalizedPaidDate,
+                    paymentMethod = cleanMethod,
+                    referenceNote = cleanRef
+                )
+            )
+            val boundedHistoryMaps = baseHistory.takeLast(50).map { entry ->
+                mapOf(
+                    "amount" to entry.amount.coerceIn(0.01, 100_000_000.0),
+                    "paidDate" to (DateKeyUtils.normalizeDateKey(entry.paidDate) ?: normalizedPaidDate),
+                    "paymentMethod" to entry.paymentMethod.trim().ifBlank { cleanMethod }.take(60),
+                    "referenceNote" to entry.referenceNote.trim().take(150)
+                )
+            }
+
+            val writeBatch = db.batch()
+            writeBatch.update(
+                orderRef,
+                mapOf(
+                    "paymentStatus" to nextPaymentStatus.name,
+                    "paidAmount" to finalPaid,
+                    "lastPaidDate" to normalizedPaidDate,
+                    "lastPaymentMethod" to cleanMethod,
+                    "paymentHistory" to boundedHistoryMaps,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+
+            // Sync linked ProductionBatch advance & COD due
+            val linkedProds = getQuerySafe(
+                userDoc.collection("productions").whereEqualTo("orderId", order.id)
+            )
+            linkedProds?.documents?.forEach { prodDoc ->
+                writeBatch.update(
+                    prodDoc.reference,
+                    mapOf(
+                        "orderPaidAmount" to finalPaid,
+                        "codAmount" to finalDue,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            // Sync linked open DeliveryRecord COD balance
+            val linkedDelivs = getQuerySafe(
+                userDoc.collection("deliveries").whereEqualTo("orderId", order.id)
+            )
+            linkedDelivs?.documents?.forEach { delivDoc ->
+                val delivStatus = delivDoc.getString("status") ?: DeliveryStatus.PENDING.name
+                if (delivStatus != DeliveryStatus.DELIVERED.name) {
+                    val delivAmt = (delivDoc.getDouble("deliveryAmount") ?: 0.0).coerceAtLeast(0.0)
+                    val existingCod = (delivDoc.getDouble("codAmount") ?: 0.0).coerceAtLeast(0.0)
+                    val updatedCod = if (delivAmt > 0.0) {
+                        (delivAmt - finalPaid).coerceAtLeast(0.0)
+                    } else {
+                        (existingCod - appliedNow).coerceAtLeast(0.0)
+                    }
+                    writeBatch.update(
+                        delivDoc.reference,
+                        mapOf(
+                            "codAmount" to updatedCod,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
+
+            val synced = writeBatch.commit().awaitWrite(OperationType.UPDATE, docPath, onDelayedFailure)
+            Result.success(synced)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun updateOrderStatus(
         userId: String,
         orderId: String,
@@ -744,16 +968,105 @@ class DailyOpsRepository(
         return try {
             val uid = requireMatchingUser(userId)
             require(orderId.isNotBlank()) { "Order ID is required." }
-            val docRef = db.collection("users").document(uid).collection("orders").document(orderId)
+            val userDoc = db.collection("users").document(uid)
+            val docRef = userDoc.collection("orders").document(orderId)
             docPath = docRef.path
-            val synced = docRef.update(
-                mapOf(
-                    "status" to status.name,
-                    "paymentStatus" to paymentStatus.name,
-                    "paidAmount" to paidAmount.coerceIn(0.0, 100_000_000.0),
-                    "updatedAt" to FieldValue.serverTimestamp()
+
+            val latestOrder = getDocumentSafe(docRef)?.toObject(CustomerOrder::class.java)
+            val orderTotal = (latestOrder?.totalAmount ?: paidAmount).coerceAtLeast(0.0)
+            val prevPaid = latestOrder?.effectivePaidAmount ?: 0.0
+            val finalPaid = when (paymentStatus) {
+                PaymentStatus.PAID -> orderTotal
+                PaymentStatus.UNPAID -> 0.0
+                PaymentStatus.PARTIAL -> paidAmount.coerceIn(0.0, orderTotal)
+            }
+            val finalDue = (orderTotal - finalPaid).coerceAtLeast(0.0)
+            val todayKey = DateKeyUtils.todayKey()
+
+            val orderUpdateMap = mutableMapOf<String, Any>(
+                "status" to status.name,
+                "paymentStatus" to paymentStatus.name,
+                "paidAmount" to finalPaid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (finalPaid <= 0.0) {
+                orderUpdateMap["lastPaidDate"] = ""
+                orderUpdateMap["lastPaymentMethod"] = ""
+                orderUpdateMap["paymentHistory"] = emptyList<Map<String, Any>>()
+            } else if (finalPaid > prevPaid + 0.009) {
+                val delta = finalPaid - prevPaid
+                val historyList = (latestOrder?.paymentHistory ?: emptyList()).toMutableList()
+                if (historyList.isEmpty() && prevPaid > 0.0) {
+                    val orderDate = DateKeyUtils.normalizeDateKey(latestOrder?.dateKey ?: todayKey) ?: todayKey
+                    historyList.add(
+                        PaymentEntry(
+                            amount = prevPaid,
+                            paidDate = orderDate,
+                            paymentMethod = latestOrder?.lastPaymentMethod?.ifBlank { "Cash" } ?: "Cash",
+                            referenceNote = "Prior paid balance"
+                        )
+                    )
+                }
+                historyList.add(
+                    PaymentEntry(
+                        amount = delta,
+                        paidDate = todayKey,
+                        paymentMethod = latestOrder?.lastPaymentMethod?.ifBlank { "Cash" } ?: "Cash",
+                        referenceNote = "Marked ${paymentStatus.label}"
+                    )
                 )
-            ).awaitWrite(OperationType.UPDATE, docPath, onDelayedFailure)
+                orderUpdateMap["lastPaidDate"] = todayKey
+                orderUpdateMap["lastPaymentMethod"] = latestOrder?.lastPaymentMethod?.ifBlank { "Cash" } ?: "Cash"
+                orderUpdateMap["paymentHistory"] = historyList.takeLast(50).map { entry ->
+                    mapOf(
+                        "amount" to entry.amount.coerceIn(0.01, 100_000_000.0),
+                        "paidDate" to (DateKeyUtils.normalizeDateKey(entry.paidDate) ?: todayKey),
+                        "paymentMethod" to entry.paymentMethod.trim().ifBlank { "Cash" }.take(60),
+                        "referenceNote" to entry.referenceNote.trim().take(150)
+                    )
+                }
+            }
+
+            val writeBatch = db.batch()
+            writeBatch.update(docRef, orderUpdateMap)
+
+            val linkedProds = getQuerySafe(
+                userDoc.collection("productions").whereEqualTo("orderId", orderId)
+            )
+            linkedProds?.documents?.forEach { prodDoc ->
+                writeBatch.update(
+                    prodDoc.reference,
+                    mapOf(
+                        "orderPaidAmount" to finalPaid,
+                        "codAmount" to finalDue,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            val linkedDelivs = getQuerySafe(
+                userDoc.collection("deliveries").whereEqualTo("orderId", orderId)
+            )
+            linkedDelivs?.documents?.forEach { delivDoc ->
+                val delivStatus = delivDoc.getString("status") ?: DeliveryStatus.PENDING.name
+                if (delivStatus != DeliveryStatus.DELIVERED.name) {
+                    val delivAmt = (delivDoc.getDouble("deliveryAmount") ?: 0.0).coerceAtLeast(0.0)
+                    val updatedCod = if (delivAmt > 0.0) {
+                        (delivAmt - finalPaid).coerceAtLeast(0.0)
+                    } else {
+                        finalDue
+                    }
+                    writeBatch.update(
+                        delivDoc.reference,
+                        mapOf(
+                            "codAmount" to updatedCod,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
+
+            val synced = writeBatch.commit().awaitWrite(OperationType.UPDATE, docPath, onDelayedFailure)
             Result.success(synced)
         } catch (e: CancellationException) {
             throw e

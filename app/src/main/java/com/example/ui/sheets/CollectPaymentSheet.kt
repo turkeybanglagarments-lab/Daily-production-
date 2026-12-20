@@ -1,0 +1,519 @@
+package com.example.ui.sheets
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Payments
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.example.data.model.CustomerOrder
+import com.example.data.model.DateKeyUtils
+import com.example.data.model.PaymentStatus
+import com.example.ui.components.StatusBadge
+import com.example.ui.components.paymentStatusColors
+import com.example.ui.theme.CosmicNavySurface
+import com.example.ui.theme.GlassNavyElevated
+import com.example.ui.theme.GlassNavySurface
+import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.NeonEmerald
+import com.example.ui.theme.NeonRose
+import com.example.ui.theme.PrestigeGold
+import com.example.ui.theme.TextIcePrimary
+import com.example.ui.theme.TextNebulaMuted
+
+val PAYMENT_METHODS = listOf(
+    "Cash",
+    "bKash",
+    "Nagad",
+    "Rocket",
+    "Bank Transfer",
+    "Cheque",
+    "Card",
+    "Other"
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CollectPaymentSheet(
+    order: CustomerOrder,
+    isSaving: Boolean,
+    saveError: String? = null,
+    onDismiss: () -> Unit,
+    onConfirmPayment: (
+        amountPaidNow: Double,
+        paidDate: String,
+        paymentMethod: String,
+        referenceNote: String
+    ) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val remainingDue = order.dueAmount.coerceAtLeast(0.0)
+
+    var amountText by remember(order.id, remainingDue) {
+        mutableStateOf(DateKeyUtils.formatQty(remainingDue))
+    }
+    var paidDateKey by remember(order.id) {
+        mutableStateOf(DateKeyUtils.todayKey())
+    }
+    var selectedMethod by remember(order.id) {
+        mutableStateOf(
+            order.lastPaymentMethod.takeIf { it in PAYMENT_METHODS } ?: "Cash"
+        )
+    }
+    var customMethodText by remember(order.id) { mutableStateOf("") }
+    var referenceNote by remember(order.id) { mutableStateOf("") }
+    var showDatePicker by remember { mutableStateOf(false) }
+    var validationError by remember { mutableStateOf<String?>(null) }
+
+    val parsedAmount = DateKeyUtils.parseNumber(amountText) ?: 0.0
+    val appliedPreview = parsedAmount.coerceIn(0.0, remainingDue)
+    val totalAfter = (order.effectivePaidAmount + appliedPreview).coerceAtMost(order.totalAmount)
+    val remainingAfter = (order.totalAmount - totalAfter).coerceAtLeast(0.0)
+    val resultingStatus = when {
+        remainingAfter <= 0.009 -> PaymentStatus.PAID
+        totalAfter > 0.0 -> PaymentStatus.PARTIAL
+        else -> PaymentStatus.UNPAID
+    }
+    val (resPayBg, resPayFg) = paymentStatusColors(resultingStatus)
+    val displayedError = validationError?.takeIf { it.isNotBlank() } ?: saveError?.takeIf { it.isNotBlank() }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = CosmicNavySurface,
+        contentColor = TextIcePrimary
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp)
+                .navigationBarsPadding()
+                .imePadding(),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Payments,
+                        contentDescription = null,
+                        tint = NeonEmerald,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "Collect Due Payment",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = TextIcePrimary
+                        )
+                        Text(
+                            text = order.customerName,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NeonCyan
+                        )
+                    }
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Close payment sheet",
+                        tint = TextNebulaMuted
+                    )
+                }
+            }
+
+            // Current Balance Card
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = GlassNavySurface.copy(alpha = 0.9f),
+                border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "${order.dateKey} • ${order.itemName}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextNebulaMuted
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column {
+                            Text("Order Total", style = MaterialTheme.typography.labelSmall, color = TextNebulaMuted)
+                            Text(
+                                text = DateKeyUtils.formatCurrency(order.totalAmount),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontFamily = JetBrainsMonoFamily,
+                                color = TextIcePrimary
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("Already Paid", style = MaterialTheme.typography.labelSmall, color = TextNebulaMuted)
+                            Text(
+                                text = DateKeyUtils.formatCurrency(order.effectivePaidAmount),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontFamily = JetBrainsMonoFamily,
+                                color = NeonEmerald
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text("Current Due", style = MaterialTheme.typography.labelSmall, color = TextNebulaMuted)
+                            Text(
+                                text = DateKeyUtils.formatCurrency(remainingDue),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = PrestigeGold
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Payment Amount + Quick Fill Chips
+            OutlinedTextField(
+                value = amountText,
+                onValueChange = {
+                    amountText = it
+                    validationError = null
+                },
+                label = { Text("Paid Amount Now (৳)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("collect_payment_amount_input")
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        amountText = DateKeyUtils.formatQty(remainingDue)
+                        validationError = null
+                    },
+                    border = BorderStroke(1.dp, NeonEmerald.copy(0.6f)),
+                    modifier = Modifier.testTag("quick_full_due_button")
+                ) {
+                    Text("Full Due (${DateKeyUtils.formatCurrency(remainingDue)})", color = NeonEmerald)
+                }
+                if (remainingDue >= 2.0) {
+                    OutlinedButton(
+                        onClick = {
+                            amountText = DateKeyUtils.formatQty((remainingDue * 0.5))
+                            validationError = null
+                        },
+                        border = BorderStroke(1.dp, PrestigeGold.copy(0.6f))
+                    ) {
+                        Text("50% (${DateKeyUtils.formatCurrency(remainingDue * 0.5)})", color = PrestigeGold)
+                    }
+                }
+            }
+
+            // Paid Date Selector
+            OutlinedTextField(
+                value = DateKeyUtils.formatDisplay(paidDateKey),
+                onValueChange = {},
+                readOnly = true,
+                label = { Text("Paid Date") },
+                trailingIcon = {
+                    IconButton(onClick = { showDatePicker = true }) {
+                        Icon(
+                            imageVector = Icons.Outlined.CalendarMonth,
+                            contentDescription = "Select paid date",
+                            tint = NeonCyan
+                        )
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showDatePicker = true }
+                    .testTag("collect_payment_date_input")
+            )
+
+            // Payment Method Selection
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Payment Method (Kivabe Paid Koreche)",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = TextIcePrimary
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    PAYMENT_METHODS.forEach { method ->
+                        val selected = selectedMethod == method
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                selectedMethod = method
+                                validationError = null
+                            },
+                            label = { Text(method) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = GlassNavySurface,
+                                labelColor = TextNebulaMuted,
+                                selectedContainerColor = NeonCyan.copy(alpha = 0.22f),
+                                selectedLabelColor = NeonCyan
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = selected,
+                                borderColor = GlassNavyElevated,
+                                selectedBorderColor = NeonCyan
+                            ),
+                            modifier = Modifier.testTag("payment_method_chip_${method.lowercase().replace(" ", "_")}")
+                        )
+                    }
+                }
+            }
+
+            if (selectedMethod == "Other") {
+                OutlinedTextField(
+                    value = customMethodText,
+                    onValueChange = {
+                        customMethodText = it
+                        validationError = null
+                    },
+                    label = { Text("Specify Payment Method") },
+                    placeholder = { Text("e.g., Upay, Pathao Pay, Adjustment") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("custom_payment_method_input")
+                )
+            }
+
+            OutlinedTextField(
+                value = referenceNote,
+                onValueChange = { referenceNote = it },
+                label = { Text("TrxID / Reference / Note (Optional)") },
+                placeholder = { Text("e.g., TrxID AB12CD34 or Cheque #1042") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("payment_reference_note_input")
+            )
+
+            // Live Result Preview
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = GlassNavySurface.copy(alpha = 0.72f),
+                border = BorderStroke(1.dp, GlassNavyElevated),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "After This Payment",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextNebulaMuted
+                        )
+                        Text(
+                            text = "Paid: ${DateKeyUtils.formatCurrency(totalAfter)} • Due: ${DateKeyUtils.formatCurrency(remainingAfter)}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontFamily = JetBrainsMonoFamily,
+                            color = if (remainingAfter <= 0.009) NeonEmerald else PrestigeGold
+                        )
+                    }
+                    StatusBadge(
+                        label = resultingStatus.label,
+                        bgColor = resPayBg,
+                        fgColor = resPayFg
+                    )
+                }
+            }
+
+            // Existing Payment History (if any)
+            if (order.paymentHistory.isNotEmpty()) {
+                HorizontalDivider(color = GlassNavyElevated)
+                Text(
+                    text = "Previous Payments (${order.paymentHistory.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = NeonCyan
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    order.paymentHistory.asReversed().forEach { entry ->
+                        val noteSuffix = if (entry.referenceNote.isNotBlank()) " (${entry.referenceNote})" else ""
+                        Text(
+                            text = "• ${entry.paidDate} — ${DateKeyUtils.formatCurrency(entry.amount)} via ${entry.paymentMethod}$noteSuffix",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextNebulaMuted
+                        )
+                    }
+                }
+            }
+
+            if (!displayedError.isNullOrBlank()) {
+                Text(
+                    text = displayedError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = NeonRose
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    enabled = !isSaving,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Cancel")
+                }
+                Button(
+                    onClick = {
+                        val amt = DateKeyUtils.parseNumber(amountText)
+                        val resolvedMethod = if (selectedMethod == "Other") {
+                            customMethodText.trim()
+                        } else {
+                            selectedMethod
+                        }
+                        when {
+                            amt == null || amt <= 0.0 -> {
+                                validationError = "Enter a valid payment amount greater than 0."
+                            }
+                            amt > remainingDue + 0.01 -> {
+                                validationError = "Amount cannot exceed remaining due (${DateKeyUtils.formatCurrency(remainingDue)})."
+                            }
+                            resolvedMethod.isBlank() -> {
+                                validationError = "Please specify how the customer paid."
+                            }
+                            else -> {
+                                validationError = null
+                                onConfirmPayment(
+                                    amt.coerceAtMost(remainingDue),
+                                    paidDateKey,
+                                    resolvedMethod,
+                                    referenceNote.trim()
+                                )
+                            }
+                        }
+                    },
+                    enabled = !isSaving,
+                    modifier = Modifier
+                        .weight(1.5f)
+                        .testTag("confirm_collect_payment_button")
+                ) {
+                    if (isSaving) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.CheckCircle,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Confirm Payment")
+                    }
+                }
+            }
+        }
+    }
+
+    if (showDatePicker) {
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = DateKeyUtils.toUtcMillis(paidDateKey)
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pickerState.selectedDateMillis?.let { millis ->
+                            paidDateKey = DateKeyUtils.fromUtcMillis(millis)
+                        }
+                        showDatePicker = false
+                    }
+                ) {
+                    Text("Select")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) {
+                    Text("Cancel")
+                }
+            }
+        ) {
+            DatePicker(state = pickerState)
+        }
+    }
+}

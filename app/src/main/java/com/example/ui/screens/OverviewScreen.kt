@@ -94,6 +94,7 @@ fun OverviewScreen(
     onAddProductionClick: () -> Unit,
     onAddCustomerClick: () -> Unit,
     onOpenReports: () -> Unit,
+    onOpenDueList: () -> Unit,
     onOpenAiHub: () -> Unit,
     onOpenSecurityVault: () -> Unit,
     onNavigateOrders: () -> Unit,
@@ -299,6 +300,7 @@ fun OverviewScreen(
                 metrics = metrics,
                 dashboard = dashboard,
                 onNavigateOrders = onNavigateOrders,
+                onOpenDueList = onOpenDueList,
                 onNavigateProduction = onNavigateProduction,
                 onNavigateDelivery = onNavigateDelivery,
                 onNavigateCustomers = onNavigateCustomers
@@ -328,13 +330,13 @@ fun OverviewScreen(
             ErpModuleLauncherGrid(
                 metrics = metrics,
                 onNavigateOrders = onNavigateOrders,
+                onOpenDueList = onOpenDueList,
                 onNavigateProduction = onNavigateProduction,
                 onNavigateDelivery = onNavigateDelivery,
                 onNavigateCustomers = onNavigateCustomers,
                 onOpenReports = onOpenReports,
                 onOpenAiHub = onOpenAiHub,
-                onOpenSecurityVault = onOpenSecurityVault,
-                onAddOrderClick = onAddOrderClick
+                onOpenSecurityVault = onOpenSecurityVault
             )
         }
 

@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
+import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.LocationOn
@@ -31,6 +32,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -65,6 +67,7 @@ fun CustomersScreen(
     onAddCustomer: () -> Unit,
     onEditCustomer: (CustomerProfile) -> Unit,
     onCreateOrderForCustomer: (CustomerProfile) -> Unit,
+    onOpenReport: (CustomerProfile) -> Unit,
     onDeleteCustomer: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -91,6 +94,7 @@ fun CustomersScreen(
                         customer = customer,
                         onEdit = { onEditCustomer(customer) },
                         onNewOrder = { onCreateOrderForCustomer(customer) },
+                        onOpenReport = { onOpenReport(customer) },
                         onDeleteRequest = { customerPendingDelete = customer }
                     )
                 }
@@ -129,6 +133,7 @@ private fun CustomerDirectoryCard(
     customer: CustomerProfile,
     onEdit: () -> Unit,
     onNewOrder: () -> Unit,
+    onOpenReport: () -> Unit,
     onDeleteRequest: () -> Unit
 ) {
     GlassNeonCard(
@@ -258,22 +263,45 @@ private fun CustomerDirectoryCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                FilledTonalButton(
-                    onClick = onNewOrder,
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = NeonCyan.copy(0.20f),
-                        contentColor = NeonCyan
-                    ),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier.testTag("customer_new_order_${customer.id}")
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.ReceiptLong,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("New Order", style = MaterialTheme.typography.labelMedium)
+                    FilledTonalButton(
+                        onClick = onNewOrder,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = NeonCyan.copy(0.20f),
+                            contentColor = NeonCyan
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("customer_new_order_${customer.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.ReceiptLong,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("New Order", style = MaterialTheme.typography.labelMedium)
+                    }
+
+                    OutlinedButton(
+                        onClick = onOpenReport,
+                        border = BorderStroke(1.dp, PrestigeGold.copy(0.65f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = PrestigeGold
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("customer_report_${customer.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Assessment,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Report", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {

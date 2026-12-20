@@ -125,6 +125,18 @@
           "enum": ["UNPAID", "PARTIAL", "PAID"],
           "description": "Payment collection status."
         },
+        "lastPaidDate": {
+          "type": "string",
+          "description": "Latest payment date in YYYY-MM-DD format."
+        },
+        "lastPaymentMethod": {
+          "type": "string",
+          "description": "Latest payment method (e.g., Cash, bKash, Nagad, Bank Transfer)."
+        },
+        "paymentHistory": {
+          "type": "array",
+          "description": "Chronological payment collection entries (amount, paidDate, paymentMethod, referenceNote)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

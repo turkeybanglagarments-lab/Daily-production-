@@ -21,6 +21,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EventAvailable
 import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.Payments
 import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -74,7 +75,9 @@ fun OrdersScreen(
     orders: List<CustomerOrder>,
     showDateBadge: Boolean,
     onAddOrder: () -> Unit,
+    onOpenDueList: () -> Unit,
     onEditOrder: (CustomerOrder) -> Unit,
+    onCollectPayment: (CustomerOrder) -> Unit,
     onUpdateOrderStatus: (CustomerOrder, OrderStatus, PaymentStatus) -> Unit,
     onDeleteOrder: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -85,6 +88,13 @@ fun OrdersScreen(
     val filtered = remember(orders, statusFilter) {
         if (statusFilter == null) orders else orders.filter { it.orderStatus == statusFilter }
     }
+    val dueCount = remember(orders) {
+        orders.count {
+            it.orderStatus != OrderStatus.CANCELLED &&
+                it.paymentState != PaymentStatus.PAID &&
+                it.dueAmount > 0.009
+        }
+    }
 
     Column(modifier = modifier.fillMaxSize()) {
         Row(
@@ -94,6 +104,29 @@ fun OrdersScreen(
                 .padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            FilterChip(
+                selected = false,
+                onClick = onOpenDueList,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Outlined.Payments,
+                        contentDescription = null,
+                        tint = PrestigeGold,
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
+                label = { Text("Due List ($dueCount)") },
+                colors = FilterChipDefaults.filterChipColors(
+                    containerColor = PrestigeGold.copy(alpha = 0.14f),
+                    labelColor = PrestigeGold
+                ),
+                border = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = false,
+                    borderColor = PrestigeGold.copy(alpha = 0.65f)
+                ),
+                modifier = Modifier.testTag("orders_due_list_chip")
+            )
             CyberFilterChip(
                 selected = statusFilter == null,
                 onClick = { statusFilter = null },
@@ -129,6 +162,7 @@ fun OrdersScreen(
                         order = order,
                         showDateBadge = showDateBadge,
                         onEdit = { onEditOrder(order) },
+                        onCollectPayment = { onCollectPayment(order) },
                         onUpdateStatus = { newStatus, newPayment ->
                             onUpdateOrderStatus(order, newStatus, newPayment)
                         },
@@ -195,6 +229,7 @@ private fun CustomerOrderCard(
     order: CustomerOrder,
     showDateBadge: Boolean,
     onEdit: () -> Unit,
+    onCollectPayment: () -> Unit,
     onUpdateStatus: (OrderStatus, PaymentStatus) -> Unit,
     onDeleteRequest: () -> Unit
 ) {
@@ -439,6 +474,26 @@ private fun CustomerOrderCard(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (order.orderStatus != OrderStatus.CANCELLED &&
+                        order.paymentState != PaymentStatus.PAID &&
+                        order.dueAmount > 0.009
+                    ) {
+                        OutlinedButton(
+                            onClick = onCollectPayment,
+                            border = BorderStroke(1.dp, PrestigeGold.copy(0.65f)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(end = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Payments,
+                                contentDescription = null,
+                                tint = PrestigeGold,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Pay Due", style = MaterialTheme.typography.labelMedium, color = PrestigeGold)
+                        }
+                    }
                     IconButton(onClick = onEdit) {
                         Icon(
                             imageVector = Icons.Outlined.Edit,

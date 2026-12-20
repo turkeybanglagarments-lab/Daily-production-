@@ -151,6 +151,7 @@ fun ErpExecutiveKpiGrid(
     metrics: ErpEnterpriseMetrics,
     dashboard: DailyOpsDashboardUi,
     onNavigateOrders: () -> Unit,
+    onOpenDueList: () -> Unit,
     onNavigateProduction: () -> Unit,
     onNavigateDelivery: () -> Unit,
     onNavigateCustomers: () -> Unit
@@ -175,13 +176,14 @@ fun ErpExecutiveKpiGrid(
                 onClick = onNavigateOrders,
                 modifier = Modifier.weight(1f)
             )
+            val periodCollectedLabel = if (dashboard.showAllDates) "All" else "On ${dashboard.selectedDateKey.takeLast(5)}"
             ErpKpiTile(
-                title = "Cash Collected",
+                title = "Collected Balance",
                 value = DateKeyUtils.formatCurrency(metrics.allPaidValue),
-                subtitle = "${metrics.collectionPercent}% collected • Paid today: ${DateKeyUtils.formatCurrency(dashboard.summary.totalPaidValue)}",
+                subtitle = "${metrics.collectionPercent}% • $periodCollectedLabel: ${DateKeyUtils.formatCurrency(dashboard.summary.totalPaidValue)}",
                 icon = Icons.Outlined.AccountBalanceWallet,
                 accent = NeonEmerald,
-                onClick = onNavigateOrders,
+                onClick = onOpenDueList,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -193,10 +195,14 @@ fun ErpExecutiveKpiGrid(
             ErpKpiTile(
                 title = "Receivable / Due",
                 value = DateKeyUtils.formatCurrency(metrics.allDueValue),
-                subtitle = "${metrics.dueOrdersCount} orders with balance",
+                subtitle = if (metrics.allDueValue > 0.009) {
+                    "${metrics.dueOrdersCount} due/partial • Tap to collect"
+                } else {
+                    "All dues settled • Collected ${DateKeyUtils.formatCurrency(metrics.allPaidValue)}"
+                },
                 icon = Icons.Outlined.Payments,
-                accent = if (metrics.allDueValue > 0.0) PrestigeGold else NeonEmerald,
-                onClick = onNavigateOrders,
+                accent = if (metrics.allDueValue > 0.009) PrestigeGold else NeonEmerald,
+                onClick = onOpenDueList,
                 modifier = Modifier.weight(1f)
             )
             ErpKpiTile(
@@ -540,8 +546,8 @@ fun ErpFinancialHealthCard(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            FinancialMiniStat("Paid", DateKeyUtils.formatCurrency(metrics.allPaidValue), NeonEmerald)
-            FinancialMiniStat("Due", DateKeyUtils.formatCurrency(metrics.allDueValue), PrestigeGold)
+            FinancialMiniStat("Collected", DateKeyUtils.formatCurrency(metrics.allPaidValue), NeonEmerald)
+            FinancialMiniStat("Remaining Due", DateKeyUtils.formatCurrency(metrics.allDueValue), if (metrics.allDueValue > 0.009) PrestigeGold else NeonEmerald)
             FinancialMiniStat("Condition", DateKeyUtils.formatCurrency(metrics.conditionTotalAmount), NeonCyan)
         }
     }
@@ -569,13 +575,13 @@ private fun FinancialMiniStat(label: String, value: String, color: Color) {
 fun ErpModuleLauncherGrid(
     metrics: ErpEnterpriseMetrics,
     onNavigateOrders: () -> Unit,
+    onOpenDueList: () -> Unit,
     onNavigateProduction: () -> Unit,
     onNavigateDelivery: () -> Unit,
     onNavigateCustomers: () -> Unit,
     onOpenReports: () -> Unit,
     onOpenAiHub: () -> Unit,
-    onOpenSecurityVault: () -> Unit,
-    onAddOrderClick: () -> Unit
+    onOpenSecurityVault: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -668,14 +674,14 @@ fun ErpModuleLauncherGrid(
                     .testTag("erp_mod_vault")
             )
             ErpModuleTile(
-                title = "+ Order",
-                badge = "Create",
-                icon = Icons.Outlined.AddCircleOutline,
-                accent = NeonEmerald,
-                onClick = onAddOrderClick,
+                title = "Due List",
+                badge = "${metrics.dueOrdersCount} Due",
+                icon = Icons.Outlined.Payments,
+                accent = if (metrics.allDueValue > 0.0) PrestigeGold else NeonEmerald,
+                onClick = onOpenDueList,
                 modifier = Modifier
                     .weight(1f)
-                    .testTag("erp_mod_new_order")
+                    .testTag("erp_mod_due_list")
             )
         }
     }

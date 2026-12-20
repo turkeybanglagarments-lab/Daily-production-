@@ -82,6 +82,23 @@ service cloud.firestore {
              data.notes is string && data.notes.size() <= 300 &&
              data.status in ['PENDING', 'IN_PRODUCTION', 'READY', 'DELIVERED', 'CANCELLED'] &&
              data.paymentStatus in ['UNPAID', 'PARTIAL', 'PAID'] &&
+             (!('lastPaidDate' in data) || data.lastPaidDate == '' || isValidDateKey(data.lastPaidDate)) &&
+             (!('lastPaymentMethod' in data) || (data.lastPaymentMethod is string && data.lastPaymentMethod.size() <= 60)) &&
+             (!('paymentHistory' in data) || (
+               data.paymentHistory is list &&
+               data.paymentHistory.size() <= 50 &&
+               (data.paymentHistory.size() == 0 || (
+                 data.paymentHistory[0] is map &&
+                 data.paymentHistory[0].amount is number &&
+                 data.paymentHistory[0].amount > 0 &&
+                 data.paymentHistory[0].amount <= 100000000 &&
+                 isValidDateKey(data.paymentHistory[0].paidDate) &&
+                 data.paymentHistory[0].paymentMethod is string &&
+                 data.paymentHistory[0].paymentMethod.size() >= 1 &&
+                 data.paymentHistory[0].paymentMethod.size() <= 60 &&
+                 (!('referenceNote' in data.paymentHistory[0]) || (data.paymentHistory[0].referenceNote is string && data.paymentHistory[0].referenceNote.size() <= 150))
+               ))
+             )) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -224,7 +241,9 @@ service cloud.firestore {
                            'userId', 'dateKey', 'customerId', 'customerName', 'customerPhone',
                            'itemName', 'items', 'quantity', 'unit', 'unitPrice',
                            'totalAmount', 'paidAmount', 'deliveryAddress', 'estimatedDeliveryDate',
-                           'notes', 'status', 'paymentStatus', 'createdAt', 'updatedAt'
+                           'notes', 'status', 'paymentStatus',
+                           'lastPaidDate', 'lastPaymentMethod', 'paymentHistory',
+                           'createdAt', 'updatedAt'
                          ]) &&
                          isValidOrder(incoming(), userId);
 
@@ -239,12 +258,19 @@ service cloud.firestore {
                            (incoming().diff(existing()).affectedKeys().hasOnly([
                              'status', 'paymentStatus', 'paidAmount', 'updatedAt'
                            ])) ||
+                           // Action: Collect due / partial payment with date, method, and optional status
+                           (incoming().diff(existing()).affectedKeys().hasOnly([
+                             'status', 'paymentStatus', 'paidAmount', 'lastPaidDate',
+                             'lastPaymentMethod', 'paymentHistory', 'updatedAt'
+                           ])) ||
                            // Action: Full order details edit
                            (incoming().diff(existing()).affectedKeys().hasOnly([
                              'dateKey', 'customerId', 'customerName', 'customerPhone',
                              'itemName', 'items', 'quantity', 'unit', 'unitPrice',
                              'totalAmount', 'paidAmount', 'deliveryAddress', 'estimatedDeliveryDate',
-                             'notes', 'status', 'paymentStatus', 'updatedAt'
+                             'notes', 'status', 'paymentStatus',
+                             'lastPaidDate', 'lastPaymentMethod', 'paymentHistory',
+                             'updatedAt'
                            ]))
                          );
 
@@ -282,6 +308,10 @@ service cloud.firestore {
                            (incoming().diff(existing()).affectedKeys().hasOnly([
                              'producedQty', 'items', 'status', 'deliveryId',
                              'customerName', 'customerPhone', 'deliveryAddress', 'updatedAt'
+                           ])) ||
+                           // Action: Sync payment collection due & advance from order due collection
+                           (incoming().diff(existing()).affectedKeys().hasOnly([
+                             'orderPaidAmount', 'codAmount', 'updatedAt'
                            ])) ||
                            // Action: Full batch edit or editor submit to delivery
                            (incoming().diff(existing()).affectedKeys().hasOnly([
@@ -327,6 +357,8 @@ service cloud.firestore {
                          (
                            // Action: Quick dispatch status / notes update
                            (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt'])) ||
+                           // Action: Sync COD balance after due payment collection
+                           (incoming().diff(existing()).affectedKeys().hasOnly(['codAmount', 'updatedAt'])) ||
                            // Action: Full delivery record edit or sync from production submit
                            (incoming().diff(existing()).affectedKeys().hasOnly([
                              'dateKey', 'orderId', 'productionId', 'customerName', 'customerPhone',
