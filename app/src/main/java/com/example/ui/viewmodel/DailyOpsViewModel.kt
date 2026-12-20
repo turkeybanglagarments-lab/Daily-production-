@@ -76,8 +76,27 @@ class DailyOpsViewModel(
     private val _isSaving = MutableStateFlow(false)
     val isSaving: StateFlow<Boolean> = _isSaving.asStateFlow()
 
+    private val _saveError = MutableStateFlow<String?>(null)
+    val saveError: StateFlow<String?> = _saveError.asStateFlow()
+
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
+
+    fun clearSaveError() {
+        _saveError.value = null
+    }
+
+    private fun formatSaveError(err: Throwable, fallback: String): String {
+        val fsErr = generateSequence(err) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        val msg = fsErr?.localizedMessage ?: err.localizedMessage
+        return when {
+            fsErr != null && !msg.isNullOrBlank() -> "${fsErr.code.name}: $msg"
+            !msg.isNullOrBlank() -> msg
+            else -> fallback
+        }
+    }
 
     val customersState: StateFlow<UiState<List<CustomerProfile>>> = repository.observeCustomers(currentUserId)
         .map<List<CustomerProfile>, UiState<List<CustomerProfile>>> { UiState.Success(it) }
@@ -295,6 +314,7 @@ class DailyOpsViewModel(
         onSaved: () -> Unit
     ) {
         viewModelScope.launch {
+            _saveError.value = null
             _isSaving.value = true
             val result = repository.saveCustomer(
                 userId = currentUserId,
@@ -307,10 +327,13 @@ class DailyOpsViewModel(
             )
             _isSaving.value = false
             result.onSuccess {
+                _saveError.value = null
                 _messages.tryEmit(if (existingCustomer == null) "Customer saved" else "Customer updated")
                 onSaved()
             }.onFailure { err ->
-                _messages.tryEmit(err.localizedMessage ?: "Failed to save customer")
+                val msg = formatSaveError(err, "Failed to save customer")
+                _saveError.value = msg
+                _messages.tryEmit(msg)
             }
         }
     }
@@ -345,6 +368,7 @@ class DailyOpsViewModel(
         onSaved: () -> Unit
     ) {
         viewModelScope.launch {
+            _saveError.value = null
             _isSaving.value = true
             val result = repository.saveOrder(
                 userId = currentUserId,
@@ -364,14 +388,20 @@ class DailyOpsViewModel(
                 saveCustomerToDirectory = saveCustomerToDirectory
             )
             _isSaving.value = false
-            result.onSuccess {
+            result.onSuccess { synced ->
+                _saveError.value = null
                 _messages.tryEmit(
-                    if (existingOrder == null) "Order saved & added to Production"
-                    else "Order updated"
+                    when {
+                        !synced -> "Order saved offline — will sync when online"
+                        existingOrder == null -> "Order saved & added to Production"
+                        else -> "Order updated"
+                    }
                 )
                 onSaved()
             }.onFailure { err ->
-                _messages.tryEmit(err.localizedMessage ?: "Failed to save order")
+                val msg = formatSaveError(err, "Failed to save order")
+                _saveError.value = msg
+                _messages.tryEmit(msg)
             }
         }
     }
@@ -422,6 +452,7 @@ class DailyOpsViewModel(
         onSaved: () -> Unit
     ) {
         viewModelScope.launch {
+            _saveError.value = null
             _isSaving.value = true
             val result = repository.saveProduction(
                 userId = currentUserId,
@@ -440,11 +471,20 @@ class DailyOpsViewModel(
                 unitPrice = unitPrice
             )
             _isSaving.value = false
-            result.onSuccess {
-                _messages.tryEmit(if (existingBatch == null) "Production batch added" else "Production batch updated")
+            result.onSuccess { synced ->
+                _saveError.value = null
+                _messages.tryEmit(
+                    when {
+                        !synced -> "Production saved offline — will sync when online"
+                        existingBatch == null -> "Production batch added"
+                        else -> "Production batch updated"
+                    }
+                )
                 onSaved()
             }.onFailure { err ->
-                _messages.tryEmit(err.localizedMessage ?: "Failed to save production batch")
+                val msg = formatSaveError(err, "Failed to save production batch")
+                _saveError.value = msg
+                _messages.tryEmit(msg)
             }
         }
     }
@@ -465,6 +505,7 @@ class DailyOpsViewModel(
         onSubmitted: () -> Unit
     ) {
         viewModelScope.launch {
+            _saveError.value = null
             _isSaving.value = true
             val updatedBatch = existingBatch.copy(
                 dateKey = dateKey,
@@ -502,14 +543,20 @@ class DailyOpsViewModel(
                 notes = rawMaterialNotes
             )
             _isSaving.value = false
-            result.onSuccess {
+            result.onSuccess { synced ->
+                _saveError.value = null
                 _messages.tryEmit(
-                    if (existingBatch.isSubmittedToDelivery) "Production & Delivery updated (${DateKeyUtils.formatCurrency(pricing.producedValue)})"
-                    else "Submitted to Delivery (${DateKeyUtils.formatCurrency(pricing.producedValue)})"
+                    when {
+                        !synced -> "Submitted locally — will sync to cloud when online"
+                        existingBatch.isSubmittedToDelivery -> "Production & Delivery updated (${DateKeyUtils.formatCurrency(pricing.producedValue)})"
+                        else -> "Submitted to Delivery (${DateKeyUtils.formatCurrency(pricing.producedValue)})"
+                    }
                 )
                 onSubmitted()
             }.onFailure { err ->
-                _messages.tryEmit(err.localizedMessage ?: "Failed to submit to delivery")
+                val msg = formatSaveError(err, "Failed to submit to delivery")
+                _saveError.value = msg
+                _messages.tryEmit(msg)
             }
         }
     }
@@ -556,6 +603,7 @@ class DailyOpsViewModel(
         onSubmitted: () -> Unit
     ) {
         viewModelScope.launch {
+            _saveError.value = null
             _isSaving.value = true
             val result = repository.submitProductionToDelivery(
                 userId = currentUserId,
@@ -579,14 +627,20 @@ class DailyOpsViewModel(
                 notes = notes
             )
             _isSaving.value = false
-            result.onSuccess {
+            result.onSuccess { synced ->
+                _saveError.value = null
                 _messages.tryEmit(
-                    if (batch.isSubmittedToDelivery) "Production & Delivery updated"
-                    else "Production submitted to Delivery"
+                    when {
+                        !synced -> "Delivery saved offline — will sync when online"
+                        batch.isSubmittedToDelivery -> "Production & Delivery updated"
+                        else -> "Production submitted to Delivery"
+                    }
                 )
                 onSubmitted()
             }.onFailure { err ->
-                _messages.tryEmit(err.localizedMessage ?: "Failed to submit to delivery")
+                val msg = formatSaveError(err, "Failed to submit to delivery")
+                _saveError.value = msg
+                _messages.tryEmit(msg)
             }
         }
     }
@@ -625,6 +679,7 @@ class DailyOpsViewModel(
         onSaved: () -> Unit
     ) {
         viewModelScope.launch {
+            _saveError.value = null
             _isSaving.value = true
             val result = repository.updateExistingDelivery(
                 userId = currentUserId,
@@ -647,11 +702,14 @@ class DailyOpsViewModel(
                 status = status
             )
             _isSaving.value = false
-            result.onSuccess {
-                _messages.tryEmit("Delivery updated")
+            result.onSuccess { synced ->
+                _saveError.value = null
+                _messages.tryEmit(if (synced) "Delivery updated" else "Delivery updated offline — will sync when online")
                 onSaved()
             }.onFailure { err ->
-                _messages.tryEmit(err.localizedMessage ?: "Failed to update delivery")
+                val msg = formatSaveError(err, "Failed to update delivery")
+                _saveError.value = msg
+                _messages.tryEmit(msg)
             }
         }
     }

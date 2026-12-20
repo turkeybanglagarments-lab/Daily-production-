@@ -16,14 +16,17 @@ import com.example.data.model.PaymentStatus
 import com.example.data.model.ProductionBatch
 import com.example.data.model.ProductionLineItem
 import com.example.data.model.ProductionStatus
+import com.google.android.gms.tasks.Task
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -32,6 +35,7 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
 
 class DailyOpsRepository(
     private val db: FirebaseFirestore,
@@ -57,6 +61,38 @@ class DailyOpsRepository(
     private fun validateDateKey(dateKey: String) {
         require(Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$").matches(dateKey)) {
             "Date must be in YYYY-MM-DD format."
+        }
+    }
+
+    /**
+     * Awaits server acknowledgment up to [serverTimeoutMs].
+     * Firestore writes immediately into the local cache; if the network is offline or stalled,
+     * returns `false` (queued for sync) instead of blocking the UI spinner forever, while any
+     * real server rejection (e.g. PERMISSION_DENIED) still throws immediately.
+     */
+    private suspend fun Task<Void>.awaitWrite(serverTimeoutMs: Long = 7_000L): Boolean {
+        val synced = withTimeoutOrNull(serverTimeoutMs) {
+            await()
+            true
+        }
+        return synced == true
+    }
+
+    private suspend fun getDocumentSafe(docRef: DocumentReference): DocumentSnapshot? {
+        return withTimeoutOrNull(4_000L) {
+            try {
+                docRef.get().await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        } ?: try {
+            docRef.get(Source.CACHE).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -203,7 +239,7 @@ class DailyOpsRepository(
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
-                ).await()
+                ).awaitWrite()
                 Result.success(docRef.id)
             } else {
                 val docRef = col.document(existingCustomerId)
@@ -217,7 +253,7 @@ class DailyOpsRepository(
                         "notes" to cleanNotes,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
-                ).await()
+                ).awaitWrite()
                 Result.success(existingCustomerId)
             }
         } catch (e: CancellationException) {
@@ -267,7 +303,7 @@ class DailyOpsRepository(
         status: OrderStatus,
         paymentStatus: PaymentStatus,
         saveCustomerToDirectory: Boolean
-    ): Result<Unit> {
+    ): Result<Boolean> {
         var docPath = "users/$userId/orders"
         return try {
             val uid = requireMatchingUser(userId)
@@ -410,14 +446,15 @@ class DailyOpsRepository(
                 )
                 batch.set(prodRef, prodPayload)
 
-                batch.commit().await()
+                val synced = batch.commit().awaitWrite()
+                Result.success(synced)
             } else {
                 require(existingStatus != OrderStatus.CANCELLED) {
                     "Cancelled orders cannot be modified."
                 }
                 val docRef = ordersCol.document(existingOrderId)
                 docPath = docRef.path
-                docRef.update(
+                val synced = docRef.update(
                     mapOf(
                         "dateKey" to dateKey,
                         "customerId" to customerId.trim().take(128),
@@ -436,9 +473,9 @@ class DailyOpsRepository(
                         "paymentStatus" to paymentStatus.name,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
-                ).await()
+                ).awaitWrite()
+                Result.success(synced)
             }
-            Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -515,7 +552,7 @@ class DailyOpsRepository(
         status: ProductionStatus,
         items: List<ProductionLineItem> = emptyList(),
         unitPrice: Double = existingBatch?.unitPrice ?: 0.0
-    ): Result<Unit> {
+    ): Result<Boolean> {
         var docPath = "users/$userId/productions"
         return try {
             val uid = requireMatchingUser(userId)
@@ -571,11 +608,12 @@ class DailyOpsRepository(
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                docRef.set(payload).await()
+                val synced = docRef.set(payload).awaitWrite()
+                Result.success(synced)
             } else {
                 val docRef = col.document(existingBatch.id)
                 docPath = docRef.path
-                docRef.update(
+                val synced = docRef.update(
                     mapOf(
                         "dateKey" to dateKey,
                         "orderId" to existingBatch.orderId,
@@ -599,9 +637,9 @@ class DailyOpsRepository(
                         "status" to status.name,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
-                ).await()
+                ).awaitWrite()
+                Result.success(synced)
             }
-            Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -678,7 +716,7 @@ class DailyOpsRepository(
         codAmount: Double,
         deliveryFee: Double,
         notes: String
-    ): Result<Unit> {
+    ): Result<Boolean> {
         var docPath = "users/$userId/deliveries"
         return try {
             val uid = requireMatchingUser(userId)
@@ -722,7 +760,7 @@ class DailyOpsRepository(
             val userDoc = db.collection("users").document(uid)
             val deliveriesCol = userDoc.collection("deliveries")
             val existingDeliveryDoc = if (batch.deliveryId.isNotBlank()) {
-                deliveriesCol.document(batch.deliveryId).get().await()
+                getDocumentSafe(deliveriesCol.document(batch.deliveryId))
             } else {
                 null
             }
@@ -734,7 +772,7 @@ class DailyOpsRepository(
             docPath = delivRef.path
 
             val orderDoc = if (batch.orderId.isNotBlank()) {
-                userDoc.collection("orders").document(batch.orderId).get().await()
+                getDocumentSafe(userDoc.collection("orders").document(batch.orderId))
             } else {
                 null
             }
@@ -847,8 +885,8 @@ class DailyOpsRepository(
                 }
             }
 
-            writeBatch.commit().await()
-            Result.success(Unit)
+            val synced = writeBatch.commit().awaitWrite()
+            Result.success(synced)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -895,7 +933,7 @@ class DailyOpsRepository(
         deliveryFee: Double,
         notes: String,
         status: DeliveryStatus
-    ): Result<Unit> {
+    ): Result<Boolean> {
         var docPath = "users/$userId/deliveries/${delivery.id}"
         return try {
             val uid = requireMatchingUser(userId)
@@ -910,7 +948,7 @@ class DailyOpsRepository(
 
             val docRef = db.collection("users").document(uid).collection("deliveries").document(delivery.id)
             docPath = docRef.path
-            docRef.update(
+            val synced = docRef.update(
                 mapOf(
                     "dateKey" to delivery.dateKey,
                     "orderId" to delivery.orderId,
@@ -934,8 +972,8 @@ class DailyOpsRepository(
                     "status" to status.name,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-            ).await()
-            Result.success(Unit)
+            ).awaitWrite()
+            Result.success(synced)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

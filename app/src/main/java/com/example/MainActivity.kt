@@ -222,9 +222,15 @@ private fun DailyOpsMainFeature(
 
     val dashboardState by viewModel.dashboardState.collectAsStateWithLifecycle()
     val isSaving by viewModel.isSaving.collectAsStateWithLifecycle()
+    val saveError by viewModel.saveError.collectAsStateWithLifecycle()
+    val vmSelectedDateKey by viewModel.selectedDateKey.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var currentTab by rememberSaveable { mutableStateOf(DailyOpsTab.OVERVIEW) }
     var activeEditor by remember { mutableStateOf<ActiveEditor?>(null) }
+
+    LaunchedEffect(activeEditor) {
+        viewModel.clearSaveError()
+    }
 
     LaunchedEffect(viewModel) {
         viewModel.messages.collect { message ->
@@ -232,11 +238,14 @@ private fun DailyOpsMainFeature(
                 message.contains("fail", ignoreCase = true) ||
                 message.contains("could not", ignoreCase = true) ||
                 message.contains("error", ignoreCase = true) ||
-                message.contains("denied", ignoreCase = true)
+                message.contains("denied", ignoreCase = true) ||
+                message.contains("offline", ignoreCase = true)
             ) {
                 Toast.makeText(context, message, Toast.LENGTH_LONG).show()
             }
-            snackbarHostState.showSnackbar(message)
+            scope.launch {
+                snackbarHostState.showSnackbar(message)
+            }
         }
     }
 
@@ -597,8 +606,7 @@ private fun DailyOpsMainFeature(
     }
 
     val successData = (dashboardState as? UiState.Success)?.data
-    val currentDateKey = successData?.selectedDateKey
-        ?: viewModel.selectedDateKey.collectAsStateWithLifecycle().value
+    val currentDateKey = successData?.selectedDateKey ?: vmSelectedDateKey
     val savedCustomers = successData?.allCustomers.orEmpty()
 
     when (val editor = activeEditor) {
@@ -609,7 +617,11 @@ private fun DailyOpsMainFeature(
                 savedCustomers = savedCustomers,
                 defaultDateKey = currentDateKey,
                 isSaving = isSaving,
-                onDismiss = { activeEditor = null },
+                saveError = saveError,
+                onDismiss = {
+                    viewModel.clearSaveError()
+                    activeEditor = null
+                },
                 onSave = { dateKey, customerId, customerName, customerPhone, items,
                            totalAmount, paidAmount, deliveryAddress, notes, status,
                            paymentStatus, saveCustomerToDirectory ->
@@ -639,7 +651,11 @@ private fun DailyOpsMainFeature(
                 prevDueSummary = editor.existing?.let { successData?.customerPrevDueMap?.get(it.id) },
                 defaultDateKey = currentDateKey,
                 isSaving = isSaving,
-                onDismiss = { activeEditor = null },
+                saveError = saveError,
+                onDismiss = {
+                    viewModel.clearSaveError()
+                    activeEditor = null
+                },
                 onSave = { dateKey, productName, batchCode, targetQty, producedQty, unit, unitPrice,
                            shiftOrLine, supervisor, rawMaterialNotes, status, items ->
                     viewModel.saveProduction(
@@ -688,7 +704,11 @@ private fun DailyOpsMainFeature(
                 batch = editor.batch,
                 savedCustomers = savedCustomers,
                 isSaving = isSaving,
-                onDismiss = { activeEditor = null },
+                saveError = saveError,
+                onDismiss = {
+                    viewModel.clearSaveError()
+                    activeEditor = null
+                },
                 onSubmit = { producedQty, updatedItems, customerName, customerPhone,
                              deliveryAddress, deliveryMedia, driverName, vehicleNote,
                              courierName, courierBranch, courierSlipNo,
@@ -723,7 +743,11 @@ private fun DailyOpsMainFeature(
             DeliveryEditorSheet(
                 existingDelivery = editor.existing,
                 isSaving = isSaving,
-                onDismiss = { activeEditor = null },
+                saveError = saveError,
+                onDismiss = {
+                    viewModel.clearSaveError()
+                    activeEditor = null
+                },
                 onSave = { customerName, customerPhone, deliveryAddress, itemsSummary,
                            deliveryMedia, driverName, vehicleNote, courierName,
                            courierBranch, courierSlipNo, conditionEnabled,
@@ -756,7 +780,11 @@ private fun DailyOpsMainFeature(
             CustomerEditorSheet(
                 existingCustomer = editor.existing,
                 isSaving = isSaving,
-                onDismiss = { activeEditor = null },
+                saveError = saveError,
+                onDismiss = {
+                    viewModel.clearSaveError()
+                    activeEditor = null
+                },
                 onSave = { name, businessType, phone, address, notes ->
                     viewModel.saveCustomer(
                         existingCustomer = editor.existing,

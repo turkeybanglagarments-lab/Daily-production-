@@ -409,4 +409,22 @@ object DateKeyUtils {
             String.format(Locale.US, "৳%,.2f", amount)
         }
     }
+
+    fun parseNumber(raw: String): Double? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val sb = StringBuilder(trimmed.length)
+        for (ch in trimmed) {
+            when (ch) {
+                in '০'..'৯' -> sb.append(('0'.code + (ch.code - '০'.code)).toChar())
+                in '0'..'9', '.', '-', '+' -> sb.append(ch)
+                ',', ' ', '\u00A0', '৳' -> Unit
+                else -> return null
+            }
+        }
+        val normalized = sb.toString()
+        if (normalized.isEmpty()) return null
+        val value = normalized.toDoubleOrNull() ?: return null
+        return if (value.isFinite()) value else null
+    }
 }

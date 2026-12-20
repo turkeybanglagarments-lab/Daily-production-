@@ -81,6 +81,7 @@ fun OrderEditorSheet(
     savedCustomers: List<CustomerProfile>,
     defaultDateKey: String,
     isSaving: Boolean,
+    saveError: String? = null,
     onDismiss: () -> Unit,
     onSave: (
         dateKey: String,
@@ -151,9 +152,11 @@ fun OrderEditorSheet(
     var notes by remember(existingOrder) { mutableStateOf(existingOrder?.notes ?: "") }
     var validationError by remember { mutableStateOf<String?>(null) }
 
+    val displayedError = validationError?.takeIf { it.isNotBlank() } ?: saveError?.takeIf { it.isNotBlank() }
+
     val itemsTotal = orderItems.sumOf { it.lineTotal }
-    val draftQty = draftQtyText.toDoubleOrNull() ?: 0.0
-    val draftPrice = draftUnitPriceText.toDoubleOrNull() ?: 0.0
+    val draftQty = DateKeyUtils.parseNumber(draftQtyText) ?: 0.0
+    val draftPrice = DateKeyUtils.parseNumber(draftUnitPriceText) ?: 0.0
     val previewTotal = if (orderItems.isNotEmpty()) {
         itemsTotal + if (draftItemName.isNotBlank() && draftQty > 0.0) (draftQty * draftPrice) else 0.0
     } else {
@@ -162,14 +165,14 @@ fun OrderEditorSheet(
     val parsedPaid = when (paymentStatus) {
         PaymentStatus.PAID -> previewTotal
         PaymentStatus.UNPAID -> 0.0
-        PaymentStatus.PARTIAL -> (paidAmountText.toDoubleOrNull() ?: 0.0).coerceIn(0.0, previewTotal)
+        PaymentStatus.PARTIAL -> (DateKeyUtils.parseNumber(paidAmountText) ?: 0.0).coerceIn(0.0, previewTotal)
     }
     val previewDue = (previewTotal - parsedPaid).coerceAtLeast(0.0)
 
     fun addDraftItemToList(): Boolean {
         val cleanName = draftItemName.trim()
-        val qty = draftQtyText.toDoubleOrNull()
-        val price = draftUnitPriceText.toDoubleOrNull() ?: 0.0
+        val qty = DateKeyUtils.parseNumber(draftQtyText)
+        val price = DateKeyUtils.parseNumber(draftUnitPriceText) ?: 0.0
         return when {
             cleanName.isEmpty() -> {
                 validationError = "Enter item name before adding to list."
@@ -254,14 +257,14 @@ fun OrderEditorSheet(
                 }
             }
 
-            if (!validationError.isNullOrBlank()) {
+            if (!displayedError.isNullOrBlank()) {
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer,
                     shape = MaterialTheme.shapes.small,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = validationError.orEmpty(),
+                        text = displayedError,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.padding(10.dp)
@@ -682,6 +685,23 @@ fun OrderEditorSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
+            if (!displayedError.isNullOrBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("order_error_banner")
+                ) {
+                    Text(
+                        text = displayedError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+
             Row(
                 horizontalArrangement = Arrangement.End,
                 modifier = Modifier
@@ -697,8 +717,8 @@ fun OrderEditorSheet(
                     onClick = {
                         val finalItems = orderItems.toMutableList()
                         if (draftItemName.isNotBlank()) {
-                            val qty = draftQtyText.toDoubleOrNull()
-                            val price = draftUnitPriceText.toDoubleOrNull() ?: 0.0
+                            val qty = DateKeyUtils.parseNumber(draftQtyText)
+                            val price = DateKeyUtils.parseNumber(draftUnitPriceText) ?: 0.0
                             if (qty == null || qty <= 0.0 || qty > 1_000_000.0 || price < 0.0) {
                                 validationError = "Check your pending item quantity and price."
                                 return@Button
@@ -714,7 +734,7 @@ fun OrderEditorSheet(
                             )
                         }
                         val finalTotal = finalItems.sumOf { it.lineTotal }
-                        val partialPaid = paidAmountText.toDoubleOrNull()
+                        val partialPaid = DateKeyUtils.parseNumber(paidAmountText)
 
                         when {
                             customerName.isBlank() -> validationError = "Please enter or select a customer name."
@@ -765,6 +785,7 @@ fun OrderEditorSheet(
 fun CustomerEditorSheet(
     existingCustomer: CustomerProfile?,
     isSaving: Boolean,
+    saveError: String? = null,
     onDismiss: () -> Unit,
     onSave: (name: String, businessType: String, phone: String, address: String, notes: String) -> Unit
 ) {
@@ -775,6 +796,7 @@ fun CustomerEditorSheet(
     var address by remember(existingCustomer) { mutableStateOf(existingCustomer?.address ?: "") }
     var notes by remember(existingCustomer) { mutableStateOf(existingCustomer?.notes ?: "") }
     var validationError by remember { mutableStateOf<String?>(null) }
+    val displayedError = validationError?.takeIf { it.isNotBlank() } ?: saveError?.takeIf { it.isNotBlank() }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -794,14 +816,14 @@ fun CustomerEditorSheet(
                 style = MaterialTheme.typography.headlineSmall
             )
 
-            if (!validationError.isNullOrBlank()) {
+            if (!displayedError.isNullOrBlank()) {
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer,
                     shape = MaterialTheme.shapes.small,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = validationError.orEmpty(),
+                        text = displayedError,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.padding(10.dp)
@@ -871,6 +893,23 @@ fun CustomerEditorSheet(
                 maxLines = 3,
                 modifier = Modifier.fillMaxWidth()
             )
+
+            if (!displayedError.isNullOrBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("customer_error_banner")
+                ) {
+                    Text(
+                        text = displayedError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
 
             Row(
                 horizontalArrangement = Arrangement.End,

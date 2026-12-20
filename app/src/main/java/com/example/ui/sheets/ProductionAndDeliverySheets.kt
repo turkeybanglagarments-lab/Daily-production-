@@ -82,6 +82,7 @@ fun ProductionEditorSheet(
     prevDueSummary: CustomerProductionDueSummary? = null,
     defaultDateKey: String,
     isSaving: Boolean,
+    saveError: String? = null,
     onDismiss: () -> Unit,
     onSave: (
         dateKey: String,
@@ -157,13 +158,14 @@ fun ProductionEditorSheet(
         }
     }
     var validationError by remember { mutableStateOf<String?>(null) }
+    val displayedError = validationError?.takeIf { it.isNotBlank() } ?: saveError?.takeIf { it.isNotBlank() }
 
-    val parsedTarget = targetQtyText.toDoubleOrNull() ?: (existingBatch?.targetQty ?: 0.0)
-    val parsedUnitPrice = unitPriceText.toDoubleOrNull() ?: 0.0
-    val parsedPrevDueQty = (prevDueQtyText.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
+    val parsedTarget = DateKeyUtils.parseNumber(targetQtyText) ?: (existingBatch?.targetQty ?: 0.0)
+    val parsedUnitPrice = DateKeyUtils.parseNumber(unitPriceText) ?: 0.0
+    val parsedPrevDueQty = (DateKeyUtils.parseNumber(prevDueQtyText) ?: 0.0).coerceAtLeast(0.0)
     val effectiveLineItems = if (lineItems.isNotEmpty()) {
         lineItems.mapIndexed { idx, line ->
-            val q = itemProducedTexts.getOrNull(idx)?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+            val q = DateKeyUtils.parseNumber(itemProducedTexts.getOrNull(idx) ?: "")?.coerceAtLeast(0.0) ?: 0.0
             line.copy(producedQty = q)
         }
     } else {
@@ -172,7 +174,7 @@ fun ProductionEditorSheet(
     val effectiveProducedQty = if (effectiveLineItems.isNotEmpty()) {
         effectiveLineItems.sumOf { it.producedQty }
     } else {
-        (producedQtyText.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
+        (DateKeyUtils.parseNumber(producedQtyText) ?: 0.0).coerceAtLeast(0.0)
     }
 
     val previewBatch = (existingBatch ?: ProductionBatch()).copy(
@@ -269,14 +271,14 @@ fun ProductionEditorSheet(
                 }
             }
 
-            if (!validationError.isNullOrBlank()) {
+            if (!displayedError.isNullOrBlank()) {
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer,
                     shape = MaterialTheme.shapes.small,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = validationError.orEmpty(),
+                        text = displayedError,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.padding(10.dp)
@@ -334,7 +336,7 @@ fun ProductionEditorSheet(
                     onValueChange = {
                         if (lineItems.isEmpty()) {
                             producedQtyText = it
-                            val p = it.toDoubleOrNull() ?: 0.0
+                            val p = DateKeyUtils.parseNumber(it) ?: 0.0
                             status = when {
                                 p >= parsedTarget && parsedTarget > 0 -> ProductionStatus.COMPLETED
                                 p > 0.0 -> ProductionStatus.IN_PROGRESS
@@ -489,7 +491,7 @@ fun ProductionEditorSheet(
                         )
                         HorizontalDivider()
                         lineItems.forEachIndexed { idx, item ->
-                            val itemProd = itemProducedTexts.getOrNull(idx)?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                            val itemProd = DateKeyUtils.parseNumber(itemProducedTexts.getOrNull(idx) ?: "")?.coerceAtLeast(0.0) ?: 0.0
                             val linePrice = itemProd * item.unitPrice
                             val itemDueInfo = prevDueSummary?.itemDueDetails?.firstOrNull {
                                 it.itemName.trim().equals(item.itemName.trim(), ignoreCase = true)
@@ -652,6 +654,23 @@ fun ProductionEditorSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
+            if (!displayedError.isNullOrBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("production_error_banner")
+                ) {
+                    Text(
+                        text = displayedError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
@@ -665,9 +684,9 @@ fun ProductionEditorSheet(
                 OutlinedButton(
                     enabled = !isSaving,
                     onClick = {
-                        val target = targetQtyText.toDoubleOrNull()
+                        val target = DateKeyUtils.parseNumber(targetQtyText)
                         val prod = effectiveProducedQty
-                        val uPrice = unitPriceText.toDoubleOrNull() ?: 0.0
+                        val uPrice = DateKeyUtils.parseNumber(unitPriceText) ?: 0.0
                         when {
                             productName.isBlank() -> validationError = "Please enter product name."
                             target == null || target <= 0.0 || target > 1_000_000.0 ->
@@ -713,9 +732,9 @@ fun ProductionEditorSheet(
                     Button(
                         enabled = !isSaving && effectiveProducedQty > 0.0,
                         onClick = {
-                            val target = targetQtyText.toDoubleOrNull()
+                            val target = DateKeyUtils.parseNumber(targetQtyText)
                             val prod = effectiveProducedQty
-                            val uPrice = unitPriceText.toDoubleOrNull() ?: 0.0
+                            val uPrice = DateKeyUtils.parseNumber(unitPriceText) ?: 0.0
                             when {
                                 productName.isBlank() -> validationError = "Please enter product name."
                                 target == null || target <= 0.0 || target > 1_000_000.0 ->
@@ -779,6 +798,7 @@ fun SubmitProductionToDeliverySheet(
     batch: ProductionBatch,
     savedCustomers: List<CustomerProfile>,
     isSaving: Boolean,
+    saveError: String? = null,
     onDismiss: () -> Unit,
     onSubmit: (
         producedQty: Double,
@@ -816,7 +836,7 @@ fun SubmitProductionToDeliverySheet(
 
     val currentItems = if (batch.items.isNotEmpty()) {
         batch.items.mapIndexed { idx, line ->
-            val q = itemQtyTexts.getOrNull(idx)?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+            val q = DateKeyUtils.parseNumber(itemQtyTexts.getOrNull(idx) ?: "")?.coerceAtLeast(0.0) ?: 0.0
             line.copy(producedQty = q)
         }
     } else emptyList()
@@ -824,7 +844,7 @@ fun SubmitProductionToDeliverySheet(
     val currentProducedTotal = if (currentItems.isNotEmpty()) {
         currentItems.sumOf { it.producedQty }
     } else {
-        (singleProducedText.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
+        (DateKeyUtils.parseNumber(singleProducedText) ?: 0.0).coerceAtLeast(0.0)
     }
 
     val liveBreakdown = ProductionPriceCalculator.calculate(batch, currentProducedTotal, currentItems)
@@ -851,6 +871,7 @@ fun SubmitProductionToDeliverySheet(
     var notes by remember(batch) { mutableStateOf(batch.rawMaterialNotes) }
     var customerPickerExpanded by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
+    val displayedError = validationError?.takeIf { it.isNotBlank() } ?: saveError?.takeIf { it.isNotBlank() }
 
     val displayedCodText = if (codManualOverride) codAmountText else DateKeyUtils.formatQty(liveBreakdown.payableCod)
     val displayedConditionText = if (conditionManualOverride) conditionAmountText else DateKeyUtils.formatQty(liveBreakdown.payableCod)
@@ -878,14 +899,14 @@ fun SubmitProductionToDeliverySheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            if (!validationError.isNullOrBlank()) {
+            if (!displayedError.isNullOrBlank()) {
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer,
                     shape = MaterialTheme.shapes.small,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = validationError.orEmpty(),
+                        text = displayedError,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.padding(10.dp)
@@ -896,7 +917,7 @@ fun SubmitProductionToDeliverySheet(
             if (batch.items.isNotEmpty()) {
                 Text("Produced Quantity per Item", style = MaterialTheme.typography.labelLarge)
                 batch.items.forEachIndexed { index, item ->
-                    val itemProd = itemQtyTexts.getOrNull(index)?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                    val itemProd = DateKeyUtils.parseNumber(itemQtyTexts.getOrNull(index) ?: "")?.coerceAtLeast(0.0) ?: 0.0
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1074,6 +1095,23 @@ fun SubmitProductionToDeliverySheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
+            if (!displayedError.isNullOrBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("submit_delivery_error_banner")
+                ) {
+                    Text(
+                        text = displayedError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+
             Row(
                 horizontalArrangement = Arrangement.End,
                 modifier = Modifier
@@ -1089,7 +1127,7 @@ fun SubmitProductionToDeliverySheet(
                     onClick = {
                         val updatedItems = if (batch.items.isNotEmpty()) {
                             batch.items.mapIndexed { idx, line ->
-                                val qty = itemQtyTexts.getOrNull(idx)?.toDoubleOrNull() ?: -1.0
+                                val qty = DateKeyUtils.parseNumber(itemQtyTexts.getOrNull(idx) ?: "") ?: -1.0
                                 if (qty < 0.0) {
                                     validationError = "Enter valid produced quantity for ${line.itemName}."
                                     return@Button
@@ -1101,17 +1139,17 @@ fun SubmitProductionToDeliverySheet(
                         val totalProduced = if (updatedItems.isNotEmpty()) {
                             updatedItems.sumOf { it.producedQty }
                         } else {
-                            singleProducedText.toDoubleOrNull() ?: -1.0
+                            DateKeyUtils.parseNumber(singleProducedText) ?: -1.0
                         }
 
                         val breakdown = ProductionPriceCalculator.calculate(batch, totalProduced, updatedItems)
-                        val cod = (if (codManualOverride) codAmountText.toDoubleOrNull() else breakdown.payableCod) ?: 0.0
+                        val cod = (if (codManualOverride) DateKeyUtils.parseNumber(codAmountText) else breakdown.payableCod) ?: 0.0
                         val condAmt = if (conditionEnabled) {
-                            (if (conditionManualOverride) conditionAmountText.toDoubleOrNull() else breakdown.payableCod) ?: -1.0
+                            (if (conditionManualOverride) DateKeyUtils.parseNumber(conditionAmountText) else breakdown.payableCod) ?: -1.0
                         } else {
                             0.0
                         }
-                        val fee = deliveryFeeText.toDoubleOrNull() ?: 0.0
+                        val fee = DateKeyUtils.parseNumber(deliveryFeeText) ?: 0.0
 
                         when {
                             totalProduced <= 0.0 || totalProduced > 1_000_000.0 ->
@@ -1173,6 +1211,7 @@ fun SubmitProductionToDeliverySheet(
 fun DeliveryEditorSheet(
     existingDelivery: DeliveryRecord,
     isSaving: Boolean,
+    saveError: String? = null,
     onDismiss: () -> Unit,
     onSave: (
         customerName: String,
@@ -1218,6 +1257,7 @@ fun DeliveryEditorSheet(
     var notes by remember(existingDelivery) { mutableStateOf(existingDelivery.notes) }
     var status by remember(existingDelivery) { mutableStateOf(existingDelivery.deliveryStatus) }
     var validationError by remember { mutableStateOf<String?>(null) }
+    val displayedError = validationError?.takeIf { it.isNotBlank() } ?: saveError?.takeIf { it.isNotBlank() }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1237,14 +1277,14 @@ fun DeliveryEditorSheet(
                 style = MaterialTheme.typography.headlineSmall
             )
 
-            if (!validationError.isNullOrBlank()) {
+            if (!displayedError.isNullOrBlank()) {
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer,
                     shape = MaterialTheme.shapes.small,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = validationError.orEmpty(),
+                        text = displayedError,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.padding(10.dp)
@@ -1332,6 +1372,23 @@ fun DeliveryEditorSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
+            if (!displayedError.isNullOrBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("delivery_error_banner")
+                ) {
+                    Text(
+                        text = displayedError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+
             Row(
                 horizontalArrangement = Arrangement.End,
                 modifier = Modifier
@@ -1345,9 +1402,9 @@ fun DeliveryEditorSheet(
                 Button(
                     enabled = !isSaving,
                     onClick = {
-                        val cod = codAmountText.toDoubleOrNull() ?: 0.0
-                        val condAmt = if (conditionEnabled) (conditionAmountText.toDoubleOrNull() ?: -1.0) else 0.0
-                        val fee = deliveryFeeText.toDoubleOrNull() ?: 0.0
+                        val cod = DateKeyUtils.parseNumber(codAmountText) ?: 0.0
+                        val condAmt = if (conditionEnabled) (DateKeyUtils.parseNumber(conditionAmountText) ?: -1.0) else 0.0
+                        val fee = DateKeyUtils.parseNumber(deliveryFeeText) ?: 0.0
                         when {
                             customerName.isBlank() -> validationError = "Please enter recipient name."
                             itemsSummary.isBlank() -> validationError = "Please enter items summary."
