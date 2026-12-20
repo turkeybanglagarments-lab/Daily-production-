@@ -21,11 +21,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Fingerprint
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -75,6 +77,8 @@ import com.example.ui.theme.GlassNavySurface
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.NeonBlue
 import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.NeonRose
+import com.example.ui.theme.PrestigeGold
 import com.example.ui.theme.StatusDangerBg
 import com.example.ui.theme.StatusDangerFg
 import com.example.ui.theme.StatusInfoBg
@@ -90,6 +94,8 @@ import com.example.ui.theme.TextNebulaMuted
 fun DailyOpsTopHeader(
     userEmail: String?,
     userName: String?,
+    unreadNotificationsCount: Int = 0,
+    onOpenNotifications: () -> Unit = {},
     onOpenReports: () -> Unit,
     onOpenAiHub: () -> Unit,
     onOpenSecurityVault: () -> Unit,
@@ -101,19 +107,22 @@ fun DailyOpsTopHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
                     text = "DailyOps",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = TextIcePrimary
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextIcePrimary,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Surface(
                     shape = RoundedCornerShape(100.dp),
@@ -124,8 +133,10 @@ fun DailyOpsTopHeader(
                     Text(
                         text = "v${BuildConfig.VERSION_NAME}",
                         style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
                             .testTag("app_version_badge")
                     )
                 }
@@ -141,8 +152,71 @@ fun DailyOpsTopHeader(
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
+            horizontalArrangement = Arrangement.spacedBy(0.dp)
         ) {
+            // Delivery Notifications Bell IconButton (48dp touch target)
+            IconButton(
+                onClick = onOpenNotifications,
+                modifier = Modifier.testTag("header_notifications_button")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.linearGradient(
+                                    if (unreadNotificationsCount > 0) {
+                                        listOf(PrestigeGold.copy(0.26f), NeonRose.copy(0.24f))
+                                    } else {
+                                        listOf(NeonCyan.copy(0.18f), NeonBlue.copy(0.18f))
+                                    }
+                                )
+                            )
+                            .border(
+                                1.dp,
+                                if (unreadNotificationsCount > 0) PrestigeGold.copy(alpha = 0.85f)
+                                else NeonCyan.copy(alpha = 0.5f),
+                                CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (unreadNotificationsCount > 0) {
+                                Icons.Filled.NotificationsActive
+                            } else {
+                                Icons.Outlined.Notifications
+                            },
+                            contentDescription = if (unreadNotificationsCount > 0) {
+                                "Open Delivery Notifications ($unreadNotificationsCount active)"
+                            } else {
+                                "Open Delivery Notifications"
+                            },
+                            tint = if (unreadNotificationsCount > 0) PrestigeGold else NeonCyan,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    if (unreadNotificationsCount > 0) {
+                        Surface(
+                            shape = CircleShape,
+                            color = NeonRose,
+                            border = BorderStroke(1.dp, CosmicNavySurface),
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .testTag("header_notifications_badge")
+                        ) {
+                            Text(
+                                text = if (unreadNotificationsCount > 9) "9+" else unreadNotificationsCount.toString(),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = TextIcePrimary,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 0.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             // Reports & Export Hub IconButton (48dp touch target)
             IconButton(
                 onClick = onOpenReports,
@@ -150,7 +224,7 @@ fun DailyOpsTopHeader(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(34.dp)
                         .clip(CircleShape)
                         .background(
                             Brush.linearGradient(
@@ -164,7 +238,7 @@ fun DailyOpsTopHeader(
                         imageVector = Icons.Outlined.Assessment,
                         contentDescription = "Open Reports & Export",
                         tint = NeonCyan,
-                        modifier = Modifier.size(19.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
@@ -172,24 +246,26 @@ fun DailyOpsTopHeader(
             // AI Tools Hub Quick Trigger (48dp touch target)
             Surface(
                 onClick = onOpenAiHub,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = CyberPurple.copy(alpha = 0.24f),
                 border = BorderStroke(
                     1.dp,
                     Brush.linearGradient(listOf(NeonCyan.copy(0.75f), CyberPurple.copy(0.85f)))
                 ),
-                modifier = Modifier.testTag("header_ai_hub_button")
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("header_ai_hub_button")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.AutoAwesome,
                         contentDescription = "Open AI Tools Hub",
                         tint = NeonCyan,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                     Text(
                         text = "AI",
@@ -207,7 +283,7 @@ fun DailyOpsTopHeader(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(34.dp)
                         .clip(CircleShape)
                         .background(
                             Brush.linearGradient(
@@ -221,7 +297,7 @@ fun DailyOpsTopHeader(
                         imageVector = Icons.Outlined.Fingerprint,
                         contentDescription = "Open 3D Security Vault",
                         tint = NeonCyan,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
@@ -234,7 +310,7 @@ fun DailyOpsTopHeader(
                     imageVector = Icons.AutoMirrored.Outlined.Logout,
                     contentDescription = "Sign out",
                     tint = TextNebulaMuted,
-                    modifier = Modifier.size(21.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
         }

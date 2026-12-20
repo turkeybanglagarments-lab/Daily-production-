@@ -12,6 +12,7 @@ import com.example.data.model.DateKeyUtils
 import com.example.data.model.DeliveryMedia
 import com.example.data.model.DeliveryRecord
 import com.example.data.model.DeliveryStatus
+import com.example.data.model.ItemCatalogUtils
 import com.example.data.model.ItemPreviousDueInfo
 import com.example.data.model.OrderLineItem
 import com.example.data.model.OrderStatus
@@ -21,7 +22,10 @@ import com.example.data.model.ProductionBatch
 import com.example.data.model.ProductionLineItem
 import com.example.data.model.ProductionPriceCalculator
 import com.example.data.model.ProductionStatus
+import com.example.data.model.SavedItem
 import com.example.data.repository.DailyOpsRepository
+import com.example.notifications.DeliveryReminderCalculator
+import com.example.notifications.DeliveryReminderItem
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -55,7 +59,9 @@ data class DailyOpsDashboardUi(
     val allProductions: List<ProductionBatch> = emptyList(),
     val allDeliveries: List<DeliveryRecord> = emptyList(),
     val allCustomers: List<CustomerProfile> = emptyList(),
+    val savedItems: List<SavedItem> = emptyList(),
     val customerPrevDueMap: Map<String, CustomerProductionDueSummary> = emptyMap(),
+    val deliveryReminders: List<DeliveryReminderItem> = emptyList(),
     val summary: DailySummary = DailySummary()
 )
 
@@ -110,6 +116,23 @@ class DailyOpsViewModel(
             else -> fallback
         }
     }
+
+    val savedItemsState: StateFlow<UiState<List<SavedItem>>> = repository.observeSavedItems(currentUserId)
+        .map<List<SavedItem>, UiState<List<SavedItem>>> { UiState.Success(it) }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            val rootError = firestoreError ?: error
+            Log.w(TAG, "Error observing saved items", rootError)
+            emit(UiState.Error(rootError.localizedMessage ?: "Failed to load saved items"))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = UiState.Loading
+        )
 
     val customersState: StateFlow<UiState<List<CustomerProfile>>> = repository.observeCustomers(currentUserId)
         .map<List<CustomerProfile>, UiState<List<CustomerProfile>>> { UiState.Success(it) }
@@ -184,10 +207,11 @@ class DailyOpsViewModel(
         productionsState,
         deliveriesState,
         customersState,
-        combine(_selectedDateKey, _showAllDates, _searchQuery) { date, allDates, query ->
-            Triple(date, allDates, query)
+        combine(savedItemsState, _selectedDateKey, _showAllDates, _searchQuery) { itemsUi, date, allDates, query ->
+            Pair(itemsUi, Triple(date, allDates, query))
         }
-    ) { ordersUi, prodUi, delivUi, custUi, filterTriple ->
+    ) { ordersUi, prodUi, delivUi, custUi, tailPair ->
+        val (itemsUi, filterTriple) = tailPair
         val (dateKey, allDates, rawQuery) = filterTriple
         val query = rawQuery.trim().lowercase()
 
@@ -205,6 +229,12 @@ class DailyOpsViewModel(
             val allProds = (prodUi as? UiState.Success)?.data.orEmpty()
             val allDelivs = (delivUi as? UiState.Success)?.data.orEmpty()
             val allCustomers = (custUi as? UiState.Success)?.data.orEmpty()
+            val catalogItems = (itemsUi as? UiState.Success)?.data.orEmpty()
+            val mergedSavedItems = mergeSavedCatalogItems(
+                catalogItems = catalogItems,
+                allOrders = allOrders,
+                allProds = allProds
+            )
 
             val dateOrders = if (allDates) allOrders else allOrders.filter { it.dateKey == dateKey }
             val dateProds = if (allDates) allProds else allProds.filter { it.dateKey == dateKey }
@@ -272,6 +302,10 @@ class DailyOpsViewModel(
                 allProds = allProds,
                 allDelivs = allDelivs
             )
+            val deliveryReminders = DeliveryReminderCalculator.computeReminders(
+                orders = allOrders,
+                deliveries = allDelivs
+            )
 
             UiState.Success(
                 DailyOpsDashboardUi(
@@ -286,7 +320,9 @@ class DailyOpsViewModel(
                     allProductions = allProds,
                     allDeliveries = allDelivs,
                     allCustomers = allCustomers,
+                    savedItems = mergedSavedItems,
                     customerPrevDueMap = customerPrevDueMap,
+                    deliveryReminders = deliveryReminders,
                     summary = summary
                 )
             )
@@ -364,6 +400,23 @@ class DailyOpsViewModel(
         }
     }
 
+    fun saveItemToCatalog(name: String, unit: String, unitPrice: Double) {
+        val cleanName = ItemCatalogUtils.normalizeItemName(name)
+        if (cleanName.isEmpty()) return
+        viewModelScope.launch {
+            val result = repository.saveItemToCatalog(
+                userId = currentUserId,
+                name = cleanName,
+                unit = unit,
+                unitPrice = unitPrice,
+                onDelayedFailure = handleDelayedWriteError("saving item")
+            )
+            result.onFailure { err ->
+                Log.w(TAG, "Failed saving item to catalog", err)
+            }
+        }
+    }
+
     // --- Customer Orders ---
 
     fun saveOrder(
@@ -376,6 +429,7 @@ class DailyOpsViewModel(
         totalAmount: Double,
         paidAmount: Double,
         deliveryAddress: String,
+        estimatedDeliveryDate: String,
         notes: String,
         status: OrderStatus,
         paymentStatus: PaymentStatus,
@@ -387,6 +441,11 @@ class DailyOpsViewModel(
             _syncAlert.value = null
             _isSaving.value = true
             val normalizedDate = DateKeyUtils.normalizeDateKey(dateKey) ?: dateKey.trim()
+            val normalizedEstDate = if (estimatedDeliveryDate.isBlank()) {
+                ""
+            } else {
+                DateKeyUtils.normalizeDateKey(estimatedDeliveryDate) ?: estimatedDeliveryDate.trim()
+            }
             val result = repository.saveOrder(
                 userId = currentUserId,
                 existingOrderId = existingOrder?.id?.takeIf { it.isNotBlank() },
@@ -399,6 +458,7 @@ class DailyOpsViewModel(
                 totalAmount = totalAmount,
                 paidAmount = paidAmount,
                 deliveryAddress = deliveryAddress,
+                estimatedDeliveryDate = normalizedEstDate,
                 notes = notes,
                 status = status,
                 paymentStatus = paymentStatus,
@@ -1000,6 +1060,74 @@ class DailyOpsViewModel(
             }
         }
         return result
+    }
+
+    private fun mergeSavedCatalogItems(
+        catalogItems: List<SavedItem>,
+        allOrders: List<CustomerOrder>,
+        allProds: List<ProductionBatch>
+    ): List<SavedItem> {
+        val byKey = linkedMapOf<String, SavedItem>()
+        allOrders.asReversed().forEach { order ->
+            order.effectiveItems.forEach { line ->
+                val cleanName = ItemCatalogUtils.normalizeItemName(line.itemName)
+                if (cleanName.isNotEmpty()) {
+                    val key = cleanName.lowercase()
+                    byKey[key] = SavedItem(
+                        id = ItemCatalogUtils.catalogDocId(cleanName),
+                        userId = currentUserId,
+                        name = cleanName,
+                        nameLower = key,
+                        unit = line.unit.trim().ifBlank { "pcs" }.take(20),
+                        unitPrice = line.unitPrice.coerceAtLeast(0.0)
+                    )
+                }
+            }
+        }
+        allProds.asReversed().forEach { batch ->
+            if (batch.items.isNotEmpty()) {
+                batch.items.forEach { line ->
+                    val cleanName = ItemCatalogUtils.normalizeItemName(line.itemName)
+                    if (cleanName.isNotEmpty()) {
+                        val key = cleanName.lowercase()
+                        byKey.putIfAbsent(
+                            key,
+                            SavedItem(
+                                id = ItemCatalogUtils.catalogDocId(cleanName),
+                                userId = currentUserId,
+                                name = cleanName,
+                                nameLower = key,
+                                unit = line.unit.trim().ifBlank { "pcs" }.take(20),
+                                unitPrice = line.unitPrice.coerceAtLeast(0.0)
+                            )
+                        )
+                    }
+                }
+            } else if (batch.productName.isNotBlank() && !batch.productName.contains("(+")) {
+                val cleanName = ItemCatalogUtils.normalizeItemName(batch.productName)
+                if (cleanName.isNotEmpty()) {
+                    val key = cleanName.lowercase()
+                    byKey.putIfAbsent(
+                        key,
+                        SavedItem(
+                            id = ItemCatalogUtils.catalogDocId(cleanName),
+                            userId = currentUserId,
+                            name = cleanName,
+                            nameLower = key,
+                            unit = batch.unit.trim().ifBlank { "pcs" }.take(20),
+                            unitPrice = batch.unitPrice.coerceAtLeast(0.0)
+                        )
+                    )
+                }
+            }
+        }
+        catalogItems.forEach { item ->
+            val cleanName = ItemCatalogUtils.normalizeItemName(item.name)
+            if (cleanName.isNotEmpty()) {
+                byKey[cleanName.lowercase()] = item.copy(name = cleanName, nameLower = cleanName.lowercase())
+            }
+        }
+        return byKey.values.sortedBy { it.name.lowercase() }
     }
 
     private companion object {

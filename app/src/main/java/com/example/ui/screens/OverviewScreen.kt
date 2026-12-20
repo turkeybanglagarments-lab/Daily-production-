@@ -404,6 +404,16 @@ fun OverviewScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                if (order.estimatedDeliveryDate.isNotBlank()) {
+                                    Text(
+                                        text = "Est. Delivery: ${DateKeyUtils.formatDisplay(order.estimatedDeliveryDate)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = PrestigeGold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     StatusBadge(order.orderStatus.label, bg, fg)

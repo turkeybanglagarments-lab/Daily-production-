@@ -31,6 +31,20 @@ function validCustomerPayload(uid, overrides = {}) {
   };
 }
 
+function validSavedItemPayload(uid, overrides = {}) {
+  const now = new Date(Date.now() - 2000);
+  return {
+    userId: uid,
+    name: "Artisan Bakery Box",
+    nameLower: "artisan bakery box",
+    unit: "box",
+    unitPrice: 120,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
 function validOrderPayload(uid, overrides = {}) {
   const now = new Date(Date.now() - 2000);
   return {
@@ -62,6 +76,7 @@ function validOrderPayload(uid, overrides = {}) {
     totalAmount: 3000,
     paidAmount: 1000,
     deliveryAddress: "House 12, Road 4, Banani",
+    estimatedDeliveryDate: "2026-12-22",
     notes: "Morning batch",
     status: "PENDING",
     paymentStatus: "PARTIAL",
@@ -80,6 +95,7 @@ function validProductionPayload(uid, overrides = {}) {
     customerName: "Rahim Traders",
     customerPhone: "01711000111",
     deliveryAddress: "House 12, Road 4, Banani",
+    estimatedDeliveryDate: "2026-12-22",
     codAmount: 2000,
     unitPrice: 120,
     orderTotalAmount: 3000,
@@ -173,6 +189,7 @@ beforeEach(async () => {
 test("Unauthenticated access is denied across customers, orders, productions, and deliveries", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
   await assertFails(unauthDb.collection(`users/${ALICE_UID}/customers`).get());
+  await assertFails(unauthDb.collection(`users/${ALICE_UID}/items`).get());
   await assertFails(unauthDb.collection(`users/${ALICE_UID}/orders`).get());
   await assertFails(unauthDb.collection(`users/${ALICE_UID}/productions`).get());
   await assertFails(unauthDb.collection(`users/${ALICE_UID}/deliveries`).get());
@@ -180,14 +197,18 @@ test("Unauthenticated access is denied across customers, orders, productions, an
     unauthDb.doc(`users/${ALICE_UID}/customers/cust_1`).set(validCustomerPayload(ALICE_UID))
   );
   await assertFails(
+    unauthDb.doc(`users/${ALICE_UID}/items/item_1`).set(validSavedItemPayload(ALICE_UID))
+  );
+  await assertFails(
     unauthDb.doc(`users/${ALICE_UID}/orders/order_1`).set(validOrderPayload(ALICE_UID))
   );
 });
 
-test("Cross-user isolation: Bob cannot read or write Alice's customers, orders, productions, or deliveries", async () => {
+test("Cross-user isolation: Bob cannot read or write Alice's customers, items, orders, productions, or deliveries", async () => {
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
     await db.doc(`users/${ALICE_UID}/customers/c1`).set(validCustomerPayload(ALICE_UID));
+    await db.doc(`users/${ALICE_UID}/items/item_1`).set(validSavedItemPayload(ALICE_UID));
     await db.doc(`users/${ALICE_UID}/orders/o1`).set(validOrderPayload(ALICE_UID));
     await db.doc(`users/${ALICE_UID}/productions/p1`).set(validProductionPayload(ALICE_UID));
     await db.doc(`users/${ALICE_UID}/deliveries/d1`).set(validDeliveryPayload(ALICE_UID));
@@ -198,6 +219,11 @@ test("Cross-user isolation: Bob cannot read or write Alice's customers, orders, 
   await assertFails(bobDb.doc(`users/${ALICE_UID}/customers/c1`).get());
   await assertFails(
     bobDb.doc(`users/${ALICE_UID}/customers/c1`).set(validCustomerPayload(BOB_UID))
+  );
+  await assertFails(bobDb.collection(`users/${ALICE_UID}/items`).get());
+  await assertFails(bobDb.doc(`users/${ALICE_UID}/items/item_1`).get());
+  await assertFails(
+    bobDb.doc(`users/${ALICE_UID}/items/item_1`).update({ unitPrice: 99, updatedAt: new Date(Date.now() - 500) })
   );
   await assertFails(bobDb.collection(`users/${ALICE_UID}/orders`).get());
   await assertFails(bobDb.doc(`users/${ALICE_UID}/orders/o1`).get());
@@ -229,6 +255,25 @@ test("Owner customer & multi-item order CRUD: valid Kotlin-aligned payloads succ
     aliceDb.doc(`users/${ALICE_UID}/customers/cust_bad`).set(validCustomerPayload(ALICE_UID, { name: "" }))
   );
 
+  // Saved item catalog create, update, list & invalid rejection
+  const itemRef = aliceDb.doc(`users/${ALICE_UID}/items/item_artisan_1`);
+  await assertSucceeds(itemRef.set(validSavedItemPayload(ALICE_UID)));
+  await assertSucceeds(aliceDb.collection(`users/${ALICE_UID}/items`).get());
+  await assertSucceeds(
+    itemRef.update({
+      name: "Artisan Bakery Box",
+      nameLower: "artisan bakery box",
+      unit: "pcs",
+      unitPrice: 135,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/items/item_bad`).set(
+      validSavedItemPayload(ALICE_UID, { name: "", unitPrice: -5 })
+    )
+  );
+
   // Create multi-item partial-paid order + auto-linked production in batch
   const batch = aliceDb.batch();
   batch.set(orderRef, validOrderPayload(ALICE_UID));
@@ -246,6 +291,41 @@ test("Owner customer & multi-item order CRUD: valid Kotlin-aligned payloads succ
       paymentStatus: "PARTIAL",
       paidAmount: 1500,
       updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Empty estimatedDeliveryDate is allowed; invalid format is rejected
+  await assertSucceeds(
+    aliceDb.doc(`users/${ALICE_UID}/orders/order_no_est`).set(
+      validOrderPayload(ALICE_UID, { estimatedDeliveryDate: "" })
+    )
+  );
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/orders/order_bad_est`).set(
+      validOrderPayload(ALICE_UID, { estimatedDeliveryDate: "2026/12/22" })
+    )
+  );
+
+  // Full order update with new estimatedDeliveryDate succeeds
+  await assertSucceeds(
+    orderRef.update({
+      dateKey: "2026-12-18",
+      customerId: "cust_1",
+      customerName: "Rahim Traders",
+      customerPhone: "01711000111",
+      itemName: "Artisan Bakery Box (+1 more)",
+      items: validOrderPayload(ALICE_UID).items,
+      quantity: 25,
+      unit: "box",
+      unitPrice: 120,
+      totalAmount: 3000,
+      paidAmount: 1500,
+      deliveryAddress: "House 12, Road 4, Banani",
+      estimatedDeliveryDate: "2026-12-25",
+      notes: "Morning batch",
+      status: "READY",
+      paymentStatus: "PARTIAL",
+      updatedAt: new Date(Date.now() - 400),
     })
   );
 

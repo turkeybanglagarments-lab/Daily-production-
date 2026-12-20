@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">DailyOps</string>
+    <string name="delivery_reminder_channel_name">Delivery Reminders</string>
+    <string name="delivery_reminder_channel_desc">Alerts sent 1 day before an order\'s estimated delivery date</string>
 </resources>

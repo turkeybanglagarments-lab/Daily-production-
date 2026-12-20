@@ -1,6 +1,7 @@
 package com.example.ui.sheets
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -20,6 +22,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.PersonSearch
 import androidx.compose.material3.Button
@@ -60,9 +64,11 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.CustomerOrder
 import com.example.data.model.CustomerProfile
 import com.example.data.model.DateKeyUtils
+import com.example.data.model.ItemCatalogUtils
 import com.example.data.model.OrderLineItem
 import com.example.data.model.OrderStatus
 import com.example.data.model.PaymentStatus
+import com.example.data.model.SavedItem
 import com.example.ui.theme.JetBrainsMonoFamily
 
 val COMMON_UNITS = listOf("pcs", "kg", "box", "pack", "L", "dozen")
@@ -77,16 +83,23 @@ val BUSINESS_TYPES = listOf(
     "Online Shop"
 )
 
+private enum class OrderDatePickerTarget {
+    ORDER_DATE,
+    EST_DELIVERY_DATE
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OrderEditorSheet(
     existingOrder: CustomerOrder?,
     prefillCustomer: CustomerProfile?,
     savedCustomers: List<CustomerProfile>,
+    savedItems: List<SavedItem>,
     defaultDateKey: String,
     isSaving: Boolean,
     saveError: String? = null,
     onDismiss: () -> Unit,
+    onSaveItemToCatalog: (name: String, unit: String, unitPrice: Double) -> Unit,
     onSave: (
         dateKey: String,
         customerId: String,
@@ -96,6 +109,7 @@ fun OrderEditorSheet(
         totalAmount: Double,
         paidAmount: Double,
         deliveryAddress: String,
+        estimatedDeliveryDate: String,
         notes: String,
         status: OrderStatus,
         paymentStatus: PaymentStatus,
@@ -138,6 +152,11 @@ fun OrderEditorSheet(
     var draftQtyText by remember { mutableStateOf("1") }
     var draftUnit by remember { mutableStateOf("pcs") }
     var draftUnitPriceText by remember { mutableStateOf("0") }
+    var suppressSuggestionsForName by remember { mutableStateOf<String?>(null) }
+
+    val matchedItemSuggestions = remember(draftItemName, savedItems) {
+        ItemCatalogUtils.filterByFirstWordPrefix(savedItems, draftItemName)
+    }
 
     var paymentStatus by remember(existingOrder) {
         mutableStateOf(existingOrder?.paymentState ?: PaymentStatus.UNPAID)
@@ -154,7 +173,10 @@ fun OrderEditorSheet(
         mutableStateOf(existingOrder?.orderStatus ?: OrderStatus.PENDING)
     }
     var notes by remember(existingOrder) { mutableStateOf(existingOrder?.notes ?: "") }
-    var showDatePicker by remember { mutableStateOf(false) }
+    var estimatedDeliveryDate by remember(existingOrder) {
+        mutableStateOf(existingOrder?.estimatedDeliveryDate ?: "")
+    }
+    var activeDatePicker by remember { mutableStateOf<OrderDatePickerTarget?>(null) }
     var validationError by remember { mutableStateOf<String?>(null) }
 
     val displayedError = validationError?.takeIf { it.isNotBlank() } ?: saveError?.takeIf { it.isNotBlank() }
@@ -197,18 +219,22 @@ fun OrderEditorSheet(
             }
             else -> {
                 validationError = null
+                val finalName = ItemCatalogUtils.normalizeItemName(cleanName)
+                val finalUnit = draftUnit.trim().ifBlank { "pcs" }.take(20)
                 orderItems.add(
                     OrderLineItem(
-                        itemName = cleanName.take(100),
+                        itemName = finalName,
                         quantity = qty,
-                        unit = draftUnit.trim().ifBlank { "pcs" }.take(20),
+                        unit = finalUnit,
                         unitPrice = price,
                         lineTotal = qty * price
                     )
                 )
+                onSaveItemToCatalog(finalName, finalUnit, price)
                 draftItemName = ""
                 draftQtyText = "1"
                 draftUnitPriceText = "0"
+                suppressSuggestionsForName = null
                 true
             }
         }
@@ -396,7 +422,7 @@ fun OrderEditorSheet(
                     singleLine = true,
                     trailingIcon = {
                         if (!isCancelled) {
-                            IconButton(onClick = { showDatePicker = true }) {
+                            IconButton(onClick = { activeDatePicker = OrderDatePickerTarget.ORDER_DATE }) {
                                 Icon(
                                     imageVector = Icons.Outlined.CalendarMonth,
                                     contentDescription = "Pick order date"
@@ -440,14 +466,99 @@ fun OrderEditorSheet(
 
             OutlinedTextField(
                 value = draftItemName,
-                onValueChange = { draftItemName = it.take(100) },
+                onValueChange = {
+                    val next = it.take(100)
+                    draftItemName = next
+                    if (suppressSuggestionsForName != next) {
+                        suppressSuggestionsForName = null
+                    }
+                },
                 label = { Text("Item / Product Name *") },
+                supportingText = if (!isCancelled && savedItems.isNotEmpty() && draftItemName.isBlank()) {
+                    { Text("Type 1st letter to pick from ${savedItems.size} saved items") }
+                } else {
+                    null
+                },
                 enabled = !isCancelled,
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("order_item_name_input")
             )
+
+            if (!isCancelled &&
+                draftItemName.trim().isNotEmpty() &&
+                draftItemName != suppressSuggestionsForName &&
+                matchedItemSuggestions.isNotEmpty()
+            ) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("order_item_suggestions_card")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Text(
+                            text = "Saved Items (${matchedItemSuggestions.size}) — Tap to select",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        matchedItemSuggestions.forEachIndexed { idx, suggestion ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable {
+                                        draftItemName = suggestion.name
+                                        draftUnit = suggestion.unit.ifBlank { "pcs" }
+                                        draftUnitPriceText = DateKeyUtils.formatQty(suggestion.unitPrice)
+                                        suppressSuggestionsForName = suggestion.name
+                                        validationError = null
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    .testTag("item_suggestion_row_${idx}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = suggestion.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${suggestion.unit} • ${DateKeyUtils.formatCurrency(suggestion.unitPrice)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Icon(
+                                    imageVector = Icons.Outlined.CheckCircle,
+                                    contentDescription = "Select ${suggestion.name}",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            if (idx < matchedItemSuggestions.lastIndex) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            }
+                        }
+                    }
+                }
+            }
 
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -700,6 +811,79 @@ fun OrderEditorSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
+            val estPreviewFormatted = DateKeyUtils.normalizeDateKey(estimatedDeliveryDate)
+                ?.let { DateKeyUtils.formatDisplay(it) }
+            OutlinedTextField(
+                value = estimatedDeliveryDate,
+                onValueChange = { estimatedDeliveryDate = it.take(10) },
+                label = { Text("Estimate Delivery Date (YYYY-MM-DD)") },
+                placeholder = { Text("Optional • Select from calendar") },
+                supportingText = if (!estPreviewFormatted.isNullOrBlank()) {
+                    { Text(estPreviewFormatted) }
+                } else {
+                    null
+                },
+                enabled = !isCancelled,
+                singleLine = true,
+                trailingIcon = {
+                    if (!isCancelled) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (estimatedDeliveryDate.isNotBlank()) {
+                                IconButton(onClick = { estimatedDeliveryDate = "" }) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = "Clear estimate delivery date"
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { activeDatePicker = OrderDatePickerTarget.EST_DELIVERY_DATE },
+                                modifier = Modifier.testTag("order_est_delivery_date_picker_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.CalendarMonth,
+                                    contentDescription = "Pick estimate delivery date"
+                                )
+                            }
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("order_est_delivery_date_input")
+            )
+
+            if (!isCancelled) {
+                val baseDateKey = DateKeyUtils.normalizeDateKey(dateKey) ?: defaultDateKey
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    listOf(
+                        "Same Day" to 0,
+                        "+1 Day" to 1,
+                        "+2 Days" to 2,
+                        "+3 Days" to 3,
+                        "+7 Days" to 7
+                    ).forEach { (label, offset) ->
+                        val targetKey = DateKeyUtils.shiftDays(baseDateKey, offset)
+                        FilterChip(
+                            selected = DateKeyUtils.normalizeDateKey(estimatedDeliveryDate) == targetKey,
+                            onClick = {
+                                estimatedDeliveryDate = if (DateKeyUtils.normalizeDateKey(estimatedDeliveryDate) == targetKey) {
+                                    ""
+                                } else {
+                                    targetKey
+                                }
+                            },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+            }
+
             if (!displayedError.isNullOrBlank()) {
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer,
@@ -751,17 +935,25 @@ fun OrderEditorSheet(
                         val finalTotal = finalItems.sumOf { it.lineTotal }
                         val partialPaid = DateKeyUtils.parseNumber(paidAmountText)
                         val normalizedDate = DateKeyUtils.normalizeDateKey(dateKey)
+                        val normalizedEstDelivery = if (estimatedDeliveryDate.isBlank()) {
+                            ""
+                        } else {
+                            DateKeyUtils.normalizeDateKey(estimatedDeliveryDate)
+                        }
 
                         when {
                             customerName.isBlank() -> validationError = "Please enter or select a customer name."
                             finalItems.isEmpty() -> validationError = "Please add at least one item to the order."
                             normalizedDate == null ->
                                 validationError = "Date must match YYYY-MM-DD."
+                            normalizedEstDelivery == null ->
+                                validationError = "Estimate Delivery Date must match YYYY-MM-DD."
                             paymentStatus == PaymentStatus.PARTIAL && (partialPaid == null || partialPaid <= 0.0 || partialPaid > finalTotal) ->
                                 validationError = "Enter a valid partial paid amount between 1 and ${DateKeyUtils.formatCurrency(finalTotal)}."
                             else -> {
                                 validationError = null
                                 dateKey = normalizedDate
+                                estimatedDeliveryDate = normalizedEstDelivery
                                 val resolvedPaid = when (paymentStatus) {
                                     PaymentStatus.PAID -> finalTotal
                                     PaymentStatus.UNPAID -> 0.0
@@ -776,6 +968,7 @@ fun OrderEditorSheet(
                                     finalTotal,
                                     resolvedPaid,
                                     deliveryAddress,
+                                    normalizedEstDelivery,
                                     notes,
                                     status,
                                     paymentStatus,
@@ -796,26 +989,35 @@ fun OrderEditorSheet(
         }
     }
 
-    if (showDatePicker) {
+    val pickerTarget = activeDatePicker
+    if (pickerTarget != null) {
+        val initialKey = when (pickerTarget) {
+            OrderDatePickerTarget.ORDER_DATE -> dateKey
+            OrderDatePickerTarget.EST_DELIVERY_DATE -> estimatedDeliveryDate.ifBlank { dateKey }
+        }
         val pickerState = rememberDatePickerState(
-            initialSelectedDateMillis = DateKeyUtils.toUtcMillis(dateKey)
+            initialSelectedDateMillis = DateKeyUtils.toUtcMillis(initialKey)
         )
         DatePickerDialog(
-            onDismissRequest = { showDatePicker = false },
+            onDismissRequest = { activeDatePicker = null },
             confirmButton = {
                 TextButton(
                     onClick = {
                         pickerState.selectedDateMillis?.let { millis ->
-                            dateKey = DateKeyUtils.fromUtcMillis(millis)
+                            val picked = DateKeyUtils.fromUtcMillis(millis)
+                            when (pickerTarget) {
+                                OrderDatePickerTarget.ORDER_DATE -> dateKey = picked
+                                OrderDatePickerTarget.EST_DELIVERY_DATE -> estimatedDeliveryDate = picked
+                            }
                         }
-                        showDatePicker = false
+                        activeDatePicker = null
                     }
                 ) {
                     Text("Select")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDatePicker = false }) {
+                TextButton(onClick = { activeDatePicker = null }) {
                     Text("Cancel")
                 }
             }

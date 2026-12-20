@@ -425,6 +425,14 @@ private fun ProductionBatchCard(
                                 )
                             }
                         }
+                        if (batch.estimatedDeliveryDate.isNotBlank()) {
+                            Text(
+                                text = "Est. Delivery: ${DateKeyUtils.formatDisplay(batch.estimatedDeliveryDate)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFamily,
+                                color = PrestigeGold
+                            )
+                        }
                     }
                 }
             }

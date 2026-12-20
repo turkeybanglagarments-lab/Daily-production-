@@ -5,6 +5,7 @@ import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -84,6 +85,19 @@ data class CustomerProfile(
 
 @Keep
 @IgnoreExtraProperties
+data class SavedItem(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val name: String = "",
+    val nameLower: String = "",
+    val unit: String = "pcs",
+    val unitPrice: Double = 0.0,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
 data class OrderLineItem(
     val itemName: String = "",
     val quantity: Double = 1.0,
@@ -119,6 +133,7 @@ data class CustomerOrder(
     val totalAmount: Double = 0.0,
     val paidAmount: Double = 0.0,
     val deliveryAddress: String = "",
+    val estimatedDeliveryDate: String = "",
     val notes: String = "",
     val status: String = OrderStatus.PENDING.name,
     val paymentStatus: String = PaymentStatus.UNPAID.name,
@@ -166,6 +181,7 @@ data class ProductionBatch(
     val customerName: String = "",
     val customerPhone: String = "",
     val deliveryAddress: String = "",
+    val estimatedDeliveryDate: String = "",
     val codAmount: Double = 0.0,
     val unitPrice: Double = 0.0,
     val orderTotalAmount: Double = 0.0,
@@ -336,6 +352,38 @@ object CustomerIdentityUtils {
         if (digits.length >= 6) return "ph:$digits"
         val cleanName = name.trim().lowercase().replace(Regex("\\s+"), " ")
         return if (cleanName.isNotBlank()) "nm:$cleanName" else ""
+    }
+}
+
+object ItemCatalogUtils {
+    fun normalizeItemName(raw: String): String =
+        raw.trim().replace(Regex("\\s+"), " ").take(100)
+
+    fun catalogDocId(name: String): String {
+        val cleanLower = normalizeItemName(name).lowercase()
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(cleanLower.toByteArray(Charsets.UTF_8))
+        val hex = digest.joinToString("") { "%02x".format(it) }.take(24)
+        return "item_$hex"
+    }
+
+    fun filterByFirstWordPrefix(items: List<SavedItem>, query: String): List<SavedItem> {
+        val normalizedQuery = query.trim().replace(Regex("\\s+"), " ").lowercase()
+        if (normalizedQuery.isEmpty()) return emptyList()
+        val hasSpace = normalizedQuery.contains(' ')
+        return items
+            .filter { item ->
+                val cleanName = item.name.trim().replace(Regex("\\s+"), " ")
+                if (cleanName.isEmpty()) return@filter false
+                val lowerName = cleanName.lowercase()
+                if (hasSpace) {
+                    lowerName.startsWith(normalizedQuery)
+                } else {
+                    val firstWord = lowerName.split(' ').firstOrNull().orEmpty()
+                    firstWord.startsWith(normalizedQuery) || lowerName.startsWith(normalizedQuery)
+                }
+            }
+            .sortedBy { it.name.lowercase() }
     }
 }
 

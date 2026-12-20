@@ -107,6 +107,10 @@
           "type": "string",
           "description": "Customer delivery address."
         },
+        "estimatedDeliveryDate": {
+          "type": "string",
+          "description": "Optional estimated delivery date in YYYY-MM-DD format."
+        },
         "notes": {
           "type": "string",
           "description": "Additional order notes."
@@ -181,6 +185,10 @@
         "deliveryAddress": {
           "type": "string",
           "description": "Delivery address for order-linked production."
+        },
+        "estimatedDeliveryDate": {
+          "type": "string",
+          "description": "Optional estimated delivery date propagated from linked CustomerOrder."
         },
         "codAmount": {
           "type": "number",
@@ -397,12 +405,62 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SavedItem": {
+      "title": "SavedItem",
+      "description": "A permanently saved item catalog entry for autocomplete and reuse.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "name": {
+          "type": "string",
+          "description": "Saved item or product display name."
+        },
+        "nameLower": {
+          "type": "string",
+          "description": "Lowercase normalized item name for lookup and deduplication."
+        },
+        "unit": {
+          "type": "string",
+          "description": "Default measurement unit for this item."
+        },
+        "unitPrice": {
+          "type": "number",
+          "description": "Last saved unit price for this item."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "nameLower",
+        "unit",
+        "unitPrice",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/users/{userId}/customers/{customerId}": {
       "schema": { "$ref": "#/entities/CustomerProfile" },
       "description": "Saved customer profiles scoped to each authenticated user."
+    },
+    "/users/{userId}/items/{itemId}": {
+      "schema": { "$ref": "#/entities/SavedItem" },
+      "description": "Permanently saved item catalog entries scoped to each authenticated user."
     },
     "/users/{userId}/orders/{orderId}": {
       "schema": { "$ref": "#/entities/CustomerOrder" },

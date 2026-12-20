@@ -1,6 +1,7 @@
 package com.example.ui.sheets
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -19,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.LocalShipping
 import androidx.compose.material.icons.outlined.PersonSearch
 import androidx.compose.material3.Button
@@ -62,10 +65,12 @@ import com.example.data.model.DateKeyUtils
 import com.example.data.model.DeliveryMedia
 import com.example.data.model.DeliveryRecord
 import com.example.data.model.DeliveryStatus
+import com.example.data.model.ItemCatalogUtils
 import com.example.data.model.ProductionBatch
 import com.example.data.model.ProductionLineItem
 import com.example.data.model.ProductionPriceCalculator
 import com.example.data.model.ProductionStatus
+import com.example.data.model.SavedItem
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonEmerald
@@ -85,6 +90,7 @@ private val COURIER_PRESETS = listOf(
 fun ProductionEditorSheet(
     existingBatch: ProductionBatch?,
     prevDueSummary: CustomerProductionDueSummary? = null,
+    savedItems: List<SavedItem> = emptyList(),
     defaultDateKey: String,
     isSaving: Boolean,
     saveError: String? = null,
@@ -163,6 +169,12 @@ fun ProductionEditorSheet(
         }
     }
     var showDatePicker by remember { mutableStateOf(false) }
+    var suppressProdSuggestionsForName by remember(existingBatch) {
+        mutableStateOf(existingBatch?.productName?.takeIf { it.isNotBlank() })
+    }
+    val matchedProdSuggestions = remember(productName, savedItems) {
+        ItemCatalogUtils.filterByFirstWordPrefix(savedItems, productName)
+    }
     var validationError by remember { mutableStateOf<String?>(null) }
     val displayedError = validationError?.takeIf { it.isNotBlank() } ?: saveError?.takeIf { it.isNotBlank() }
 
@@ -294,13 +306,96 @@ fun ProductionEditorSheet(
 
             OutlinedTextField(
                 value = productName,
-                onValueChange = { productName = it.take(100) },
+                onValueChange = {
+                    val next = it.take(100)
+                    productName = next
+                    if (suppressProdSuggestionsForName != next) {
+                        suppressProdSuggestionsForName = null
+                    }
+                },
                 label = { Text("Product Name *") },
+                supportingText = if (savedItems.isNotEmpty() && productName.isBlank()) {
+                    { Text("Type 1st letter to pick from ${savedItems.size} saved items") }
+                } else {
+                    null
+                },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("prod_product_name_input")
             )
+
+            if (productName.trim().isNotEmpty() &&
+                productName != suppressProdSuggestionsForName &&
+                matchedProdSuggestions.isNotEmpty()
+            ) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("prod_item_suggestions_card")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 200.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Text(
+                            text = "Saved Items (${matchedProdSuggestions.size}) — Tap to select",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        matchedProdSuggestions.forEachIndexed { idx, suggestion ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable {
+                                        productName = suggestion.name
+                                        unit = suggestion.unit.ifBlank { "pcs" }
+                                        unitPriceText = DateKeyUtils.formatQty(suggestion.unitPrice)
+                                        suppressProdSuggestionsForName = suggestion.name
+                                        validationError = null
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = suggestion.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${suggestion.unit} • ${DateKeyUtils.formatCurrency(suggestion.unitPrice)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Icon(
+                                    imageVector = Icons.Outlined.CheckCircle,
+                                    contentDescription = "Select ${suggestion.name}",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            if (idx < matchedProdSuggestions.lastIndex) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            }
+                        }
+                    }
+                }
+            }
 
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),

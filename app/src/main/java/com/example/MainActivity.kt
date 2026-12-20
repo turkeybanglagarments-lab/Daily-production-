@@ -1,11 +1,16 @@
 package com.example
 
+import android.Manifest
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -81,6 +86,9 @@ import com.example.data.model.DeliveryRecord
 import com.example.data.model.DeliveryStatus
 import com.example.data.model.ProductionBatch
 import com.example.data.repository.DailyOpsRepository
+import com.example.notifications.DeliveryNotificationHelper
+import com.example.notifications.DeliveryReminderPrefs
+import com.example.notifications.DeliveryReminderScheduler
 import com.example.ui.components.DailyOpsTopHeader
 import com.example.ui.components.DateNavigatorBar
 import com.example.ui.components.SearchFieldBar
@@ -97,6 +105,8 @@ import com.example.ui.screens.ReportsScreen
 import com.example.ui.screens.SecurityScannerScreen
 import com.example.ui.sheets.CustomerEditorSheet
 import com.example.ui.sheets.DeliveryEditorSheet
+import com.example.ui.sheets.DeliveryNotificationsSheet
+import com.example.ui.sheets.DeliveryReminderBanner
 import com.example.ui.sheets.OrderEditorSheet
 import com.example.ui.sheets.ProductionEditorSheet
 import com.example.ui.sheets.SubmitProductionToDeliverySheet
@@ -149,23 +159,37 @@ private sealed interface ActiveEditor {
 }
 
 class MainActivity : ComponentActivity() {
+    private var openNotificationsTrigger by mutableStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         // STEP 1: Configure App Check with launch intent before UI, ViewModels, or Firebase operations.
         configureAppCheck(this, intent)
+        DeliveryNotificationHelper.createChannel(this)
+        if (intent?.getBooleanExtra(DeliveryNotificationHelper.EXTRA_OPEN_NOTIFICATIONS, false) == true) {
+            openNotificationsTrigger++
+        }
 
         enableEdgeToEdge()
         setContent {
             DailyOpsTheme {
-                AppContent()
+                AppContent(openNotificationsTrigger = openNotificationsTrigger)
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(DeliveryNotificationHelper.EXTRA_OPEN_NOTIFICATIONS, false)) {
+            openNotificationsTrigger++
         }
     }
 }
 
 @Composable
-fun AppContent() {
+fun AppContent(openNotificationsTrigger: Int = 0) {
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
 
     DisposableEffect(Unit) {
@@ -189,7 +213,8 @@ fun AppContent() {
             DailyOpsMainFeature(
                 currentUserId = uid,
                 userEmail = user.email,
-                userName = user.displayName
+                userName = user.displayName,
+                openNotificationsTrigger = openNotificationsTrigger
             )
         }
     }
@@ -199,7 +224,8 @@ fun AppContent() {
 private fun DailyOpsMainFeature(
     currentUserId: String,
     userEmail: String?,
-    userName: String?
+    userName: String?,
+    openNotificationsTrigger: Int
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -230,6 +256,52 @@ private fun DailyOpsMainFeature(
     val snackbarHostState = remember { SnackbarHostState() }
     var currentTab by rememberSaveable { mutableStateOf(DailyOpsTab.OVERVIEW) }
     var activeEditor by remember { mutableStateOf<ActiveEditor?>(null) }
+    var showNotificationsSheet by rememberSaveable { mutableStateOf(false) }
+    var hasPhoneNotifPermission by remember {
+        mutableStateOf(DeliveryNotificationHelper.hasNotificationPermission(context))
+    }
+    var dismissedBannerKeys by remember {
+        mutableStateOf(DeliveryReminderPrefs.getDismissedBannerKeys(context))
+    }
+    var readInAppKeys by remember {
+        mutableStateOf(DeliveryReminderPrefs.getReadInAppKeys(context))
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasPhoneNotifPermission = granted || DeliveryNotificationHelper.hasNotificationPermission(context)
+        if (hasPhoneNotifPermission) {
+            val reminders = (dashboardState as? UiState.Success)?.data?.deliveryReminders.orEmpty()
+            DeliveryNotificationHelper.dispatchOneDayBeforeNotifications(context, reminders)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        DeliveryNotificationHelper.createChannel(context)
+        DeliveryReminderScheduler.scheduleDailyCheck(context)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasPhoneNotifPermission) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    LaunchedEffect(openNotificationsTrigger) {
+        if (openNotificationsTrigger > 0) {
+            showNotificationsSheet = true
+        }
+    }
+
+    val loadedDashboard = (dashboardState as? UiState.Success)?.data
+    val allReminders = loadedDashboard?.deliveryReminders.orEmpty()
+    val urgentReminders = allReminders.filter { it.isUrgent }
+    val activeBannerReminders = urgentReminders.filter { it.notificationKey !in dismissedBannerKeys }
+    val unreadUrgentCount = urgentReminders.count { it.notificationKey !in readInAppKeys }
+
+    LaunchedEffect(loadedDashboard?.allOrders, loadedDashboard?.allDeliveries, hasPhoneNotifPermission) {
+        val data = loadedDashboard ?: return@LaunchedEffect
+        DeliveryReminderPrefs.saveTrackedOrders(context, data.allOrders, data.allDeliveries)
+        DeliveryNotificationHelper.dispatchOneDayBeforeNotifications(context, data.deliveryReminders)
+    }
 
     LaunchedEffect(activeEditor) {
         viewModel.clearSaveError()
@@ -411,6 +483,13 @@ private fun DailyOpsMainFeature(
                             DailyOpsTopHeader(
                                 userEmail = userEmail,
                                 userName = userName,
+                                unreadNotificationsCount = unreadUrgentCount,
+                                onOpenNotifications = {
+                                    val urgentKeys = urgentReminders.map { it.notificationKey }
+                                    DeliveryReminderPrefs.markAllRead(context, urgentKeys)
+                                    readInAppKeys = DeliveryReminderPrefs.getReadInAppKeys(context)
+                                    showNotificationsSheet = true
+                                },
                                 onOpenReports = { activeOverlay = OverlayHub.REPORTS },
                                 onOpenAiHub = { activeOverlay = OverlayHub.AI_TOOLS },
                                 onOpenSecurityVault = { activeOverlay = OverlayHub.SECURITY_VAULT },
@@ -418,6 +497,24 @@ private fun DailyOpsMainFeature(
                                     signOut(credentialManager = credentialManager, scope = scope)
                                 }
                             )
+
+                            if (activeOverlay == OverlayHub.NONE && activeBannerReminders.isNotEmpty()) {
+                                DeliveryReminderBanner(
+                                    urgentReminders = activeBannerReminders,
+                                    onViewAll = {
+                                        val urgentKeys = urgentReminders.map { it.notificationKey }
+                                        DeliveryReminderPrefs.markAllRead(context, urgentKeys)
+                                        readInAppKeys = DeliveryReminderPrefs.getReadInAppKeys(context)
+                                        showNotificationsSheet = true
+                                    },
+                                    onDismiss = {
+                                        activeBannerReminders.forEach { item ->
+                                            DeliveryReminderPrefs.dismissBannerKey(context, item.notificationKey)
+                                        }
+                                        dismissedBannerKeys = DeliveryReminderPrefs.getDismissedBannerKeys(context)
+                                    }
+                                )
+                            }
 
                             val currentSyncAlert = syncAlert
                             if (!currentSyncAlert.isNullOrBlank()) {
@@ -649,6 +746,7 @@ private fun DailyOpsMainFeature(
     val successData = (dashboardState as? UiState.Success)?.data
     val currentDateKey = successData?.selectedDateKey ?: vmSelectedDateKey
     val savedCustomers = successData?.allCustomers.orEmpty()
+    val savedItems = successData?.savedItems.orEmpty()
 
     when (val editor = activeEditor) {
         is ActiveEditor.Order -> {
@@ -656,6 +754,7 @@ private fun DailyOpsMainFeature(
                 existingOrder = editor.existing,
                 prefillCustomer = editor.prefillCustomer,
                 savedCustomers = savedCustomers,
+                savedItems = savedItems,
                 defaultDateKey = currentDateKey,
                 isSaving = isSaving,
                 saveError = saveError,
@@ -663,8 +762,11 @@ private fun DailyOpsMainFeature(
                     viewModel.clearSaveError()
                     activeEditor = null
                 },
+                onSaveItemToCatalog = { name, unit, unitPrice ->
+                    viewModel.saveItemToCatalog(name, unit, unitPrice)
+                },
                 onSave = { dateKey, customerId, customerName, customerPhone, items,
-                           totalAmount, paidAmount, deliveryAddress, notes, status,
+                           totalAmount, paidAmount, deliveryAddress, estimatedDeliveryDate, notes, status,
                            paymentStatus, saveCustomerToDirectory ->
                     viewModel.saveOrder(
                         existingOrder = editor.existing,
@@ -676,6 +778,7 @@ private fun DailyOpsMainFeature(
                         totalAmount = totalAmount,
                         paidAmount = paidAmount,
                         deliveryAddress = deliveryAddress,
+                        estimatedDeliveryDate = estimatedDeliveryDate,
                         notes = notes,
                         status = status,
                         paymentStatus = paymentStatus,
@@ -690,6 +793,7 @@ private fun DailyOpsMainFeature(
             ProductionEditorSheet(
                 existingBatch = editor.existing,
                 prevDueSummary = editor.existing?.let { successData?.customerPrevDueMap?.get(it.id) },
+                savedItems = savedItems,
                 defaultDateKey = currentDateKey,
                 isSaving = isSaving,
                 saveError = saveError,
@@ -841,5 +945,27 @@ private fun DailyOpsMainFeature(
         }
 
         null -> Unit
+    }
+
+    if (showNotificationsSheet) {
+        DeliveryNotificationsSheet(
+            reminders = allReminders,
+            hasPhonePermission = hasPhoneNotifPermission,
+            onRequestPhonePermission = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            },
+            onOpenOrder = { orderId ->
+                showNotificationsSheet = false
+                val matched = successData?.allOrders?.firstOrNull { it.id == orderId }
+                if (matched != null) {
+                    activeEditor = ActiveEditor.Order(existing = matched)
+                } else {
+                    currentTab = DailyOpsTab.ORDERS
+                }
+            },
+            onDismiss = { showNotificationsSheet = false }
+        )
     }
 }
