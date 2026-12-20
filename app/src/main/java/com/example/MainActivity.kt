@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -47,6 +48,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -120,7 +122,7 @@ private enum class DailyOpsTab(
     val unselectedIcon: ImageVector,
     val testTag: String
 ) {
-    OVERVIEW("Today", Icons.Filled.Dashboard, Icons.Outlined.Dashboard, "tab_overview"),
+    OVERVIEW("Dashboard", Icons.Filled.Dashboard, Icons.Outlined.Dashboard, "tab_overview"),
     ORDERS("Orders", Icons.AutoMirrored.Filled.ReceiptLong, Icons.AutoMirrored.Outlined.ReceiptLong, "tab_orders"),
     PRODUCTION("Production", Icons.Filled.Factory, Icons.Outlined.Factory, "tab_production"),
     DELIVERY("Delivery", Icons.Filled.LocalShipping, Icons.Outlined.LocalShipping, "tab_delivery"),
@@ -223,6 +225,7 @@ private fun DailyOpsMainFeature(
     val dashboardState by viewModel.dashboardState.collectAsStateWithLifecycle()
     val isSaving by viewModel.isSaving.collectAsStateWithLifecycle()
     val saveError by viewModel.saveError.collectAsStateWithLifecycle()
+    val syncAlert by viewModel.syncAlert.collectAsStateWithLifecycle()
     val vmSelectedDateKey by viewModel.selectedDateKey.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var currentTab by rememberSaveable { mutableStateOf(DailyOpsTab.OVERVIEW) }
@@ -307,6 +310,7 @@ private fun DailyOpsMainFeature(
                                         label = {
                                             Text(
                                                 text = tab.label,
+                                                style = MaterialTheme.typography.labelSmall,
                                                 maxLines = 1,
                                                 softWrap = false,
                                                 overflow = TextOverflow.Ellipsis
@@ -415,6 +419,35 @@ private fun DailyOpsMainFeature(
                                 }
                             )
 
+                            val currentSyncAlert = syncAlert
+                            if (!currentSyncAlert.isNullOrBlank()) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    shape = MaterialTheme.shapes.small,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                                        .testTag("sync_alert_banner")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = currentSyncAlert,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TextButton(onClick = { viewModel.clearSyncAlert() }) {
+                                            Text("Dismiss")
+                                        }
+                                    }
+                                }
+                            }
+
                             when (activeOverlay) {
                                 OverlayHub.REPORTS -> {
                                     val data = (dashboardState as? UiState.Success)?.data ?: DailyOpsDashboardUi()
@@ -522,6 +555,7 @@ private fun DailyOpsMainFeature(
                                             when (currentTab) {
                                                 DailyOpsTab.OVERVIEW -> OverviewScreen(
                                                     dashboard = data,
+                                                    onToggleAllDates = { viewModel.toggleShowAllDates() },
                                                     onAddOrderClick = { activeEditor = ActiveEditor.Order() },
                                                     onAddProductionClick = { activeEditor = ActiveEditor.Production() },
                                                     onAddCustomerClick = { activeEditor = ActiveEditor.Customer() },
@@ -531,14 +565,21 @@ private fun DailyOpsMainFeature(
                                                     onNavigateOrders = { currentTab = DailyOpsTab.ORDERS },
                                                     onNavigateProduction = { currentTab = DailyOpsTab.PRODUCTION },
                                                     onNavigateDelivery = { currentTab = DailyOpsTab.DELIVERY },
+                                                    onNavigateCustomers = { currentTab = DailyOpsTab.CUSTOMERS },
+                                                    onEditOrder = { order -> activeEditor = ActiveEditor.Order(existing = order) },
+                                                    onEditProduction = { batch -> activeEditor = ActiveEditor.Production(batch) },
                                                     onSubmitProductionToDelivery = { batch ->
                                                         activeEditor = ActiveEditor.SubmitToDelivery(batch)
                                                     },
                                                     onStepProduction = { batch, delta ->
                                                         viewModel.stepProductionQty(batch, delta)
                                                     },
+                                                    onEditDelivery = { delivery -> activeEditor = ActiveEditor.Delivery(delivery) },
                                                     onMarkDelivered = { delivery ->
                                                         viewModel.updateDeliveryStatus(delivery, DeliveryStatus.DELIVERED)
+                                                    },
+                                                    onCreateOrderForCustomer = { customer ->
+                                                        activeEditor = ActiveEditor.Order(prefillCustomer = customer)
                                                     },
                                                     modifier = Modifier.weight(1f)
                                                 )

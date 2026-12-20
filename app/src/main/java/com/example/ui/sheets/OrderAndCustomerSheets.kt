@@ -19,11 +19,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.PersonSearch
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -39,6 +42,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -150,6 +154,7 @@ fun OrderEditorSheet(
         mutableStateOf(existingOrder?.orderStatus ?: OrderStatus.PENDING)
     }
     var notes by remember(existingOrder) { mutableStateOf(existingOrder?.notes ?: "") }
+    var showDatePicker by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
 
     val displayedError = validationError?.takeIf { it.isNotBlank() } ?: saveError?.takeIf { it.isNotBlank() }
@@ -389,7 +394,17 @@ fun OrderEditorSheet(
                     label = { Text("Date (YYYY-MM-DD)") },
                     enabled = !isCancelled,
                     singleLine = true,
-                    modifier = Modifier.weight(1f)
+                    trailingIcon = {
+                        if (!isCancelled) {
+                            IconButton(onClick = { showDatePicker = true }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.CalendarMonth,
+                                    contentDescription = "Pick order date"
+                                )
+                            }
+                        }
+                    },
+                    modifier = Modifier.weight(1.15f)
                 )
             }
 
@@ -735,23 +750,25 @@ fun OrderEditorSheet(
                         }
                         val finalTotal = finalItems.sumOf { it.lineTotal }
                         val partialPaid = DateKeyUtils.parseNumber(paidAmountText)
+                        val normalizedDate = DateKeyUtils.normalizeDateKey(dateKey)
 
                         when {
                             customerName.isBlank() -> validationError = "Please enter or select a customer name."
                             finalItems.isEmpty() -> validationError = "Please add at least one item to the order."
-                            !Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$").matches(dateKey.trim()) ->
+                            normalizedDate == null ->
                                 validationError = "Date must match YYYY-MM-DD."
                             paymentStatus == PaymentStatus.PARTIAL && (partialPaid == null || partialPaid <= 0.0 || partialPaid > finalTotal) ->
                                 validationError = "Enter a valid partial paid amount between 1 and ${DateKeyUtils.formatCurrency(finalTotal)}."
                             else -> {
                                 validationError = null
+                                dateKey = normalizedDate
                                 val resolvedPaid = when (paymentStatus) {
                                     PaymentStatus.PAID -> finalTotal
                                     PaymentStatus.UNPAID -> 0.0
                                     PaymentStatus.PARTIAL -> partialPaid ?: 0.0
                                 }
                                 onSave(
-                                    dateKey.trim(),
+                                    normalizedDate,
                                     selectedCustomerId,
                                     customerName,
                                     customerPhone,
@@ -776,6 +793,34 @@ fun OrderEditorSheet(
                     Text(if (existingOrder == null) "Save Order" else "Update Order")
                 }
             }
+        }
+    }
+
+    if (showDatePicker) {
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = DateKeyUtils.toUtcMillis(dateKey)
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pickerState.selectedDateMillis?.let { millis ->
+                            dateKey = DateKeyUtils.fromUtcMillis(millis)
+                        }
+                        showDatePicker = false
+                    }
+                ) {
+                    Text("Select")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) {
+                    Text("Cancel")
+                }
+            }
+        ) {
+            DatePicker(state = pickerState)
         }
     }
 }

@@ -18,11 +18,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.LocalShipping
 import androidx.compose.material.icons.outlined.PersonSearch
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -30,6 +33,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -37,6 +41,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -157,6 +162,7 @@ fun ProductionEditorSheet(
             }
         }
     }
+    var showDatePicker by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
     val displayedError = validationError?.takeIf { it.isNotBlank() } ?: saveError?.takeIf { it.isNotBlank() }
 
@@ -312,7 +318,15 @@ fun ProductionEditorSheet(
                     onValueChange = { dateKey = it.take(10) },
                     label = { Text("Date (YYYY-MM-DD)") },
                     singleLine = true,
-                    modifier = Modifier.weight(1f)
+                    trailingIcon = {
+                        IconButton(onClick = { showDatePicker = true }) {
+                            Icon(
+                                imageVector = Icons.Outlined.CalendarMonth,
+                                contentDescription = "Pick production date"
+                            )
+                        }
+                    },
+                    modifier = Modifier.weight(1.15f)
                 )
             }
 
@@ -687,6 +701,7 @@ fun ProductionEditorSheet(
                         val target = DateKeyUtils.parseNumber(targetQtyText)
                         val prod = effectiveProducedQty
                         val uPrice = DateKeyUtils.parseNumber(unitPriceText) ?: 0.0
+                        val normalizedDate = DateKeyUtils.normalizeDateKey(dateKey)
                         when {
                             productName.isBlank() -> validationError = "Please enter product name."
                             target == null || target <= 0.0 || target > 1_000_000.0 ->
@@ -695,17 +710,18 @@ fun ProductionEditorSheet(
                                 validationError = "Produced quantity cannot be negative."
                             uPrice < 0.0 ->
                                 validationError = "Unit price cannot be negative."
-                            !Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$").matches(dateKey.trim()) ->
+                            normalizedDate == null ->
                                 validationError = "Date must match YYYY-MM-DD."
                             else -> {
                                 validationError = null
+                                dateKey = normalizedDate
                                 val finalItems = if (effectiveLineItems.isNotEmpty()) {
                                     effectiveLineItems
                                 } else {
                                     emptyList()
                                 }
                                 onSave(
-                                    dateKey.trim(),
+                                    normalizedDate,
                                     productName,
                                     batchCode,
                                     target,
@@ -735,18 +751,20 @@ fun ProductionEditorSheet(
                             val target = DateKeyUtils.parseNumber(targetQtyText)
                             val prod = effectiveProducedQty
                             val uPrice = DateKeyUtils.parseNumber(unitPriceText) ?: 0.0
+                            val normalizedDate = DateKeyUtils.normalizeDateKey(dateKey)
                             when {
                                 productName.isBlank() -> validationError = "Please enter product name."
                                 target == null || target <= 0.0 || target > 1_000_000.0 ->
                                     validationError = "Target quantity must be greater than 0."
                                 prod <= 0.0 || prod > 1_000_000.0 ->
                                     validationError = "Select produced quantity > 0 to submit to delivery."
-                                !Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$").matches(dateKey.trim()) ->
+                                normalizedDate == null ->
                                     validationError = "Date must match YYYY-MM-DD."
                                 else -> {
                                     validationError = null
+                                    dateKey = normalizedDate
                                     onSubmitToDelivery(
-                                        dateKey.trim(),
+                                        normalizedDate,
                                         productName,
                                         batchCode,
                                         target,
@@ -788,6 +806,34 @@ fun ProductionEditorSheet(
                     }
                 }
             }
+        }
+    }
+
+    if (showDatePicker) {
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = DateKeyUtils.toUtcMillis(dateKey)
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pickerState.selectedDateMillis?.let { millis ->
+                            dateKey = DateKeyUtils.fromUtcMillis(millis)
+                        }
+                        showDatePicker = false
+                    }
+                ) {
+                    Text("Select")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) {
+                    Text("Cancel")
+                }
+            }
+        ) {
+            DatePicker(state = pickerState)
         }
     }
 }

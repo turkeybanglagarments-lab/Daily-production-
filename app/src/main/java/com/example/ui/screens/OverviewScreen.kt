@@ -22,10 +22,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
-import androidx.compose.material.icons.outlined.Assessment
+import androidx.compose.material.icons.outlined.AddShoppingCart
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Factory
-import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.LocalShipping
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material3.ButtonDefaults
@@ -38,6 +37,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,14 +51,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.model.CustomerOrder
+import com.example.data.model.CustomerProfile
 import com.example.data.model.DateKeyUtils
+import com.example.data.model.DeliveryMedia
 import com.example.data.model.DeliveryRecord
 import com.example.data.model.DeliveryStatus
 import com.example.data.model.OrderStatus
 import com.example.data.model.ProductionBatch
 import com.example.data.model.ProductionStatus
 import com.example.ui.components.EmptyLedgerCard
-import com.example.ui.components.Floating3DIconBadge
+import com.example.ui.components.ErpEnterpriseMetrics
+import com.example.ui.components.ErpExecutiveKpiGrid
+import com.example.ui.components.ErpFinancialHealthCard
+import com.example.ui.components.ErpModuleLauncherGrid
+import com.example.ui.components.ErpPipelineFlowCard
+import com.example.ui.components.ErpPreviousDueAlertCard
 import com.example.ui.components.FuturisticGradientButton
 import com.example.ui.components.GlassNeonCard
 import com.example.ui.components.StatusBadge
@@ -81,6 +89,7 @@ import com.example.ui.viewmodel.DailyOpsDashboardUi
 @Composable
 fun OverviewScreen(
     dashboard: DailyOpsDashboardUi,
+    onToggleAllDates: () -> Unit,
     onAddOrderClick: () -> Unit,
     onAddProductionClick: () -> Unit,
     onAddCustomerClick: () -> Unit,
@@ -90,32 +99,54 @@ fun OverviewScreen(
     onNavigateOrders: () -> Unit,
     onNavigateProduction: () -> Unit,
     onNavigateDelivery: () -> Unit,
+    onNavigateCustomers: () -> Unit,
+    onEditOrder: (CustomerOrder) -> Unit,
+    onEditProduction: (ProductionBatch) -> Unit,
     onSubmitProductionToDelivery: (ProductionBatch) -> Unit,
     onStepProduction: (ProductionBatch, Double) -> Unit,
+    onEditDelivery: (DeliveryRecord) -> Unit,
     onMarkDelivered: (DeliveryRecord) -> Unit,
+    onCreateOrderForCustomer: (CustomerProfile) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val summary = dashboard.summary
-    val isCompletelyEmpty = dashboard.orders.isEmpty() &&
-        dashboard.productions.isEmpty() &&
-        dashboard.deliveries.isEmpty()
+    val metrics = remember(dashboard) { ErpEnterpriseMetrics.fromDashboard(dashboard) }
+    val hasAnyEnterpriseData = dashboard.allOrders.isNotEmpty() ||
+        dashboard.allProductions.isNotEmpty() ||
+        dashboard.allDeliveries.isNotEmpty() ||
+        dashboard.allCustomers.isNotEmpty()
 
-    val activeOrdersPreview = dashboard.orders
+    val showingGlobalOrdersFallback = !dashboard.showAllDates &&
+        dashboard.orders.isEmpty() &&
+        dashboard.allOrders.isNotEmpty()
+    val ordersPreview = (if (dashboard.orders.isNotEmpty()) dashboard.orders else dashboard.allOrders)
         .filter { it.orderStatus != OrderStatus.CANCELLED }
-        .take(3)
-    val activeBatchesPreview = dashboard.productions
-        .filter { it.productionStatus != ProductionStatus.COMPLETED || !it.isSubmittedToDelivery }
-        .take(3)
-    val activeDeliveriesPreview = dashboard.deliveries
-        .filter { it.deliveryStatus != DeliveryStatus.DELIVERED }
-        .take(3)
+        .take(4)
+
+    val showingGlobalProdsFallback = !dashboard.showAllDates &&
+        dashboard.productions.isEmpty() &&
+        dashboard.allProductions.isNotEmpty()
+    val batchesPreview = (if (dashboard.productions.isNotEmpty()) dashboard.productions else dashboard.allProductions)
+        .sortedBy { it.productionStatus == ProductionStatus.COMPLETED && it.isSubmittedToDelivery }
+        .take(4)
+
+    val showingGlobalDelivsFallback = !dashboard.showAllDates &&
+        dashboard.deliveries.isEmpty() &&
+        dashboard.allDeliveries.isNotEmpty()
+    val deliveriesPreview = (if (dashboard.deliveries.isNotEmpty()) dashboard.deliveries else dashboard.allDeliveries)
+        .sortedBy { it.deliveryStatus == DeliveryStatus.DELIVERED }
+        .take(4)
+
+    val customersPreview = dashboard.allCustomers.take(4)
 
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("erp_dashboard_list"),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Futuristic Cyber Hero Telemetry Card
+        // 1. Futuristic ERP Executive Command Banner
         item {
             Box(
                 modifier = Modifier
@@ -141,8 +172,8 @@ fun OverviewScreen(
                         .background(
                             Brush.verticalGradient(
                                 colors = listOf(
-                                    CosmicNavySurface.copy(alpha = 0.72f),
-                                    Color(0xFF070F28).copy(alpha = 0.90f)
+                                    CosmicNavySurface.copy(alpha = 0.76f),
+                                    Color(0xFF070F28).copy(alpha = 0.93f)
                                 )
                             )
                         )
@@ -160,28 +191,38 @@ fun OverviewScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (dashboard.showAllDates) "All Recorded Operations"
-                                else DateKeyUtils.formatDisplay(dashboard.selectedDateKey),
-                                style = MaterialTheme.typography.titleLarge,
-                                color = TextIcePrimary
+                                text = "DAILYOPS ERP",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFamily,
+                                color = PrestigeGold
                             )
                             Text(
-                                text = "Orders -> Production -> Delivery Pipeline",
+                                text = "Enterprise Command Center",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = TextIcePrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (dashboard.showAllDates) "Showing All Recorded Dates"
+                                else "Active Date: ${DateKeyUtils.formatDisplay(dashboard.selectedDateKey)}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = NeonCyan.copy(alpha = 0.85f)
+                                color = NeonCyan.copy(alpha = 0.9f)
                             )
                         }
                         Surface(
+                            onClick = onToggleAllDates,
                             shape = RoundedCornerShape(100.dp),
-                            color = NeonCyan.copy(alpha = 0.16f),
-                            border = BorderStroke(1.dp, NeonCyan.copy(0.6f))
+                            color = if (dashboard.showAllDates) NeonCyan.copy(alpha = 0.24f) else GlassNavyElevated.copy(alpha = 0.75f),
+                            border = BorderStroke(1.dp, NeonCyan.copy(0.75f)),
+                            modifier = Modifier.testTag("erp_hero_scope_toggle")
                         ) {
                             Text(
-                                text = "${summary.productionPercent}% Output",
+                                text = if (dashboard.showAllDates) "All Dates ✓" else "View All",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontFamily = JetBrainsMonoFamily,
                                 color = NeonCyan,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                             )
                         }
                     }
@@ -191,23 +232,23 @@ fun OverviewScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         HeroMetricTile(
-                            label = "Orders",
-                            value = "${summary.totalOrders}",
-                            subValue = DateKeyUtils.formatCurrency(summary.totalOrderValue),
+                            label = "Enterprise Sales",
+                            value = DateKeyUtils.formatCurrency(metrics.allOrderValue),
+                            subValue = "${metrics.allOrdersCount} orders total",
                             accent = NeonCyan,
                             modifier = Modifier.weight(1f)
                         )
                         HeroMetricTile(
-                            label = "Produced",
-                            value = DateKeyUtils.formatQty(summary.totalProducedQty),
-                            subValue = "of ${DateKeyUtils.formatQty(summary.totalTargetQty)}",
+                            label = "Production",
+                            value = "${metrics.productionPercent}%",
+                            subValue = "${DateKeyUtils.formatQty(metrics.allProducedQty)} / ${DateKeyUtils.formatQty(metrics.allTargetQty)}",
                             accent = CyberPurple,
                             modifier = Modifier.weight(1f)
                         )
                         HeroMetricTile(
-                            label = "Delivered",
-                            value = "${summary.deliveredCount}/${summary.totalDeliveries}",
-                            subValue = "COD ${DateKeyUtils.formatCurrency(summary.pendingCodAmount)}",
+                            label = "Dispatches",
+                            value = "${metrics.deliveredCount}/${metrics.allDeliveriesCount}",
+                            subValue = "COD ${DateKeyUtils.formatCurrency(metrics.pendingCodAmount)}",
                             accent = PrestigeGold,
                             modifier = Modifier.weight(1f)
                         )
@@ -216,155 +257,7 @@ fun OverviewScreen(
             }
         }
 
-        // Futuristic 3D AI Hub + 3D Security Vault Showcase Row
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                GlassNeonCard(
-                    cornerRadius = 20.dp,
-                    borderStart = NeonCyan.copy(0.75f),
-                    borderEnd = CyberPurple.copy(0.75f),
-                    onClick = onOpenAiHub,
-                    contentPadding = PaddingValues(12.dp),
-                    modifier = Modifier
-                        .weight(1.15f)
-                        .testTag("overview_ai_hub_card")
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.img_robot_mascot_1797676447046),
-                            contentDescription = "AI Robot Mascot",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(46.dp)
-                                .clip(RoundedCornerShape(13.dp))
-                                .border(
-                                    1.2.dp,
-                                    Brush.linearGradient(listOf(NeonCyan, CyberPurple)),
-                                    RoundedCornerShape(13.dp)
-                                )
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "AI Tools & Pro",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = TextIcePrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "Robot Copilot • Gold Tier",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = PrestigeGold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-
-                GlassNeonCard(
-                    cornerRadius = 20.dp,
-                    borderStart = NeonBlue.copy(0.75f),
-                    borderEnd = CyberPurple.copy(0.75f),
-                    onClick = onOpenSecurityVault,
-                    contentPadding = PaddingValues(12.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("overview_security_vault_card")
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Floating3DIconBadge(
-                            icon = Icons.Outlined.Fingerprint,
-                            size = 46.dp,
-                            primaryGlow = NeonBlue,
-                            secondaryGlow = CyberPurple,
-                            animateFloat = false
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "3D Vault",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = TextIcePrimary,
-                                maxLines = 1
-                            )
-                            Text(
-                                text = "Face ID • PIN",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = NeonCyan,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Reports & Multi-Format Export Banner Card
-        item {
-            GlassNeonCard(
-                cornerRadius = 18.dp,
-                borderStart = PrestigeGold.copy(0.75f),
-                borderEnd = NeonCyan.copy(0.75f),
-                onClick = onOpenReports,
-                contentPadding = PaddingValues(13.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("overview_reports_hub_card")
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Floating3DIconBadge(
-                            icon = Icons.Outlined.Assessment,
-                            size = 44.dp,
-                            primaryGlow = PrestigeGold,
-                            secondaryGlow = NeonCyan,
-                            animateFloat = false
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Reports & Export Hub",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = TextIcePrimary,
-                                maxLines = 1
-                            )
-                            Text(
-                                text = "Daily • Date • Customer • Product (PDF, Excel, Print, Email, WhatsApp)",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = NeonCyan,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
-                        contentDescription = "Open Reports",
-                        tint = PrestigeGold,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-        }
-
-        // Quick Create Action Strip
+        // 2. Quick Create Action Strip
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -400,39 +293,95 @@ fun OverviewScreen(
             }
         }
 
-        if (isCompletelyEmpty) {
+        // 3. Executive KPI Grid (All-Time + Selected Period)
+        item {
+            ErpExecutiveKpiGrid(
+                metrics = metrics,
+                dashboard = dashboard,
+                onNavigateOrders = onNavigateOrders,
+                onNavigateProduction = onNavigateProduction,
+                onNavigateDelivery = onNavigateDelivery,
+                onNavigateCustomers = onNavigateCustomers
+            )
+        }
+
+        // 4. Interactive 4-Stage ERP Operations Pipeline
+        item {
+            ErpPipelineFlowCard(
+                metrics = metrics,
+                onNavigateOrders = onNavigateOrders,
+                onNavigateProduction = onNavigateProduction,
+                onNavigateDelivery = onNavigateDelivery
+            )
+        }
+
+        // 5. Financial Collection & Settlement Visual Bar
+        item {
+            ErpFinancialHealthCard(
+                metrics = metrics,
+                onOpenReports = onOpenReports
+            )
+        }
+
+        // 6. All ERP Modules Grid Launcher (8 modules)
+        item {
+            ErpModuleLauncherGrid(
+                metrics = metrics,
+                onNavigateOrders = onNavigateOrders,
+                onNavigateProduction = onNavigateProduction,
+                onNavigateDelivery = onNavigateDelivery,
+                onNavigateCustomers = onNavigateCustomers,
+                onOpenReports = onOpenReports,
+                onOpenAiHub = onOpenAiHub,
+                onOpenSecurityVault = onOpenSecurityVault,
+                onAddOrderClick = onAddOrderClick
+            )
+        }
+
+        // 7. Previous Customer Production Due Alert Banner
+        if (metrics.prevDueCustomersCount > 0) {
+            item {
+                ErpPreviousDueAlertCard(
+                    metrics = metrics,
+                    onNavigateProduction = onNavigateProduction
+                )
+            }
+        }
+
+        if (!hasAnyEnterpriseData) {
             item {
                 EmptyLedgerCard(
-                    title = "No operations logged for this view",
-                    subtitle = "Start by adding a customer order. It flows automatically into Production, and submitted production flows into Delivery.",
+                    title = "Welcome to DailyOps ERP",
+                    subtitle = "Create your first Customer or Customer Order to launch the automated Orders -> Production -> Delivery pipeline.",
                     actionLabel = "Add First Order",
                     onActionClick = onAddOrderClick
                 )
             }
         } else {
+            // 8. Customer Orders Live Ledger Preview
             item {
                 SectionHeaderRow(
-                    title = "Customer Orders",
-                    countText = "${dashboard.orders.size} total • ${summary.readyOrders} ready",
+                    title = if (showingGlobalOrdersFallback) "Recent Customer Orders" else "Customer Orders",
+                    countText = if (showingGlobalOrdersFallback) {
+                        "No orders on ${dashboard.selectedDateKey} • Showing latest ${ordersPreview.size} of ${metrics.allOrdersCount}"
+                    } else {
+                        "${dashboard.orders.size} in view • ${summary.readyOrders} ready"
+                    },
                     onViewAll = onNavigateOrders
                 )
             }
 
-            if (activeOrdersPreview.isEmpty()) {
-                item {
-                    CompactInfoStrip(
-                        text = if (dashboard.orders.isEmpty()) "No orders recorded for this date."
-                        else "No active orders for this period."
-                    )
-                }
+            if (ordersPreview.isEmpty()) {
+                item { CompactInfoStrip("No active orders recorded yet.") }
             } else {
-                items(activeOrdersPreview, key = { "ov_ord_${it.id}" }) { order ->
+                items(ordersPreview, key = { "ov_ord_${it.id}" }) { order ->
                     val (bg, fg) = orderStatusColors(order.orderStatus)
                     val (payBg, payFg) = paymentStatusColors(order.paymentState)
                     GlassNeonCard(
                         cornerRadius = 18.dp,
                         borderStart = NeonCyan.copy(0.45f),
                         borderEnd = NeonBlue.copy(0.45f),
+                        onClick = { onEditOrder(order) },
                         contentPadding = PaddingValues(14.dp)
                     ) {
                         Row(
@@ -449,7 +398,7 @@ fun OverviewScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${order.effectiveItems.size} item(s) • ${order.itemName}",
+                                    text = "${order.dateKey} • ${order.effectiveItems.size} item(s) • ${order.itemName}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = TextNebulaMuted,
                                     maxLines = 1,
@@ -470,6 +419,14 @@ fun OverviewScreen(
                                     fontWeight = FontWeight.Bold,
                                     color = NeonCyan
                                 )
+                                if (order.effectivePaidAmount > 0.0) {
+                                    Text(
+                                        text = "Paid ${DateKeyUtils.formatCurrency(order.effectivePaidAmount)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = NeonEmerald
+                                    )
+                                }
                                 if (order.dueAmount > 0.0) {
                                     Text(
                                         text = "Due ${DateKeyUtils.formatCurrency(order.dueAmount)}",
@@ -484,28 +441,29 @@ fun OverviewScreen(
                 }
             }
 
+            // 9. Production Floor Preview
             item {
                 SectionHeaderRow(
-                    title = "Daily Production",
-                    countText = "${summary.completedBatches}/${summary.totalBatches} batches done",
+                    title = if (showingGlobalProdsFallback) "Recent Production Floor" else "Production Floor",
+                    countText = if (showingGlobalProdsFallback) {
+                        "No batches on ${dashboard.selectedDateKey} • Showing latest ${batchesPreview.size} of ${metrics.allBatchesCount}"
+                    } else {
+                        "${summary.completedBatches}/${summary.totalBatches} batches done"
+                    },
                     onViewAll = onNavigateProduction
                 )
             }
 
-            if (activeBatchesPreview.isEmpty()) {
-                item {
-                    CompactInfoStrip(
-                        text = if (dashboard.productions.isEmpty()) "No production batches logged yet."
-                        else "All production batches are completed and submitted!"
-                    )
-                }
+            if (batchesPreview.isEmpty()) {
+                item { CompactInfoStrip("No production batches logged yet.") }
             } else {
-                items(activeBatchesPreview, key = { "ov_prod_${it.id}" }) { batch ->
+                items(batchesPreview, key = { "ov_prod_${it.id}" }) { batch ->
                     val (bg, fg) = productionStatusColors(batch.productionStatus)
                     GlassNeonCard(
                         cornerRadius = 18.dp,
                         borderStart = CyberPurple.copy(0.5f),
                         borderEnd = NeonBlue.copy(0.5f),
+                        onClick = { onEditProduction(batch) },
                         contentPadding = PaddingValues(14.dp)
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -523,7 +481,7 @@ fun OverviewScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "${DateKeyUtils.formatQty(batch.producedQty)} / ${DateKeyUtils.formatQty(batch.targetQty)} ${batch.unit}",
+                                        text = "${batch.dateKey} • ${DateKeyUtils.formatQty(batch.producedQty)} / ${DateKeyUtils.formatQty(batch.targetQty)} ${batch.unit}",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontFamily = JetBrainsMonoFamily,
                                         color = NeonCyan
@@ -552,7 +510,7 @@ fun OverviewScreen(
                                     Text("+1 ${batch.unit}", color = NeonCyan)
                                 }
                                 FuturisticGradientButton(
-                                    text = "To Delivery",
+                                    text = if (batch.isSubmittedToDelivery) "Update Delivery" else "To Delivery",
                                     icon = Icons.Outlined.LocalShipping,
                                     gradientColors = listOf(NeonBlue, CyberPurple),
                                     contentColor = Color.White,
@@ -565,28 +523,31 @@ fun OverviewScreen(
                 }
             }
 
+            // 10. Logistics & Delivery Queue Preview
             item {
                 SectionHeaderRow(
-                    title = "Daily Deliveries",
-                    countText = "${summary.outForDeliveryCount} in transit • ${summary.deliveredCount} delivered",
+                    title = if (showingGlobalDelivsFallback) "Recent Deliveries & Dispatch" else "Deliveries & Dispatch",
+                    countText = if (showingGlobalDelivsFallback) {
+                        "No dispatches on ${dashboard.selectedDateKey} • Showing latest ${deliveriesPreview.size} of ${metrics.allDeliveriesCount}"
+                    } else {
+                        "${summary.outForDeliveryCount} in transit • ${summary.deliveredCount} delivered"
+                    },
                     onViewAll = onNavigateDelivery
                 )
             }
 
-            if (activeDeliveriesPreview.isEmpty()) {
+            if (deliveriesPreview.isEmpty()) {
                 item {
-                    CompactInfoStrip(
-                        text = if (dashboard.deliveries.isEmpty()) "Submit produced quantities in Production to create deliveries."
-                        else "All deliveries are completed!"
-                    )
+                    CompactInfoStrip("Submit produced quantities in Production to create deliveries.")
                 }
             } else {
-                items(activeDeliveriesPreview, key = { "ov_del_${it.id}" }) { delivery ->
+                items(deliveriesPreview, key = { "ov_del_${it.id}" }) { delivery ->
                     val (bg, fg) = deliveryStatusColors(delivery.deliveryStatus)
                     GlassNeonCard(
                         cornerRadius = 18.dp,
                         borderStart = PrestigeGold.copy(0.45f),
                         borderEnd = NeonCyan.copy(0.45f),
+                        onClick = { onEditDelivery(delivery) },
                         contentPadding = PaddingValues(14.dp)
                     ) {
                         Row(
@@ -603,9 +564,22 @@ fun OverviewScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = delivery.itemsSummary,
+                                    text = "${delivery.dateKey} • ${delivery.itemsSummary}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = TextNebulaMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val mediaText = if (delivery.mediaType == DeliveryMedia.COURIER) {
+                                    "Courier: ${delivery.courierName.ifBlank { "Courier" }}" +
+                                        if (delivery.conditionEnabled) " • Cond ${DateKeyUtils.formatCurrency(delivery.conditionAmount)}" else ""
+                                } else {
+                                    "Rider: ${delivery.driverName.ifBlank { "Unassigned" }}"
+                                }
+                                Text(
+                                    text = "$mediaText • COD ${DateKeyUtils.formatCurrency(delivery.codAmount)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = PrestigeGold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -613,20 +587,99 @@ fun OverviewScreen(
                                 StatusBadge(delivery.deliveryStatus.label, bg, fg)
                             }
                             Spacer(modifier = Modifier.width(8.dp))
+                            if (delivery.deliveryStatus != DeliveryStatus.DELIVERED) {
+                                FilledTonalButton(
+                                    onClick = { onMarkDelivered(delivery) },
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = NeonEmerald.copy(alpha = 0.22f),
+                                        contentColor = NeonEmerald
+                                    )
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.CheckCircle,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text("Done")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 11. Customer Directory Snapshot
+            if (customersPreview.isNotEmpty()) {
+                item {
+                    SectionHeaderRow(
+                        title = "Saved Customers Directory",
+                        countText = "${metrics.customersCount} total customers saved",
+                        onViewAll = onNavigateCustomers
+                    )
+                }
+                items(customersPreview, key = { "ov_cust_${it.id}" }) { customer ->
+                    GlassNeonCard(
+                        cornerRadius = 16.dp,
+                        borderStart = PrestigeGold.copy(0.45f),
+                        borderEnd = CyberPurple.copy(0.45f),
+                        onClick = onNavigateCustomers,
+                        contentPadding = PaddingValues(13.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = customer.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = TextIcePrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (customer.businessType.isNotBlank()) {
+                                        StatusBadge(
+                                            label = customer.businessType,
+                                            bgColor = CyberPurple.copy(alpha = 0.22f),
+                                            fgColor = NeonCyan
+                                        )
+                                    }
+                                }
+                                val sub = listOfNotNull(
+                                    customer.phone.takeIf { it.isNotBlank() },
+                                    customer.address.takeIf { it.isNotBlank() }
+                                ).joinToString(" • ")
+                                if (sub.isNotBlank()) {
+                                    Text(
+                                        text = sub,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextNebulaMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
                             FilledTonalButton(
-                                onClick = { onMarkDelivered(delivery) },
+                                onClick = { onCreateOrderForCustomer(customer) },
                                 colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = NeonEmerald.copy(alpha = 0.22f),
-                                    contentColor = NeonEmerald
+                                    containerColor = NeonCyan.copy(alpha = 0.18f),
+                                    contentColor = NeonCyan
                                 )
                             ) {
                                 Icon(
-                                    imageVector = Icons.Outlined.CheckCircle,
+                                    imageVector = Icons.Outlined.AddShoppingCart,
                                     contentDescription = null,
                                     modifier = Modifier.size(16.dp)
                                 )
-                                Spacer(modifier = Modifier.width(5.dp))
-                                Text("Done")
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Order")
                             }
                         }
                     }
@@ -646,24 +699,27 @@ private fun HeroMetricTile(
 ) {
     Surface(
         shape = MaterialTheme.shapes.small,
-        color = GlassNavyElevated.copy(alpha = 0.55f),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.42f)),
+        color = GlassNavyElevated.copy(alpha = 0.58f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.44f)),
         modifier = modifier
     ) {
         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = accent
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = value,
-                style = MaterialTheme.typography.titleLarge,
+                style = MaterialTheme.typography.titleMedium,
                 fontFamily = JetBrainsMonoFamily,
                 fontWeight = FontWeight.Bold,
                 color = TextIcePrimary,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = subValue,
@@ -725,7 +781,7 @@ private fun SectionHeaderRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column {
+        Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
@@ -734,7 +790,9 @@ private fun SectionHeaderRow(
             Text(
                 text = countText,
                 style = MaterialTheme.typography.bodySmall,
-                color = TextNebulaMuted
+                color = TextNebulaMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
         TextButton(onClick = onViewAll) {

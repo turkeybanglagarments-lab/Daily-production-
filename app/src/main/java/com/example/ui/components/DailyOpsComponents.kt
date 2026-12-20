@@ -379,7 +379,7 @@ fun DateNavigatorBar(
 
     if (showPicker) {
         val pickerState = rememberDatePickerState(
-            initialSelectedDateMillis = DateKeyUtils.toMillis(selectedDateKey)
+            initialSelectedDateMillis = DateKeyUtils.toUtcMillis(selectedDateKey)
         )
         DatePickerDialog(
             onDismissRequest = { showPicker = false },
@@ -387,7 +387,7 @@ fun DateNavigatorBar(
                 TextButton(
                     onClick = {
                         pickerState.selectedDateMillis?.let { millis ->
-                            onDateSelected(DateKeyUtils.fromMillis(millis))
+                            onDateSelected(DateKeyUtils.fromUtcMillis(millis))
                         }
                         showPicker = false
                     }

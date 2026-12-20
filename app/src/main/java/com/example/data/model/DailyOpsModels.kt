@@ -347,25 +347,60 @@ object DateKeyUtils {
         return sdf.format(Date())
     }
 
-    fun fromMillis(millis: Long): String {
-        val sdf = SimpleDateFormat(PATTERN, Locale.US)
+    fun fromMillis(millis: Long): String = fromUtcMillis(millis)
+
+    fun toMillis(dateKey: String): Long = toUtcMillis(dateKey)
+
+    fun fromUtcMillis(millis: Long): String {
+        val sdf = SimpleDateFormat(PATTERN, Locale.US).apply {
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        }
         return sdf.format(Date(millis))
     }
 
-    fun toMillis(dateKey: String): Long {
-        val sdf = SimpleDateFormat(PATTERN, Locale.US)
+    fun toUtcMillis(dateKey: String): Long {
+        val normalized = normalizeDateKey(dateKey) ?: todayKey()
+        val sdf = SimpleDateFormat(PATTERN, Locale.US).apply {
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        }
         return try {
-            sdf.parse(dateKey)?.time ?: System.currentTimeMillis()
+            sdf.parse(normalized)?.time ?: System.currentTimeMillis()
         } catch (_: Exception) {
             System.currentTimeMillis()
         }
     }
 
+    fun normalizeDateKey(raw: String): String? {
+        val ascii = buildString(raw.length) {
+            for (ch in raw.trim()) {
+                when (ch) {
+                    in '০'..'৯' -> append(('0'.code + (ch.code - '০'.code)).toChar())
+                    '/', '.' -> append('-')
+                    else -> append(ch)
+                }
+            }
+        }
+        if (ascii.isEmpty()) return null
+        val parts = ascii.split('-')
+        if (parts.size != 3) return null
+        val p0 = parts[0].toIntOrNull() ?: return null
+        val p1 = parts[1].toIntOrNull() ?: return null
+        val p2 = parts[2].toIntOrNull() ?: return null
+        val (year, month, day) = when {
+            parts[0].length == 4 -> Triple(p0, p1, p2)
+            parts[2].length == 4 -> Triple(p2, p1, p0)
+            else -> return null
+        }
+        if (year !in 2000..2100 || month !in 1..12 || day !in 1..31) return null
+        return String.format(Locale.US, "%04d-%02d-%02d", year, month, day)
+    }
+
     fun shiftDays(dateKey: String, deltaDays: Int): String {
         val sdf = SimpleDateFormat(PATTERN, Locale.US)
+        val normalized = normalizeDateKey(dateKey) ?: todayKey()
         val cal = Calendar.getInstance()
         cal.time = try {
-            sdf.parse(dateKey) ?: Date()
+            sdf.parse(normalized) ?: Date()
         } catch (_: Exception) {
             Date()
         }

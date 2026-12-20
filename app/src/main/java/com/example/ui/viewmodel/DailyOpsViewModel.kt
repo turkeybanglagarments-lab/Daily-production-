@@ -82,8 +82,21 @@ class DailyOpsViewModel(
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
+    private val _syncAlert = MutableStateFlow<String?>(null)
+    val syncAlert: StateFlow<String?> = _syncAlert.asStateFlow()
+
     fun clearSaveError() {
         _saveError.value = null
+    }
+
+    fun clearSyncAlert() {
+        _syncAlert.value = null
+    }
+
+    private fun handleDelayedWriteError(action: String): (Throwable) -> Unit = { err ->
+        val msg = formatSaveError(err, "Sync failed while $action. Changes were not saved on server.")
+        _syncAlert.value = msg
+        _messages.tryEmit(msg)
     }
 
     private fun formatSaveError(err: Throwable, fallback: String): String {
@@ -285,7 +298,7 @@ class DailyOpsViewModel(
     )
 
     fun selectDate(dateKey: String) {
-        _selectedDateKey.value = dateKey
+        _selectedDateKey.value = DateKeyUtils.normalizeDateKey(dateKey) ?: dateKey
         _showAllDates.value = false
     }
 
@@ -315,6 +328,7 @@ class DailyOpsViewModel(
     ) {
         viewModelScope.launch {
             _saveError.value = null
+            _syncAlert.value = null
             _isSaving.value = true
             val result = repository.saveCustomer(
                 userId = currentUserId,
@@ -323,7 +337,8 @@ class DailyOpsViewModel(
                 businessType = businessType,
                 phone = phone,
                 address = address,
-                notes = notes
+                notes = notes,
+                onDelayedFailure = handleDelayedWriteError("saving customer")
             )
             _isSaving.value = false
             result.onSuccess {
@@ -369,12 +384,14 @@ class DailyOpsViewModel(
     ) {
         viewModelScope.launch {
             _saveError.value = null
+            _syncAlert.value = null
             _isSaving.value = true
+            val normalizedDate = DateKeyUtils.normalizeDateKey(dateKey) ?: dateKey.trim()
             val result = repository.saveOrder(
                 userId = currentUserId,
                 existingOrderId = existingOrder?.id?.takeIf { it.isNotBlank() },
                 existingStatus = existingOrder?.orderStatus,
-                dateKey = dateKey,
+                dateKey = normalizedDate,
                 customerId = customerId,
                 customerName = customerName,
                 customerPhone = customerPhone,
@@ -385,11 +402,15 @@ class DailyOpsViewModel(
                 notes = notes,
                 status = status,
                 paymentStatus = paymentStatus,
-                saveCustomerToDirectory = saveCustomerToDirectory
+                saveCustomerToDirectory = saveCustomerToDirectory,
+                onDelayedFailure = handleDelayedWriteError("saving order")
             )
             _isSaving.value = false
             result.onSuccess { synced ->
                 _saveError.value = null
+                if (!_showAllDates.value && normalizedDate != _selectedDateKey.value) {
+                    _selectedDateKey.value = normalizedDate
+                }
                 _messages.tryEmit(
                     when {
                         !synced -> "Order saved offline — will sync when online"
@@ -408,16 +429,29 @@ class DailyOpsViewModel(
 
     fun updateOrderStatus(order: CustomerOrder, newStatus: OrderStatus, newPayment: PaymentStatus) {
         viewModelScope.launch {
+            _syncAlert.value = null
             val nextPaid = when (newPayment) {
                 PaymentStatus.PAID -> order.totalAmount
                 PaymentStatus.UNPAID -> 0.0
                 PaymentStatus.PARTIAL -> order.effectivePaidAmount
             }
-            val result = repository.updateOrderStatus(currentUserId, order.id, newStatus, newPayment, nextPaid)
-            result.onSuccess {
-                _messages.tryEmit("Order marked ${newStatus.label}")
+            val result = repository.updateOrderStatus(
+                userId = currentUserId,
+                orderId = order.id,
+                status = newStatus,
+                paymentStatus = newPayment,
+                paidAmount = nextPaid,
+                onDelayedFailure = handleDelayedWriteError("updating order")
+            )
+            result.onSuccess { synced ->
+                _messages.tryEmit(
+                    if (synced) "Order marked ${newStatus.label}"
+                    else "Order update saved offline — will sync when online"
+                )
             }.onFailure { err ->
-                _messages.tryEmit(err.localizedMessage ?: "Could not update order")
+                val msg = formatSaveError(err, "Could not update order")
+                _syncAlert.value = msg
+                _messages.tryEmit(msg)
             }
         }
     }
@@ -453,11 +487,13 @@ class DailyOpsViewModel(
     ) {
         viewModelScope.launch {
             _saveError.value = null
+            _syncAlert.value = null
             _isSaving.value = true
+            val normalizedDate = DateKeyUtils.normalizeDateKey(dateKey) ?: dateKey.trim()
             val result = repository.saveProduction(
                 userId = currentUserId,
                 existingBatch = existingBatch,
-                dateKey = dateKey,
+                dateKey = normalizedDate,
                 productName = productName,
                 batchCode = batchCode,
                 targetQty = targetQty,
@@ -468,11 +504,15 @@ class DailyOpsViewModel(
                 rawMaterialNotes = rawMaterialNotes,
                 status = status,
                 items = items,
-                unitPrice = unitPrice
+                unitPrice = unitPrice,
+                onDelayedFailure = handleDelayedWriteError("saving production")
             )
             _isSaving.value = false
             result.onSuccess { synced ->
                 _saveError.value = null
+                if (!_showAllDates.value && normalizedDate != _selectedDateKey.value) {
+                    _selectedDateKey.value = normalizedDate
+                }
                 _messages.tryEmit(
                     when {
                         !synced -> "Production saved offline — will sync when online"
@@ -506,9 +546,11 @@ class DailyOpsViewModel(
     ) {
         viewModelScope.launch {
             _saveError.value = null
+            _syncAlert.value = null
             _isSaving.value = true
+            val normalizedDate = DateKeyUtils.normalizeDateKey(dateKey) ?: dateKey.trim()
             val updatedBatch = existingBatch.copy(
-                dateKey = dateKey,
+                dateKey = normalizedDate,
                 productName = productName,
                 batchCode = batchCode,
                 targetQty = targetQty,
@@ -540,11 +582,15 @@ class DailyOpsViewModel(
                 deliveryAmount = pricing.producedValue,
                 codAmount = pricing.payableCod,
                 deliveryFee = 0.0,
-                notes = rawMaterialNotes
+                notes = rawMaterialNotes,
+                onDelayedFailure = handleDelayedWriteError("submitting production to delivery")
             )
             _isSaving.value = false
             result.onSuccess { synced ->
                 _saveError.value = null
+                if (!_showAllDates.value && normalizedDate != _selectedDateKey.value) {
+                    _selectedDateKey.value = normalizedDate
+                }
                 _messages.tryEmit(
                     when {
                         !synced -> "Submitted locally — will sync to cloud when online"
@@ -563,6 +609,7 @@ class DailyOpsViewModel(
 
     fun stepProductionQty(batch: ProductionBatch, delta: Double) {
         viewModelScope.launch {
+            _syncAlert.value = null
             val updatedQty = (batch.producedQty + delta).coerceIn(0.0, 1_000_000.0)
             val autoStatus = when {
                 updatedQty >= batch.targetQty -> ProductionStatus.COMPLETED
@@ -574,9 +621,18 @@ class DailyOpsViewModel(
             } else {
                 batch.items
             }
-            val result = repository.updateProductionProgress(currentUserId, batch, updatedQty, autoStatus, updatedItems)
+            val result = repository.updateProductionProgress(
+                userId = currentUserId,
+                batch = batch,
+                producedQty = updatedQty,
+                status = autoStatus,
+                updatedItems = updatedItems,
+                onDelayedFailure = handleDelayedWriteError("updating production")
+            )
             result.onFailure { err ->
-                _messages.tryEmit(err.localizedMessage ?: "Failed to update batch")
+                val msg = formatSaveError(err, "Failed to update batch")
+                _syncAlert.value = msg
+                _messages.tryEmit(msg)
             }
         }
     }
@@ -604,6 +660,7 @@ class DailyOpsViewModel(
     ) {
         viewModelScope.launch {
             _saveError.value = null
+            _syncAlert.value = null
             _isSaving.value = true
             val result = repository.submitProductionToDelivery(
                 userId = currentUserId,
@@ -624,7 +681,8 @@ class DailyOpsViewModel(
                 deliveryAmount = deliveryAmount,
                 codAmount = codAmount,
                 deliveryFee = deliveryFee,
-                notes = notes
+                notes = notes,
+                onDelayedFailure = handleDelayedWriteError("submitting delivery")
             )
             _isSaving.value = false
             result.onSuccess { synced ->
@@ -680,6 +738,7 @@ class DailyOpsViewModel(
     ) {
         viewModelScope.launch {
             _saveError.value = null
+            _syncAlert.value = null
             _isSaving.value = true
             val result = repository.updateExistingDelivery(
                 userId = currentUserId,
@@ -699,7 +758,8 @@ class DailyOpsViewModel(
                 codAmount = codAmount,
                 deliveryFee = deliveryFee,
                 notes = notes,
-                status = status
+                status = status,
+                onDelayedFailure = handleDelayedWriteError("updating delivery")
             )
             _isSaving.value = false
             result.onSuccess { synced ->
@@ -716,11 +776,23 @@ class DailyOpsViewModel(
 
     fun updateDeliveryStatus(delivery: DeliveryRecord, status: DeliveryStatus) {
         viewModelScope.launch {
-            val result = repository.updateDeliveryStatus(currentUserId, delivery.id, status, delivery.notes)
-            result.onSuccess {
-                _messages.tryEmit("Delivery marked ${status.label}")
+            _syncAlert.value = null
+            val result = repository.updateDeliveryStatus(
+                userId = currentUserId,
+                deliveryId = delivery.id,
+                status = status,
+                notes = delivery.notes,
+                onDelayedFailure = handleDelayedWriteError("updating delivery status")
+            )
+            result.onSuccess { synced ->
+                _messages.tryEmit(
+                    if (synced) "Delivery marked ${status.label}"
+                    else "Delivery status saved offline — will sync when online"
+                )
             }.onFailure { err ->
-                _messages.tryEmit(err.localizedMessage ?: "Failed to update delivery")
+                val msg = formatSaveError(err, "Failed to update delivery")
+                _syncAlert.value = msg
+                _messages.tryEmit(msg)
             }
         }
     }
