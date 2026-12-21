@@ -397,6 +397,7 @@ class DailyOpsRepository(
     private data class CatalogItemDraft(
         val name: String,
         val defaultSize: String,
+        val defaultBrandType: String,
         val unit: String,
         val unitPrice: Double
     )
@@ -412,10 +413,11 @@ class DailyOpsRepository(
             val cleanName = ItemCatalogUtils.normalizeItemName(entry.name)
             if (cleanName.isNotEmpty()) {
                 val cleanSize = ItemCatalogUtils.normalizeItemSize(entry.defaultSize)
+                val cleanBrandType = ItemCatalogUtils.normalizeBrandType(entry.defaultBrandType)
                 val cleanUnit = entry.unit.trim().ifBlank { "pcs" }.take(20)
                 val cleanPrice = entry.unitPrice.coerceIn(0.0, 10_000_000.0)
                 val docId = ItemCatalogUtils.catalogDocId(cleanName)
-                deduped[docId] = CatalogItemDraft(cleanName, cleanSize, cleanUnit, cleanPrice)
+                deduped[docId] = CatalogItemDraft(cleanName, cleanSize, cleanBrandType, cleanUnit, cleanPrice)
             }
         }
         val itemsCol = userDoc.collection("items")
@@ -433,6 +435,9 @@ class DailyOpsRepository(
                 if (itemDraft.defaultSize.isNotEmpty()) {
                     updateFields["defaultSize"] = itemDraft.defaultSize
                 }
+                if (itemDraft.defaultBrandType.isNotEmpty()) {
+                    updateFields["defaultBrandType"] = itemDraft.defaultBrandType
+                }
                 batch.update(itemRef, updateFields)
             } else {
                 batch.set(
@@ -442,6 +447,7 @@ class DailyOpsRepository(
                         "name" to itemDraft.name,
                         "nameLower" to itemDraft.name.lowercase(),
                         "defaultSize" to itemDraft.defaultSize,
+                        "defaultBrandType" to itemDraft.defaultBrandType,
                         "unit" to itemDraft.unit,
                         "unitPrice" to itemDraft.unitPrice,
                         "createdAt" to FieldValue.serverTimestamp(),
@@ -471,6 +477,7 @@ class DailyOpsRepository(
                 deduped[cleanItem.lowercase()] = line.copy(
                     itemName = cleanItem,
                     itemSize = ItemCatalogUtils.normalizeItemSize(line.itemSize),
+                    brandType = ItemCatalogUtils.normalizeBrandType(line.brandType),
                     unit = line.unit.trim().ifBlank { "pcs" }.take(20),
                     unitPrice = line.unitPrice.coerceIn(0.0, 10_000_000.0)
                 )
@@ -491,6 +498,7 @@ class DailyOpsRepository(
                         "itemName" to line.itemName,
                         "itemNameLower" to line.itemName.lowercase(),
                         "itemSize" to line.itemSize,
+                        "brandType" to line.brandType,
                         "unit" to line.unit,
                         "unitPrice" to line.unitPrice,
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -506,6 +514,7 @@ class DailyOpsRepository(
                         "itemName" to line.itemName,
                         "itemNameLower" to line.itemName.lowercase(),
                         "itemSize" to line.itemSize,
+                        "brandType" to line.brandType,
                         "unit" to line.unit,
                         "unitPrice" to line.unitPrice,
                         "createdAt" to FieldValue.serverTimestamp(),
@@ -520,6 +529,7 @@ class DailyOpsRepository(
         userId: String,
         name: String,
         defaultSize: String = "",
+        defaultBrandType: String = "",
         unit: String,
         unitPrice: Double,
         onDelayedFailure: ((Throwable) -> Unit)? = null
@@ -530,6 +540,7 @@ class DailyOpsRepository(
             val cleanName = ItemCatalogUtils.normalizeItemName(name)
             require(cleanName.isNotEmpty()) { "Item name is required." }
             val cleanSize = ItemCatalogUtils.normalizeItemSize(defaultSize)
+            val cleanBrandType = ItemCatalogUtils.normalizeBrandType(defaultBrandType)
             val cleanUnit = unit.trim().ifBlank { "pcs" }.take(20)
             val cleanPrice = unitPrice.coerceIn(0.0, 10_000_000.0)
             val docId = ItemCatalogUtils.catalogDocId(cleanName)
@@ -547,6 +558,9 @@ class DailyOpsRepository(
                 if (cleanSize.isNotEmpty()) {
                     updateMap["defaultSize"] = cleanSize
                 }
+                if (cleanBrandType.isNotEmpty()) {
+                    updateMap["defaultBrandType"] = cleanBrandType
+                }
                 docRef.update(updateMap).awaitWrite(OperationType.UPDATE, docPath, onDelayedFailure)
             } else {
                 docRef.set(
@@ -555,6 +569,7 @@ class DailyOpsRepository(
                         "name" to cleanName,
                         "nameLower" to cleanName.lowercase(),
                         "defaultSize" to cleanSize,
+                        "defaultBrandType" to cleanBrandType,
                         "unit" to cleanUnit,
                         "unitPrice" to cleanPrice,
                         "createdAt" to FieldValue.serverTimestamp(),
@@ -577,6 +592,7 @@ class DailyOpsRepository(
         customerPhone: String,
         itemName: String,
         itemSize: String,
+        brandType: String = "",
         unit: String,
         unitPrice: Double,
         onDelayedFailure: ((Throwable) -> Unit)? = null
@@ -593,6 +609,7 @@ class DailyOpsRepository(
             require(cleanItemName.isNotEmpty()) { "Item name is required." }
 
             val cleanSize = ItemCatalogUtils.normalizeItemSize(itemSize)
+            val cleanBrandType = ItemCatalogUtils.normalizeBrandType(brandType)
             val cleanUnit = unit.trim().ifBlank { "pcs" }.take(20)
             val cleanPrice = unitPrice.coerceIn(0.0, 10_000_000.0)
             val docId = CustomerIdentityUtils.customerItemPresetDocId(customerKey, cleanItemName)
@@ -607,6 +624,7 @@ class DailyOpsRepository(
                         "itemName" to cleanItemName,
                         "itemNameLower" to cleanItemName.lowercase(),
                         "itemSize" to cleanSize,
+                        "brandType" to cleanBrandType,
                         "unit" to cleanUnit,
                         "unitPrice" to cleanPrice,
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -621,6 +639,7 @@ class DailyOpsRepository(
                         "itemName" to cleanItemName,
                         "itemNameLower" to cleanItemName.lowercase(),
                         "itemSize" to cleanSize,
+                        "brandType" to cleanBrandType,
                         "unit" to cleanUnit,
                         "unitPrice" to cleanPrice,
                         "createdAt" to FieldValue.serverTimestamp(),
@@ -652,6 +671,8 @@ class DailyOpsRepository(
         paidAmount: Double,
         deliveryAddress: String,
         estimatedDeliveryDate: String = "",
+        urgentDelivery: Boolean = false,
+        deliveryWithinDays: Int = 0,
         notes: String,
         status: OrderStatus,
         paymentStatus: PaymentStatus,
@@ -663,7 +684,15 @@ class DailyOpsRepository(
         return try {
             val uid = requireMatchingUser(userId)
             val normalizedDateKey = validateDateKey(dateKey)
+            val cleanWithinDays = deliveryWithinDays.coerceIn(0, 3650)
             val normalizedEstDeliveryDate = validateOptionalDateKey(estimatedDeliveryDate, "Estimate delivery date")
+                .let { parsedEst ->
+                    if (parsedEst.isBlank() && cleanWithinDays > 0) {
+                        DateKeyUtils.shiftDays(normalizedDateKey, cleanWithinDays)
+                    } else {
+                        parsedEst
+                    }
+                }
             val cleanCustomer = customerName.trim().take(80)
             val cleanPhone = customerPhone.trim().take(30)
             val cleanAddress = deliveryAddress.trim().take(200)
@@ -679,11 +708,13 @@ class DailyOpsRepository(
                 require(line.quantity > 0.0 && line.quantity <= 1_000_000.0) { "Item quantity must be greater than 0." }
                 require(line.unitPrice >= 0.0 && line.unitPrice <= 10_000_000.0) { "Unit price is out of range." }
                 val cleanSize = ItemCatalogUtils.normalizeItemSize(line.itemSize)
+                val cleanBrandType = ItemCatalogUtils.normalizeBrandType(line.brandType)
                 val cleanUnit = line.unit.trim().ifBlank { "pcs" }.take(20)
                 val computedLineTotal = (line.quantity * line.unitPrice).coerceAtLeast(0.0)
                 OrderLineItem(
                     itemName = itemTitle,
                     itemSize = cleanSize,
+                    brandType = cleanBrandType,
                     quantity = line.quantity,
                     unit = cleanUnit,
                     unitPrice = line.unitPrice,
@@ -712,6 +743,7 @@ class DailyOpsRepository(
                 mapOf(
                     "itemName" to line.itemName,
                     "itemSize" to line.itemSize,
+                    "brandType" to line.brandType,
                     "quantity" to line.quantity,
                     "unit" to line.unit,
                     "unitPrice" to line.unitPrice,
@@ -773,6 +805,8 @@ class DailyOpsRepository(
                     "paidAmount" to resolvedPaid,
                     "deliveryAddress" to cleanAddress,
                     "estimatedDeliveryDate" to normalizedEstDeliveryDate,
+                    "urgentDelivery" to urgentDelivery,
+                    "deliveryWithinDays" to cleanWithinDays,
                     "notes" to cleanNotes,
                     "status" to status.name,
                     "paymentStatus" to paymentStatus.name,
@@ -791,6 +825,7 @@ class DailyOpsRepository(
                     mapOf(
                         "itemName" to line.itemName,
                         "itemSize" to line.itemSize,
+                        "brandType" to line.brandType,
                         "targetQty" to line.quantity,
                         "producedQty" to 0.0,
                         "unit" to line.unit,
@@ -806,6 +841,8 @@ class DailyOpsRepository(
                     "customerPhone" to cleanPhone,
                     "deliveryAddress" to cleanAddress,
                     "estimatedDeliveryDate" to normalizedEstDeliveryDate,
+                    "urgentDelivery" to urgentDelivery,
+                    "deliveryWithinDays" to cleanWithinDays,
                     "codAmount" to dueAmount,
                     "unitPrice" to primaryItem.unitPrice,
                     "orderTotalAmount" to totalAmount,
@@ -830,7 +867,9 @@ class DailyOpsRepository(
                     uid = uid,
                     userDoc = userDoc,
                     batch = batch,
-                    entries = sanitizedItems.map { CatalogItemDraft(it.itemName, it.itemSize, it.unit, it.unitPrice) }
+                    entries = sanitizedItems.map {
+                        CatalogItemDraft(it.itemName, it.itemSize, it.brandType, it.unit, it.unitPrice)
+                    }
                 )
                 upsertCustomerItemPresetsInBatch(
                     uid = uid,
@@ -910,6 +949,8 @@ class DailyOpsRepository(
                     "paidAmount" to resolvedPaid,
                     "deliveryAddress" to cleanAddress,
                     "estimatedDeliveryDate" to normalizedEstDeliveryDate,
+                    "urgentDelivery" to urgentDelivery,
+                    "deliveryWithinDays" to cleanWithinDays,
                     "notes" to cleanNotes,
                     "status" to status.name,
                     "paymentStatus" to paymentStatus.name,
@@ -946,6 +987,7 @@ class DailyOpsRepository(
                         mapOf(
                             "itemName" to line.itemName,
                             "itemSize" to line.itemSize,
+                            "brandType" to line.brandType,
                             "targetQty" to line.quantity,
                             "producedQty" to prevProduced.coerceAtLeast(0.0),
                             "unit" to line.unit,
@@ -960,6 +1002,8 @@ class DailyOpsRepository(
                             "customerPhone" to cleanPhone,
                             "deliveryAddress" to cleanAddress,
                             "estimatedDeliveryDate" to normalizedEstDeliveryDate,
+                            "urgentDelivery" to urgentDelivery,
+                            "deliveryWithinDays" to cleanWithinDays,
                             "codAmount" to dueAmount,
                             "unitPrice" to primaryItem.unitPrice,
                             "orderTotalAmount" to totalAmount,
@@ -1001,7 +1045,9 @@ class DailyOpsRepository(
                     uid = uid,
                     userDoc = userDoc,
                     batch = writeBatch,
-                    entries = sanitizedItems.map { CatalogItemDraft(it.itemName, it.itemSize, it.unit, it.unitPrice) }
+                    entries = sanitizedItems.map {
+                        CatalogItemDraft(it.itemName, it.itemSize, it.brandType, it.unit, it.unitPrice)
+                    }
                 )
                 upsertCustomerItemPresetsInBatch(
                     uid = uid,
@@ -1352,6 +1398,7 @@ class DailyOpsRepository(
                 mapOf(
                     "itemName" to line.itemName.trim().take(100),
                     "itemSize" to ItemCatalogUtils.normalizeItemSize(line.itemSize),
+                    "brandType" to ItemCatalogUtils.normalizeBrandType(line.brandType),
                     "targetQty" to line.targetQty.coerceIn(0.01, 1_000_000.0),
                     "producedQty" to line.producedQty.coerceIn(0.0, 1_000_000.0),
                     "unit" to line.unit.trim().ifBlank { "pcs" }.take(20),
@@ -1363,9 +1410,11 @@ class DailyOpsRepository(
             val col = userDoc.collection("productions")
             val catalogEntries = buildList {
                 if (items.isNotEmpty()) {
-                    items.forEach { add(CatalogItemDraft(it.itemName, it.itemSize, it.unit, it.unitPrice)) }
+                    items.forEach {
+                        add(CatalogItemDraft(it.itemName, it.itemSize, it.brandType, it.unit, it.unitPrice))
+                    }
                 } else {
-                    add(CatalogItemDraft(cleanProduct, "", cleanUnit, cleanUnitPrice))
+                    add(CatalogItemDraft(cleanProduct, "", "", cleanUnit, cleanUnitPrice))
                 }
             }
             if (existingBatch == null || existingBatch.id.isBlank()) {
@@ -1378,6 +1427,9 @@ class DailyOpsRepository(
                     "customerName" to "",
                     "customerPhone" to "",
                     "deliveryAddress" to "",
+                    "estimatedDeliveryDate" to "",
+                    "urgentDelivery" to false,
+                    "deliveryWithinDays" to 0,
                     "codAmount" to 0.0,
                     "unitPrice" to cleanUnitPrice,
                     "orderTotalAmount" to (targetQty * cleanUnitPrice),
@@ -1413,6 +1465,9 @@ class DailyOpsRepository(
                         "customerName" to existingBatch.customerName,
                         "customerPhone" to existingBatch.customerPhone,
                         "deliveryAddress" to existingBatch.deliveryAddress,
+                        "estimatedDeliveryDate" to existingBatch.estimatedDeliveryDate,
+                        "urgentDelivery" to existingBatch.urgentDelivery,
+                        "deliveryWithinDays" to existingBatch.deliveryWithinDays,
                         "codAmount" to existingBatch.codAmount,
                         "unitPrice" to cleanUnitPrice,
                         "orderTotalAmount" to existingBatch.orderTotalAmount,
@@ -1466,6 +1521,7 @@ class DailyOpsRepository(
                 mapOf(
                     "itemName" to line.itemName.trim().take(100),
                     "itemSize" to ItemCatalogUtils.normalizeItemSize(line.itemSize),
+                    "brandType" to ItemCatalogUtils.normalizeBrandType(line.brandType),
                     "targetQty" to line.targetQty.coerceIn(0.01, 1_000_000.0),
                     "producedQty" to line.producedQty.coerceIn(0.0, 1_000_000.0),
                     "unit" to line.unit.trim().ifBlank { "pcs" }.take(20),
@@ -1540,8 +1596,12 @@ class DailyOpsRepository(
             val summaryItems = updatedItems.filter { it.producedQty > 0.0 }
             val itemsSummary = if (summaryItems.isNotEmpty()) {
                 summaryItems.joinToString(", ") {
-                    val sizePart = it.itemSize.takeIf { s -> s.isNotBlank() }?.let { s -> " ($s)" }.orEmpty()
-                    "${DateKeyUtils.formatQty(it.producedQty)} ${it.unit} ${it.itemName}$sizePart"
+                    val metaParts = listOfNotNull(
+                        it.itemSize.takeIf { s -> s.isNotBlank() },
+                        ItemCatalogUtils.normalizeBrandType(it.brandType).takeIf { b -> b.isNotBlank() }
+                    )
+                    val metaSuffix = if (metaParts.isNotEmpty()) " (${metaParts.joinToString(" • ")})" else ""
+                    "${DateKeyUtils.formatQty(it.producedQty)} ${it.unit} ${it.itemName}$metaSuffix"
                 }.take(200)
             } else {
                 "${DateKeyUtils.formatQty(producedQty)} ${batch.unit} ${batch.productName}".take(200)
@@ -1551,6 +1611,7 @@ class DailyOpsRepository(
                 mapOf(
                     "itemName" to line.itemName.trim().take(100),
                     "itemSize" to ItemCatalogUtils.normalizeItemSize(line.itemSize),
+                    "brandType" to ItemCatalogUtils.normalizeBrandType(line.brandType),
                     "targetQty" to line.targetQty.coerceIn(0.01, 1_000_000.0),
                     "producedQty" to line.producedQty.coerceIn(0.0, 1_000_000.0),
                     "unit" to line.unit.trim().ifBlank { "pcs" }.take(20),

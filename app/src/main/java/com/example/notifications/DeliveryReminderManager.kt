@@ -33,12 +33,14 @@ data class DeliveryReminderItem(
     val estimatedDeliveryDate: String,
     val dueAmount: Double,
     val daysRemaining: Int,
-    val orderStatusLabel: String
+    val orderStatusLabel: String,
+    val urgentOrder: Boolean = false,
+    val deliveryWithinDays: Int = 0
 ) {
     val isOneDayBefore: Boolean get() = daysRemaining == 1
     val isDueToday: Boolean get() = daysRemaining == 0
     val isOverdue: Boolean get() = daysRemaining < 0
-    val isUrgent: Boolean get() = daysRemaining <= 1
+    val isUrgent: Boolean get() = daysRemaining <= 1 || urgentOrder
     val notificationKey: String get() = "${orderId}|${estimatedDeliveryDate}|${daysRemaining}"
     val phoneDedupeKey: String get() = "${orderId}|${estimatedDeliveryDate}"
     val reminderTriggerDateKey: String
@@ -91,17 +93,22 @@ object DeliveryReminderCalculator {
                 estimatedDeliveryDate = normalizedEst,
                 dueAmount = order.dueAmount,
                 daysRemaining = daysRemaining,
-                orderStatusLabel = order.orderStatus.label
+                orderStatusLabel = order.orderStatus.label,
+                urgentOrder = order.urgentDelivery,
+                deliveryWithinDays = order.deliveryWithinDays
             )
         }.sortedWith(
             compareBy<DeliveryReminderItem> {
                 when {
-                    it.daysRemaining == 1 -> 0 // Highest priority: 1 day before Est. Delivery Date
-                    it.daysRemaining == 0 -> 1
-                    it.daysRemaining < 0 -> 2
-                    else -> 3
+                    it.urgentOrder && it.daysRemaining <= 1 -> 0
+                    it.daysRemaining == 1 -> 1 // Highest standard priority: 1 day before Est. Delivery Date
+                    it.daysRemaining == 0 -> 2
+                    it.daysRemaining < 0 -> 3
+                    it.urgentOrder -> 4
+                    else -> 5
                 }
-            }.thenBy { it.daysRemaining }
+            }.thenByDescending { it.urgentOrder }
+                .thenBy { it.daysRemaining }
                 .thenBy { it.customerName.lowercase() }
         )
     }
@@ -151,6 +158,8 @@ object DeliveryReminderPrefs {
                     put("estimatedDeliveryDate", estDate)
                     put("dueAmount", order.dueAmount)
                     put("orderStatusLabel", order.orderStatus.label)
+                    put("urgentDelivery", order.urgentDelivery)
+                    put("deliveryWithinDays", order.deliveryWithinDays)
                 }
             )
         }
@@ -183,7 +192,9 @@ object DeliveryReminderPrefs {
                             estimatedDeliveryDate = estDate,
                             dueAmount = obj.optDouble("dueAmount", 0.0),
                             daysRemaining = daysRemaining,
-                            orderStatusLabel = obj.optString("orderStatusLabel", "Pending")
+                            orderStatusLabel = obj.optString("orderStatusLabel", "Pending"),
+                            urgentOrder = obj.optBoolean("urgentDelivery", false),
+                            deliveryWithinDays = obj.optInt("deliveryWithinDays", 0)
                         )
                     )
                 }
@@ -308,8 +319,10 @@ object DeliveryNotificationHelper {
             } else {
                 ""
             }
-            val title = "Delivery Tomorrow (1 Day Left): ${item.customerName}"
-            val body = "${item.itemSummary} • Est. ${DateKeyUtils.formatDisplay(item.estimatedDeliveryDate)}$duePart"
+            val urgentTag = if (item.urgentOrder) "[URGENT] " else ""
+            val withinPart = if (item.deliveryWithinDays > 0) " • Within ${item.deliveryWithinDays}d" else ""
+            val title = "${urgentTag}Delivery Tomorrow (1 Day Left): ${item.customerName}"
+            val body = "${item.itemSummary} • Est. ${DateKeyUtils.formatDisplay(item.estimatedDeliveryDate)}$withinPart$duePart"
 
             val notification = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_notification_delivery)

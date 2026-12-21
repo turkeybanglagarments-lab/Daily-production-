@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.PersonSearch
+import androidx.compose.material.icons.outlined.PriorityHigh
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -38,6 +39,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -46,6 +48,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
@@ -107,15 +111,22 @@ fun OrderEditorSheet(
     isSaving: Boolean,
     saveError: String? = null,
     onDismiss: () -> Unit,
-    onSaveItemToCatalog: (name: String, defaultSize: String, unit: String, unitPrice: Double) -> Unit,
+    onSaveItemToCatalog: (
+        name: String,
+        defaultSize: String,
+        defaultBrandType: String,
+        unit: String,
+        unitPrice: Double
+    ) -> Unit,
     onSaveCustomerItemPreset: (
         customerName: String,
         customerPhone: String,
         itemName: String,
         itemSize: String,
+        brandType: String,
         unit: String,
         unitPrice: Double
-    ) -> Unit = { _, _, _, _, _, _ -> },
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
     onSave: (
         dateKey: String,
         customerId: String,
@@ -126,6 +137,8 @@ fun OrderEditorSheet(
         paidAmount: Double,
         deliveryAddress: String,
         estimatedDeliveryDate: String,
+        urgentDelivery: Boolean,
+        deliveryWithinDays: Int,
         notes: String,
         status: OrderStatus,
         paymentStatus: PaymentStatus,
@@ -167,6 +180,7 @@ fun OrderEditorSheet(
     // Current draft item inputs
     var draftItemName by remember { mutableStateOf("") }
     var draftItemSize by remember { mutableStateOf("") }
+    var draftBrandType by remember { mutableStateOf("") }
     var draftQtyText by remember { mutableStateOf("1") }
     var draftUnit by remember { mutableStateOf("pcs") }
     var draftUnitPriceText by remember { mutableStateOf("0") }
@@ -195,6 +209,7 @@ fun OrderEditorSheet(
                     name = preset.itemName,
                     nameLower = preset.itemNameLower,
                     defaultSize = preset.itemSize,
+                    defaultBrandType = preset.brandType,
                     unit = preset.unit,
                     unitPrice = preset.unitPrice
                 )
@@ -240,6 +255,20 @@ fun OrderEditorSheet(
     var estimatedDeliveryDate by remember(existingOrder) {
         mutableStateOf(existingOrder?.estimatedDeliveryDate ?: "")
     }
+    var urgentDelivery by remember(existingOrder) {
+        mutableStateOf(existingOrder?.urgentDelivery ?: false)
+    }
+    var deliveryWithinDaysText by remember(existingOrder, defaultDateKey) {
+        val initialDays = when {
+            (existingOrder?.deliveryWithinDays ?: 0) > 0 -> existingOrder?.deliveryWithinDays.toString()
+            existingOrder != null && existingOrder.estimatedDeliveryDate.isNotBlank() -> {
+                val diff = DateKeyUtils.daysBetween(existingOrder.dateKey, existingOrder.estimatedDeliveryDate)
+                if (diff != null && diff >= 0) diff.toString() else ""
+            }
+            else -> ""
+        }
+        mutableStateOf(initialDays)
+    }
     var activeDatePicker by remember { mutableStateOf<OrderDatePickerTarget?>(null) }
     var validationError by remember { mutableStateOf<String?>(null) }
 
@@ -273,12 +302,20 @@ fun OrderEditorSheet(
             itemName = cleanItem
         )
         if (customerMatch != null && lastAutoFilledPair != pairKey) {
+            val matchedBrand = ItemCatalogUtils.normalizeBrandType(customerMatch.brandType)
             draftItemSize = customerMatch.itemSize
+            if (matchedBrand.isNotBlank()) {
+                draftBrandType = matchedBrand
+            }
             draftUnit = customerMatch.unit.ifBlank { "pcs" }
             draftUnitPriceText = DateKeyUtils.formatQty(customerMatch.unitPrice)
             lastAutoFilledPair = pairKey
-            val sizePart = if (customerMatch.itemSize.isNotBlank()) "Size: ${customerMatch.itemSize} • " else ""
-            presetBannerText = "Auto-filled for $cleanCustomer: $sizePart${DateKeyUtils.formatCurrency(customerMatch.unitPrice)}/${draftUnit} (editable)"
+            val metaParts = listOfNotNull(
+                customerMatch.itemSize.takeIf { it.isNotBlank() }?.let { "Size: $it" },
+                matchedBrand.takeIf { it.isNotBlank() }
+            )
+            val metaPrefix = if (metaParts.isNotEmpty()) "${metaParts.joinToString(" • ")} • " else ""
+            presetBannerText = "Auto-filled for $cleanCustomer: $metaPrefix${DateKeyUtils.formatCurrency(customerMatch.unitPrice)}/${draftUnit} (editable)"
         } else if (customerMatch == null) {
             presetBannerText = null
         }
@@ -287,6 +324,7 @@ fun OrderEditorSheet(
     fun applyItemSelection(
         itemName: String,
         fallbackSize: String,
+        fallbackBrandType: String,
         fallbackUnit: String,
         fallbackPrice: Double
     ) {
@@ -298,11 +336,15 @@ fun OrderEditorSheet(
             itemName = cleanName
         )
         val resolvedSize = customerMatch?.itemSize ?: fallbackSize
+        val resolvedBrandType = ItemCatalogUtils.normalizeBrandType(
+            customerMatch?.brandType?.takeIf { it.isNotBlank() } ?: fallbackBrandType
+        )
         val resolvedUnit = (customerMatch?.unit ?: fallbackUnit).ifBlank { "pcs" }
         val resolvedPrice = customerMatch?.unitPrice ?: fallbackPrice
 
         draftItemName = cleanName
         draftItemSize = resolvedSize
+        draftBrandType = resolvedBrandType
         draftUnit = resolvedUnit
         draftUnitPriceText = DateKeyUtils.formatQty(resolvedPrice)
         suppressSuggestionsForName = cleanName
@@ -311,8 +353,12 @@ fun OrderEditorSheet(
         val custKey = CustomerIdentityUtils.normalizeKey(customerName, customerPhone)
         lastAutoFilledPair = "$custKey||${cleanName.lowercase()}"
         presetBannerText = if (customerMatch != null) {
-            val sizePart = if (resolvedSize.isNotBlank()) "Size: $resolvedSize • " else ""
-            "Saved for ${customerName.trim()}: $sizePart${DateKeyUtils.formatCurrency(resolvedPrice)}/$resolvedUnit (editable)"
+            val metaParts = listOfNotNull(
+                resolvedSize.takeIf { it.isNotBlank() }?.let { "Size: $it" },
+                resolvedBrandType.takeIf { it.isNotBlank() }
+            )
+            val metaPrefix = if (metaParts.isNotEmpty()) "${metaParts.joinToString(" • ")} • " else ""
+            "Saved for ${customerName.trim()}: $metaPrefix${DateKeyUtils.formatCurrency(resolvedPrice)}/$resolvedUnit (editable)"
         } else {
             null
         }
@@ -343,6 +389,7 @@ fun OrderEditorSheet(
     fun resetDraftInputs() {
         draftItemName = ""
         draftItemSize = ""
+        draftBrandType = ""
         draftQtyText = "1"
         draftUnitPriceText = "0"
         editingItemIndex = null
@@ -377,10 +424,12 @@ fun OrderEditorSheet(
                 validationError = null
                 val finalName = ItemCatalogUtils.normalizeItemName(cleanName)
                 val finalSize = ItemCatalogUtils.normalizeItemSize(draftItemSize)
+                val finalBrandType = ItemCatalogUtils.normalizeBrandType(draftBrandType)
                 val finalUnit = draftUnit.trim().ifBlank { "pcs" }.take(20)
                 val lineItem = OrderLineItem(
                     itemName = finalName,
                     itemSize = finalSize,
+                    brandType = finalBrandType,
                     quantity = qty,
                     unit = finalUnit,
                     unitPrice = price,
@@ -391,9 +440,17 @@ fun OrderEditorSheet(
                 } else {
                     orderItems.add(lineItem)
                 }
-                onSaveItemToCatalog(finalName, finalSize, finalUnit, price)
+                onSaveItemToCatalog(finalName, finalSize, finalBrandType, finalUnit, price)
                 if (customerName.isNotBlank()) {
-                    onSaveCustomerItemPreset(customerName, customerPhone, finalName, finalSize, finalUnit, price)
+                    onSaveCustomerItemPreset(
+                        customerName,
+                        customerPhone,
+                        finalName,
+                        finalSize,
+                        finalBrandType,
+                        finalUnit,
+                        price
+                    )
                 }
                 resetDraftInputs()
                 true
@@ -654,7 +711,11 @@ fun OrderEditorSheet(
                             .testTag("customer_saved_items_strip")
                     ) {
                         customerSavedPresets.forEachIndexed { idx, preset ->
-                            val sizePart = if (preset.itemSize.isNotBlank()) " (${preset.itemSize})" else ""
+                            val chipMeta = listOfNotNull(
+                                preset.itemSize.takeIf { it.isNotBlank() },
+                                preset.brandType.takeIf { it.isNotBlank() }
+                            ).joinToString(" • ")
+                            val metaPart = if (chipMeta.isNotBlank()) " ($chipMeta)" else ""
                             FilterChip(
                                 selected = draftItemName.equals(preset.itemName, ignoreCase = true),
                                 onClick = {
@@ -662,13 +723,14 @@ fun OrderEditorSheet(
                                     applyItemSelection(
                                         itemName = preset.itemName,
                                         fallbackSize = preset.itemSize,
+                                        fallbackBrandType = preset.brandType,
                                         fallbackUnit = preset.unit,
                                         fallbackPrice = preset.unitPrice
                                     )
                                 },
                                 label = {
                                     Text(
-                                        text = "${preset.itemName}$sizePart • ${DateKeyUtils.formatCurrency(preset.unitPrice)}",
+                                        text = "${preset.itemName}$metaPart • ${DateKeyUtils.formatCurrency(preset.unitPrice)}",
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -736,10 +798,14 @@ fun OrderEditorSheet(
                                 itemName = suggestion.name
                             )
                             val shownSize = customerMatch?.itemSize ?: suggestion.defaultSize
+                            val shownBrand = ItemCatalogUtils.normalizeBrandType(
+                                customerMatch?.brandType?.takeIf { it.isNotBlank() } ?: suggestion.defaultBrandType
+                            )
                             val shownUnit = (customerMatch?.unit ?: suggestion.unit).ifBlank { "pcs" }
                             val shownPrice = customerMatch?.unitPrice ?: suggestion.unitPrice
                             val detailPrefix = if (customerMatch != null) "Customer Preset • " else ""
                             val sizeLabel = if (shownSize.isNotBlank()) "Size: $shownSize • " else ""
+                            val brandLabel = if (shownBrand.isNotBlank()) "$shownBrand • " else ""
 
                             Row(
                                 modifier = Modifier
@@ -749,6 +815,7 @@ fun OrderEditorSheet(
                                         applyItemSelection(
                                             itemName = suggestion.name,
                                             fallbackSize = suggestion.defaultSize,
+                                            fallbackBrandType = suggestion.defaultBrandType,
                                             fallbackUnit = suggestion.unit,
                                             fallbackPrice = suggestion.unitPrice
                                         )
@@ -767,7 +834,7 @@ fun OrderEditorSheet(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "$detailPrefix$sizeLabel$shownUnit • ${DateKeyUtils.formatCurrency(shownPrice)}",
+                                        text = "$detailPrefix$sizeLabel$brandLabel$shownUnit • ${DateKeyUtils.formatCurrency(shownPrice)}",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontFamily = JetBrainsMonoFamily,
                                         color = if (customerMatch != null) {
@@ -844,6 +911,40 @@ fun OrderEditorSheet(
                     singleLine = true,
                     modifier = Modifier.weight(0.75f)
                 )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Item Brand Category",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    ItemCatalogUtils.BRAND_TYPES.forEach { option ->
+                        val selected = draftBrandType.equals(option, ignoreCase = true)
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                if (!isCancelled) {
+                                    draftBrandType = if (selected) "" else option
+                                }
+                            },
+                            label = { Text(option) },
+                            modifier = Modifier.testTag(
+                                if (option == ItemCatalogUtils.BRANDED) {
+                                    "order_item_branded_chip"
+                                } else {
+                                    "order_item_non_branded_chip"
+                                }
+                            )
+                        )
+                    }
+                }
             }
 
             Row(
@@ -954,9 +1055,13 @@ fun OrderEditorSheet(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    if (item.itemSize.isNotBlank()) {
+                                    val itemMetaParts = listOfNotNull(
+                                        item.itemSize.takeIf { it.isNotBlank() }?.let { "Size: $it" },
+                                        item.brandType.takeIf { it.isNotBlank() }
+                                    )
+                                    if (itemMetaParts.isNotEmpty()) {
                                         Text(
-                                            text = "Size: ${item.itemSize}",
+                                            text = itemMetaParts.joinToString(" • "),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.primary
                                         )
@@ -975,11 +1080,12 @@ fun OrderEditorSheet(
                                                 editingItemIndex = index
                                                 draftItemName = item.itemName
                                                 draftItemSize = item.itemSize
+                                                draftBrandType = ItemCatalogUtils.normalizeBrandType(item.brandType)
                                                 draftQtyText = DateKeyUtils.formatQty(item.quantity)
                                                 draftUnit = item.unit.ifBlank { "pcs" }
                                                 draftUnitPriceText = DateKeyUtils.formatQty(item.unitPrice)
                                                 suppressSuggestionsForName = item.itemName
-                                                presetBannerText = "Editing item #${index + 1} — updated size & price will be saved"
+                                                presetBannerText = "Editing item #${index + 1} — updated details will be saved"
                                                 validationError = null
                                             },
                                             modifier = Modifier.testTag("edit_order_item_$index")
@@ -1176,76 +1282,275 @@ fun OrderEditorSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            val estPreviewFormatted = DateKeyUtils.normalizeDateKey(estimatedDeliveryDate)
-                ?.let { DateKeyUtils.formatDisplay(it) }
-            OutlinedTextField(
-                value = estimatedDeliveryDate,
-                onValueChange = { estimatedDeliveryDate = it.take(10) },
-                label = { Text("Estimate Delivery Date (YYYY-MM-DD)") },
-                placeholder = { Text("Optional • Select from calendar") },
-                supportingText = if (!estPreviewFormatted.isNullOrBlank()) {
-                    { Text(estPreviewFormatted) }
+            val baseDateKey = DateKeyUtils.normalizeDateKey(dateKey) ?: defaultDateKey
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = if (urgentDelivery) {
+                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.28f)
                 } else {
-                    null
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
                 },
-                enabled = !isCancelled,
-                singleLine = true,
-                trailingIcon = {
-                    if (!isCancelled) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (estimatedDeliveryDate.isNotBlank()) {
-                                IconButton(onClick = { estimatedDeliveryDate = "" }) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Close,
-                                        contentDescription = "Clear estimate delivery date"
-                                    )
-                                }
-                            }
-                            IconButton(
-                                onClick = { activeDatePicker = OrderDatePickerTarget.EST_DELIVERY_DATE },
-                                modifier = Modifier.testTag("order_est_delivery_date_picker_button")
+                border = BorderStroke(
+                    width = if (urgentDelivery) 1.4.dp else 1.dp,
+                    color = if (urgentDelivery) {
+                        MaterialTheme.colorScheme.error.copy(alpha = 0.78f)
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant
+                    }
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Delivery Schedule & Priority",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (urgentDelivery) {
+                            Surface(
+                                shape = MaterialTheme.shapes.extraSmall,
+                                color = MaterialTheme.colorScheme.error
                             ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.CalendarMonth,
-                                    contentDescription = "Pick estimate delivery date"
+                                Text(
+                                    text = "URGENT",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onError,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                 )
                             }
                         }
                     }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("order_est_delivery_date_input")
-            )
 
-            if (!isCancelled) {
-                val baseDateKey = DateKeyUtils.normalizeDateKey(dateKey) ?: defaultDateKey
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                ) {
-                    listOf(
-                        "Same Day" to 0,
-                        "+1 Day" to 1,
-                        "+2 Days" to 2,
-                        "+3 Days" to 3,
-                        "+7 Days" to 7
-                    ).forEach { (label, offset) ->
-                        val targetKey = DateKeyUtils.shiftDays(baseDateKey, offset)
-                        FilterChip(
-                            selected = DateKeyUtils.normalizeDateKey(estimatedDeliveryDate) == targetKey,
-                            onClick = {
-                                estimatedDeliveryDate = if (DateKeyUtils.normalizeDateKey(estimatedDeliveryDate) == targetKey) {
-                                    ""
-                                } else {
-                                    targetKey
+                    // Urgent Delivery Option Toggle
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = if (urgentDelivery) {
+                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (urgentDelivery) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !isCancelled) { urgentDelivery = !urgentDelivery }
+                            .testTag("order_urgent_delivery_row")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.PriorityHigh,
+                                    contentDescription = "Urgent delivery priority",
+                                    tint = if (urgentDelivery) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "Urgent Delivery",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (urgentDelivery) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = if (urgentDelivery) {
+                                            "Marked Urgent — highlighted in Orders, Production & Alerts"
+                                        } else {
+                                            "Tap to prioritize this order as Urgent"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (urgentDelivery) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
-                            },
-                            label = { Text(label) }
-                        )
+                            }
+                            Switch(
+                                checked = urgentDelivery,
+                                onCheckedChange = { if (!isCancelled) urgentDelivery = it },
+                                enabled = !isCancelled,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = MaterialTheme.colorScheme.onError,
+                                    checkedTrackColor = MaterialTheme.colorScheme.error
+                                ),
+                                modifier = Modifier.testTag("order_urgent_delivery_switch")
+                            )
+                        }
                     }
+
+                    // Deliver Within (Days) numeric field
+                    OutlinedTextField(
+                        value = deliveryWithinDaysText,
+                        onValueChange = { raw ->
+                            val digitsOnly = buildString {
+                                raw.forEach { ch ->
+                                    when (ch) {
+                                        in '0'..'9' -> append(ch)
+                                        in '০'..'৯' -> append(('0'.code + (ch.code - '০'.code)).toChar())
+                                    }
+                                }
+                            }.take(4)
+                            deliveryWithinDaysText = digitsOnly
+                            val parsedDays = digitsOnly.toIntOrNull()
+                            if (digitsOnly.isEmpty()) {
+                                estimatedDeliveryDate = ""
+                            } else if (parsedDays != null && parsedDays in 0..3650) {
+                                estimatedDeliveryDate = DateKeyUtils.shiftDays(baseDateKey, parsedDays)
+                            }
+                        },
+                        label = { Text("Deliver Within (Days)") },
+                        placeholder = { Text("How many days? e.g. 2, 5, 7") },
+                        suffix = {
+                            if (deliveryWithinDaysText.isNotBlank()) {
+                                val d = deliveryWithinDaysText.toIntOrNull() ?: 0
+                                Text(if (d == 1) "day" else "days")
+                            }
+                        },
+                        supportingText = {
+                            val d = deliveryWithinDaysText.toIntOrNull()
+                            val estNorm = DateKeyUtils.normalizeDateKey(estimatedDeliveryDate)
+                            if (d != null && d in 0..3650 && estNorm != null) {
+                                Text("Target: ${DateKeyUtils.formatDisplay(estNorm)}")
+                            } else {
+                                Text("Auto-sets Estimate Delivery Date from order date")
+                            }
+                        },
+                        enabled = !isCancelled,
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        trailingIcon = {
+                            if (!isCancelled && deliveryWithinDaysText.isNotBlank()) {
+                                IconButton(
+                                    onClick = {
+                                        deliveryWithinDaysText = ""
+                                        estimatedDeliveryDate = ""
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = "Clear delivery days"
+                                    )
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("order_delivery_within_days_input")
+                    )
+
+                    if (!isCancelled) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                        ) {
+                            listOf(
+                                "Same Day (0d)" to 0,
+                                "1 Day" to 1,
+                                "2 Days" to 2,
+                                "3 Days" to 3,
+                                "5 Days" to 5,
+                                "7 Days" to 7,
+                                "14 Days" to 14
+                            ).forEach { (label, offset) ->
+                                val targetKey = DateKeyUtils.shiftDays(baseDateKey, offset)
+                                val isSelected = DateKeyUtils.normalizeDateKey(estimatedDeliveryDate) == targetKey &&
+                                    (deliveryWithinDaysText.toIntOrNull() == offset || deliveryWithinDaysText.isBlank())
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = {
+                                        if (isSelected) {
+                                            deliveryWithinDaysText = ""
+                                            estimatedDeliveryDate = ""
+                                        } else {
+                                            deliveryWithinDaysText = offset.toString()
+                                            estimatedDeliveryDate = targetKey
+                                        }
+                                    },
+                                    label = { Text(label) }
+                                )
+                            }
+                        }
+                    }
+
+                    val estPreviewFormatted = DateKeyUtils.normalizeDateKey(estimatedDeliveryDate)
+                        ?.let { DateKeyUtils.formatDisplay(it) }
+                    OutlinedTextField(
+                        value = estimatedDeliveryDate,
+                        onValueChange = { raw ->
+                            val nextVal = raw.take(10)
+                            estimatedDeliveryDate = nextVal
+                            if (nextVal.isBlank()) {
+                                deliveryWithinDaysText = ""
+                            } else {
+                                DateKeyUtils.normalizeDateKey(nextVal)?.let { normalized ->
+                                    val diff = DateKeyUtils.daysBetween(baseDateKey, normalized)
+                                    deliveryWithinDaysText = if (diff != null && diff >= 0) diff.toString() else ""
+                                }
+                            }
+                        },
+                        label = { Text("Estimate Delivery Date (YYYY-MM-DD)") },
+                        placeholder = { Text("Optional • Select from calendar") },
+                        supportingText = if (!estPreviewFormatted.isNullOrBlank()) {
+                            { Text(estPreviewFormatted) }
+                        } else {
+                            null
+                        },
+                        enabled = !isCancelled,
+                        singleLine = true,
+                        trailingIcon = {
+                            if (!isCancelled) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (estimatedDeliveryDate.isNotBlank()) {
+                                        IconButton(
+                                            onClick = {
+                                                estimatedDeliveryDate = ""
+                                                deliveryWithinDaysText = ""
+                                            }
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Close,
+                                                contentDescription = "Clear estimate delivery date"
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { activeDatePicker = OrderDatePickerTarget.EST_DELIVERY_DATE },
+                                        modifier = Modifier.testTag("order_est_delivery_date_picker_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.CalendarMonth,
+                                            contentDescription = "Pick estimate delivery date"
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("order_est_delivery_date_input")
+                    )
                 }
             }
 
@@ -1290,6 +1595,7 @@ fun OrderEditorSheet(
                             val pendingLine = OrderLineItem(
                                 itemName = ItemCatalogUtils.normalizeItemName(draftItemName),
                                 itemSize = ItemCatalogUtils.normalizeItemSize(draftItemSize),
+                                brandType = ItemCatalogUtils.normalizeBrandType(draftBrandType),
                                 quantity = qty,
                                 unit = draftUnit.trim().ifBlank { "pcs" }.take(20),
                                 unitPrice = price,
@@ -1305,10 +1611,19 @@ fun OrderEditorSheet(
                         val finalTotal = finalItems.sumOf { it.lineTotal }
                         val partialPaid = DateKeyUtils.parseNumber(paidAmountText)
                         val normalizedDate = DateKeyUtils.normalizeDateKey(dateKey)
-                        val normalizedEstDelivery = if (estimatedDeliveryDate.isBlank()) {
-                            ""
+                        val parsedWithinDays = if (deliveryWithinDaysText.isBlank()) {
+                            null
                         } else {
-                            DateKeyUtils.normalizeDateKey(estimatedDeliveryDate)
+                            deliveryWithinDaysText.toIntOrNull()
+                        }
+                        val invalidDays = deliveryWithinDaysText.isNotBlank() &&
+                            (parsedWithinDays == null || parsedWithinDays !in 0..3650)
+
+                        val normalizedEstDelivery = when {
+                            estimatedDeliveryDate.isNotBlank() -> DateKeyUtils.normalizeDateKey(estimatedDeliveryDate)
+                            normalizedDate != null && parsedWithinDays != null && parsedWithinDays in 0..3650 ->
+                                DateKeyUtils.shiftDays(normalizedDate, parsedWithinDays)
+                            else -> ""
                         }
 
                         when {
@@ -1316,6 +1631,8 @@ fun OrderEditorSheet(
                             finalItems.isEmpty() -> validationError = "Please add at least one item to the order."
                             normalizedDate == null ->
                                 validationError = "Date must match YYYY-MM-DD."
+                            invalidDays ->
+                                validationError = "Deliver Within (Days) must be between 0 and 3650."
                             normalizedEstDelivery == null ->
                                 validationError = "Estimate Delivery Date must match YYYY-MM-DD."
                             paymentStatus == PaymentStatus.PARTIAL && (partialPaid == null || partialPaid <= 0.0 || partialPaid > finalTotal) ->
@@ -1324,6 +1641,12 @@ fun OrderEditorSheet(
                                 validationError = null
                                 dateKey = normalizedDate
                                 estimatedDeliveryDate = normalizedEstDelivery
+                                val resolvedWithinDays = when {
+                                    parsedWithinDays != null -> parsedWithinDays.coerceIn(0, 3650)
+                                    normalizedEstDelivery.isNotBlank() ->
+                                        (DateKeyUtils.daysBetween(normalizedDate, normalizedEstDelivery) ?: 0).coerceIn(0, 3650)
+                                    else -> 0
+                                }
                                 val resolvedPaid = when (paymentStatus) {
                                     PaymentStatus.PAID -> finalTotal
                                     PaymentStatus.UNPAID -> 0.0
@@ -1339,6 +1662,8 @@ fun OrderEditorSheet(
                                     resolvedPaid,
                                     deliveryAddress,
                                     normalizedEstDelivery,
+                                    urgentDelivery,
+                                    resolvedWithinDays,
                                     notes,
                                     status,
                                     paymentStatus,
@@ -1377,8 +1702,19 @@ fun OrderEditorSheet(
                         pickerState.selectedDateMillis?.let { millis ->
                             val picked = DateKeyUtils.fromUtcMillis(millis)
                             when (pickerTarget) {
-                                OrderDatePickerTarget.ORDER_DATE -> dateKey = picked
-                                OrderDatePickerTarget.EST_DELIVERY_DATE -> estimatedDeliveryDate = picked
+                                OrderDatePickerTarget.ORDER_DATE -> {
+                                    dateKey = picked
+                                    val daysVal = deliveryWithinDaysText.toIntOrNull()
+                                    if (daysVal != null && daysVal in 0..3650) {
+                                        estimatedDeliveryDate = DateKeyUtils.shiftDays(picked, daysVal)
+                                    }
+                                }
+                                OrderDatePickerTarget.EST_DELIVERY_DATE -> {
+                                    estimatedDeliveryDate = picked
+                                    val base = DateKeyUtils.normalizeDateKey(dateKey) ?: defaultDateKey
+                                    val diff = DateKeyUtils.daysBetween(base, picked)
+                                    deliveryWithinDaysText = if (diff != null && diff >= 0) diff.toString() else ""
+                                }
                             }
                         }
                         activeDatePicker = null

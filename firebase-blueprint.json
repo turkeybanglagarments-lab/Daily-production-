@@ -81,7 +81,7 @@
         },
         "items": {
           "type": "array",
-          "description": "Bounded list of ordered line items (max 50)."
+          "description": "Bounded list of ordered line items (max 50, including itemName, itemSize, brandType, quantity, unit, unitPrice, lineTotal)."
         },
         "quantity": {
           "type": "number",
@@ -110,6 +110,14 @@
         "estimatedDeliveryDate": {
           "type": "string",
           "description": "Optional estimated delivery date in YYYY-MM-DD format."
+        },
+        "urgentDelivery": {
+          "type": "boolean",
+          "description": "Whether the order is marked for urgent priority delivery."
+        },
+        "deliveryWithinDays": {
+          "type": "integer",
+          "description": "Optional number of days within which delivery should be completed."
         },
         "notes": {
           "type": "string",
@@ -206,6 +214,14 @@
           "type": "string",
           "description": "Optional estimated delivery date propagated from linked CustomerOrder."
         },
+        "urgentDelivery": {
+          "type": "boolean",
+          "description": "Urgent priority delivery flag propagated from linked CustomerOrder."
+        },
+        "deliveryWithinDays": {
+          "type": "integer",
+          "description": "Delivery target days propagated from linked CustomerOrder."
+        },
         "codAmount": {
           "type": "number",
           "description": "Remaining due amount to collect upon delivery."
@@ -232,7 +248,7 @@
         },
         "items": {
           "type": "array",
-          "description": "Bounded list of item production targets, produced counts, and unit prices."
+          "description": "Bounded list of item production targets, size, brandType, produced counts, and unit prices."
         },
         "batchCode": {
           "type": "string",
@@ -443,6 +459,10 @@
           "type": "string",
           "description": "Optional default size or dimension label for this item."
         },
+        "defaultBrandType": {
+          "type": "string",
+          "description": "Optional default item branding type (Branded or Non Branded)."
+        },
         "unit": {
           "type": "string",
           "description": "Default measurement unit for this item."
@@ -474,7 +494,7 @@
     },
     "CustomerItemPreset": {
       "title": "CustomerItemPreset",
-      "description": "Permanent per-customer item size and unit price memory for automatic order prefill.",
+      "description": "Permanent per-customer item size, brand type, and unit price memory for automatic order prefill.",
       "type": "object",
       "properties": {
         "userId": {
@@ -500,6 +520,10 @@
         "itemSize": {
           "type": "string",
           "description": "Saved item size for this customer (e.g., 12x12, XL, 500ml)."
+        },
+        "brandType": {
+          "type": "string",
+          "description": "Saved item branding type for this customer (Branded or Non Branded)."
         },
         "unit": {
           "type": "string",

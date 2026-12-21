@@ -841,21 +841,23 @@ private fun DailyOpsMainFeature(
                     viewModel.clearSaveError()
                     activeEditor = null
                 },
-                onSaveItemToCatalog = { name, defaultSize, unit, unitPrice ->
-                    viewModel.saveItemToCatalog(name, defaultSize, unit, unitPrice)
+                onSaveItemToCatalog = { name, defaultSize, defaultBrandType, unit, unitPrice ->
+                    viewModel.saveItemToCatalog(name, defaultSize, defaultBrandType, unit, unitPrice)
                 },
-                onSaveCustomerItemPreset = { custName, custPhone, itemName, itemSize, unit, unitPrice ->
+                onSaveCustomerItemPreset = { custName, custPhone, itemName, itemSize, brandType, unit, unitPrice ->
                     viewModel.saveCustomerItemPreset(
                         customerName = custName,
                         customerPhone = custPhone,
                         itemName = itemName,
                         itemSize = itemSize,
+                        brandType = brandType,
                         unit = unit,
                         unitPrice = unitPrice
                     )
                 },
                 onSave = { dateKey, customerId, customerName, customerPhone, items,
-                           totalAmount, paidAmount, deliveryAddress, estimatedDeliveryDate, notes, status,
+                           totalAmount, paidAmount, deliveryAddress, estimatedDeliveryDate,
+                           urgentDelivery, deliveryWithinDays, notes, status,
                            paymentStatus, collectedBy, saveCustomerToDirectory ->
                     viewModel.saveOrder(
                         existingOrder = editor.existing,
@@ -868,6 +870,8 @@ private fun DailyOpsMainFeature(
                         paidAmount = paidAmount,
                         deliveryAddress = deliveryAddress,
                         estimatedDeliveryDate = estimatedDeliveryDate,
+                        urgentDelivery = urgentDelivery,
+                        deliveryWithinDays = deliveryWithinDays,
                         notes = notes,
                         status = status,
                         paymentStatus = paymentStatus,

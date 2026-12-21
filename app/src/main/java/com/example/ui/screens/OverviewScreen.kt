@@ -81,7 +81,10 @@ import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.NeonBlue
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonEmerald
+import com.example.ui.theme.NeonRose
 import com.example.ui.theme.PrestigeGold
+import com.example.ui.theme.StatusDangerBg
+import com.example.ui.theme.StatusDangerFg
 import com.example.ui.theme.TextIcePrimary
 import com.example.ui.theme.TextNebulaMuted
 import com.example.ui.viewmodel.DailyOpsDashboardUi
@@ -381,8 +384,8 @@ fun OverviewScreen(
                     val (payBg, payFg) = paymentStatusColors(order.paymentState)
                     GlassNeonCard(
                         cornerRadius = 18.dp,
-                        borderStart = NeonCyan.copy(0.45f),
-                        borderEnd = NeonBlue.copy(0.45f),
+                        borderStart = if (order.urgentDelivery) NeonRose.copy(0.8f) else NeonCyan.copy(0.45f),
+                        borderEnd = if (order.urgentDelivery) PrestigeGold.copy(0.6f) else NeonBlue.copy(0.45f),
                         onClick = { onEditOrder(order) },
                         contentPadding = PaddingValues(14.dp)
                     ) {
@@ -406,18 +409,22 @@ fun OverviewScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                if (order.estimatedDeliveryDate.isNotBlank()) {
+                                val deadlineSummary = order.deliveryDeadlineSummary
+                                if (deadlineSummary.isNotBlank()) {
                                     Text(
-                                        text = "Est. Delivery: ${DateKeyUtils.formatDisplay(order.estimatedDeliveryDate)}",
+                                        text = deadlineSummary,
                                         style = MaterialTheme.typography.labelSmall,
                                         fontFamily = JetBrainsMonoFamily,
-                                        color = PrestigeGold,
+                                        color = if (order.urgentDelivery) NeonRose else PrestigeGold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (order.urgentDelivery) {
+                                        StatusBadge("URGENT", StatusDangerBg, StatusDangerFg)
+                                    }
                                     StatusBadge(order.orderStatus.label, bg, fg)
                                     StatusBadge(order.paymentState.label, payBg, payFg)
                                 }
@@ -473,8 +480,8 @@ fun OverviewScreen(
                     val (bg, fg) = productionStatusColors(batch.productionStatus)
                     GlassNeonCard(
                         cornerRadius = 18.dp,
-                        borderStart = CyberPurple.copy(0.5f),
-                        borderEnd = NeonBlue.copy(0.5f),
+                        borderStart = if (batch.urgentDelivery) NeonRose.copy(0.8f) else CyberPurple.copy(0.5f),
+                        borderEnd = if (batch.urgentDelivery) PrestigeGold.copy(0.6f) else NeonBlue.copy(0.5f),
                         onClick = { onEditProduction(batch) },
                         contentPadding = PaddingValues(14.dp)
                     ) {
@@ -498,8 +505,24 @@ fun OverviewScreen(
                                         fontFamily = JetBrainsMonoFamily,
                                         color = NeonCyan
                                     )
+                                    val batchDeadline = batch.deliveryDeadlineSummary
+                                    if (batchDeadline.isNotBlank()) {
+                                        Text(
+                                            text = batchDeadline,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            color = if (batch.urgentDelivery) NeonRose else PrestigeGold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
-                                StatusBadge(batch.productionStatus.label, bg, fg)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (batch.urgentDelivery) {
+                                        StatusBadge("URGENT", StatusDangerBg, StatusDangerFg)
+                                    }
+                                    StatusBadge(batch.productionStatus.label, bg, fg)
+                                }
                             }
                             LinearProgressIndicator(
                                 progress = { batch.progressFraction },

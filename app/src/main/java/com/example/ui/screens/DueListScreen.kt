@@ -74,6 +74,8 @@ import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonEmerald
 import com.example.ui.theme.NeonRose
 import com.example.ui.theme.PrestigeGold
+import com.example.ui.theme.StatusDangerBg
+import com.example.ui.theme.StatusDangerFg
 import com.example.ui.theme.TextIcePrimary
 import com.example.ui.theme.TextNebulaMuted
 import com.example.ui.viewmodel.DailyOpsDashboardUi
@@ -150,7 +152,11 @@ fun DueListScreen(
                     order.itemName.lowercase().contains(q) ||
                     order.lastPaymentMethod.lowercase().contains(q) ||
                     order.lastCollectedBy.lowercase().contains(q) ||
-                    order.items.any { it.itemName.lowercase().contains(q) } ||
+                    (order.urgentDelivery && "urgent".contains(q)) ||
+                    order.items.any {
+                        it.itemName.lowercase().contains(q) ||
+                            it.brandType.lowercase().contains(q)
+                    } ||
                     order.paymentHistory.any {
                         it.paymentMethod.lowercase().contains(q) ||
                             it.collectedBy.lowercase().contains(q)
@@ -562,13 +568,17 @@ private fun DueOrderCard(
                     verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     order.effectiveItems.forEachIndexed { idx, line ->
-                        val sizeSuffix = if (line.itemSize.isNotBlank()) " (${line.itemSize})" else ""
+                        val itemMeta = listOfNotNull(
+                            line.itemSize.takeIf { it.isNotBlank() },
+                            line.brandType.takeIf { it.isNotBlank() }
+                        ).joinToString(" • ")
+                        val metaSuffix = if (itemMeta.isNotBlank()) " ($itemMeta)" else ""
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "${idx + 1}. ${line.itemName}$sizeSuffix",
+                                text = "${idx + 1}. ${line.itemName}$metaSuffix",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextIcePrimary,
                                 modifier = Modifier.weight(1f),
@@ -586,7 +596,8 @@ private fun DueOrderCard(
                 }
             }
 
-            if (order.estimatedDeliveryDate.isNotBlank()) {
+            val deadlineSummary = order.deliveryDeadlineSummary
+            if (deadlineSummary.isNotBlank()) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -594,14 +605,14 @@ private fun DueOrderCard(
                     Icon(
                         imageVector = Icons.Outlined.EventAvailable,
                         contentDescription = null,
-                        tint = PrestigeGold,
+                        tint = if (order.urgentDelivery) NeonRose else PrestigeGold,
                         modifier = Modifier.size(14.dp)
                     )
                     Text(
-                        text = "Est. Delivery: ${DateKeyUtils.formatDisplay(order.estimatedDeliveryDate)}",
+                        text = deadlineSummary,
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = JetBrainsMonoFamily,
-                        color = PrestigeGold
+                        color = if (order.urgentDelivery) NeonRose else PrestigeGold
                     )
                 }
             }
@@ -656,6 +667,9 @@ private fun DueOrderCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (order.urgentDelivery) {
+                    StatusBadge("URGENT", StatusDangerBg, StatusDangerFg)
+                }
                 StatusBadge(order.orderStatus.label, ordBg, ordFg)
                 StatusBadge("Pay: ${order.paymentState.label}", payBg, payFg)
             }

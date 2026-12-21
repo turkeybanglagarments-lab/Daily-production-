@@ -311,14 +311,24 @@ object ReportDataBuilder {
                 filterQuery.isEmpty() ||
                     o.customerName.lowercase().contains(filterQuery) ||
                     o.itemName.lowercase().contains(filterQuery) ||
-                    o.customerPhone.lowercase().contains(filterQuery)
+                    o.items.any {
+                        it.itemName.lowercase().contains(filterQuery) ||
+                            it.brandType.lowercase().contains(filterQuery)
+                    } ||
+                    o.customerPhone.lowercase().contains(filterQuery) ||
+                    (o.urgentDelivery && "urgent".contains(filterQuery))
             }
         val dayProds = allProductions.filter { it.dateKey == dateKey }
             .filter { b ->
                 filterQuery.isEmpty() ||
                     b.customerName.lowercase().contains(filterQuery) ||
                     b.productName.lowercase().contains(filterQuery) ||
-                    b.batchCode.lowercase().contains(filterQuery)
+                    b.items.any {
+                        it.itemName.lowercase().contains(filterQuery) ||
+                            it.brandType.lowercase().contains(filterQuery)
+                    } ||
+                    b.batchCode.lowercase().contains(filterQuery) ||
+                    (b.urgentDelivery && "urgent".contains(filterQuery))
             }
         val dayDelivs = allDeliveries.filter { it.dateKey == dateKey }
 
@@ -385,12 +395,18 @@ object ReportDataBuilder {
                     val itemDue = (itemTotal - itemPaid).coerceAtLeast(0.0)
                     val hasDue = itemDue > 0.0 || itemProduced < lineItem.quantity || deliv?.deliveryStatus != DeliveryStatus.DELIVERED
 
-                    val sizeTag = if (lineItem.itemSize.isNotBlank()) " [${lineItem.itemSize}]" else ""
+                    val metaParts = listOfNotNull(
+                        lineItem.itemSize.takeIf { it.isNotBlank() },
+                        lineItem.brandType.takeIf { it.isNotBlank() },
+                        if (order.urgentDelivery) "URGENT" else null,
+                        order.deliveryWithinDays.takeIf { it > 0 }?.let { "Within ${it}d" }
+                    )
+                    val metaTag = if (metaParts.isNotEmpty()) " [${metaParts.joinToString(" • ")}]" else ""
                     rows.add(
                         ReportTableRow(
                             cells = listOf(
                                 order.customerName.ifBlank { "Walk-in" },
-                                "${lineItem.itemName}$sizeTag (${DateKeyUtils.formatQty(lineItem.quantity)} ${lineItem.unit})",
+                                "${lineItem.itemName}$metaTag (${DateKeyUtils.formatQty(lineItem.quantity)} ${lineItem.unit})",
                                 "${DateKeyUtils.formatQty(itemProduced)}/${DateKeyUtils.formatQty(lineItem.quantity)} ${lineItem.unit}",
                                 DateKeyUtils.formatCurrency(itemTotal),
                                 "${DateKeyUtils.formatCurrency(itemPaid)}$collectedByTag",
@@ -398,7 +414,7 @@ object ReportDataBuilder {
                                 delivText
                             ),
                             statusBadge = delivText,
-                            highlightWarning = hasDue
+                            highlightWarning = hasDue || order.urgentDelivery
                         )
                     )
                 }
@@ -413,12 +429,16 @@ object ReportDataBuilder {
             if (batch.items.isNotEmpty()) {
                 batch.items.forEach { pLine ->
                     val lineValue = pLine.producedQty * pLine.unitPrice
-                    val sizeTag = if (pLine.itemSize.isNotBlank()) " [${pLine.itemSize}]" else ""
+                    val metaParts = listOfNotNull(
+                        pLine.itemSize.takeIf { it.isNotBlank() },
+                        pLine.brandType.takeIf { it.isNotBlank() }
+                    )
+                    val metaTag = if (metaParts.isNotEmpty()) " [${metaParts.joinToString(" • ")}]" else ""
                     rows.add(
                         ReportTableRow(
                             cells = listOf(
                                 batch.customerName.ifBlank { "Stock Batch" },
-                                "${pLine.itemName}$sizeTag (${DateKeyUtils.formatQty(pLine.targetQty)} ${pLine.unit})",
+                                "${pLine.itemName}$metaTag (${DateKeyUtils.formatQty(pLine.targetQty)} ${pLine.unit})",
                                 "${DateKeyUtils.formatQty(pLine.producedQty)}/${DateKeyUtils.formatQty(pLine.targetQty)} ${pLine.unit}",
                                 DateKeyUtils.formatCurrency(lineValue),
                                 "৳0",
@@ -754,12 +774,18 @@ object ReportDataBuilder {
                     val itemDue = (itemTotal - itemPaid).coerceAtLeast(0.0)
                     val hasPending = itemDue > 0.0 || itemRemProd > 0.0
 
-                    val sizeTag = if (line.itemSize.isNotBlank()) " [${line.itemSize}]" else ""
+                    val metaParts = listOfNotNull(
+                        line.itemSize.takeIf { it.isNotBlank() },
+                        line.brandType.takeIf { it.isNotBlank() },
+                        if (order.urgentDelivery) "URGENT" else null,
+                        order.deliveryWithinDays.takeIf { it > 0 }?.let { "Within ${it}d" }
+                    )
+                    val metaTag = if (metaParts.isNotEmpty()) " [${metaParts.joinToString(" • ")}]" else ""
                     rows.add(
                         ReportTableRow(
                             cells = listOf(
                                 custLabel,
-                                "${line.itemName}$sizeTag (${order.dateKey})",
+                                "${line.itemName}$metaTag (${order.dateKey})",
                                 "${DateKeyUtils.formatQty(line.quantity)} ${line.unit}",
                                 DateKeyUtils.formatCurrency(itemTotal),
                                 DateKeyUtils.formatCurrency(itemPaid),
@@ -767,7 +793,7 @@ object ReportDataBuilder {
                                 "${DateKeyUtils.formatQty(itemRemProd)} ${line.unit} rem"
                             ),
                             statusBadge = if (hasPending) "Due / Pend" else "Clear",
-                            highlightWarning = hasPending
+                            highlightWarning = hasPending || order.urgentDelivery
                         )
                     )
                 }
@@ -779,12 +805,16 @@ object ReportDataBuilder {
                     batch.items.forEach { line ->
                         val rem = (line.targetQty - line.producedQty).coerceAtLeast(0.0)
                         val amtLine = line.targetQty * line.unitPrice
-                        val sizeTag = if (line.itemSize.isNotBlank()) " [${line.itemSize}]" else ""
+                        val metaParts = listOfNotNull(
+                            line.itemSize.takeIf { it.isNotBlank() },
+                            line.brandType.takeIf { it.isNotBlank() }
+                        )
+                        val metaTag = if (metaParts.isNotEmpty()) " [${metaParts.joinToString(" • ")}]" else ""
                         rows.add(
                             ReportTableRow(
                                 cells = listOf(
                                     custLabel,
-                                    "${line.itemName}$sizeTag (${batch.dateKey})",
+                                    "${line.itemName}$metaTag (${batch.dateKey})",
                                     "${DateKeyUtils.formatQty(line.targetQty)} ${line.unit}",
                                     DateKeyUtils.formatCurrency(amtLine),
                                     "৳0",
@@ -1130,9 +1160,11 @@ object ReportDataBuilder {
                 items.forEachIndexed { idx, line ->
                     val matchesFilter = filterQuery.isEmpty() ||
                         line.itemName.lowercase().contains(filterQuery) ||
+                        line.brandType.lowercase().contains(filterQuery) ||
                         order.dateKey.contains(filterQuery) ||
                         order.lastPaymentMethod.lowercase().contains(filterQuery) ||
                         order.lastCollectedBy.lowercase().contains(filterQuery) ||
+                        (order.urgentDelivery && "urgent".contains(filterQuery)) ||
                         order.paymentHistory.any { it.collectedBy.lowercase().contains(filterQuery) } ||
                         delivText.lowercase().contains(filterQuery)
                     if (!matchesFilter) return@forEachIndexed
@@ -1159,13 +1191,23 @@ object ReportDataBuilder {
                     totalPaid += itemPaid
                     totalDue += itemDue
 
-                    val sizeTag = if (line.itemSize.isNotBlank()) " [${line.itemSize}]" else ""
-                    val estNote = if (order.estimatedDeliveryDate.isNotBlank()) "\nEst: ${order.estimatedDeliveryDate}" else ""
+                    val metaParts = listOfNotNull(
+                        line.itemSize.takeIf { it.isNotBlank() },
+                        line.brandType.takeIf { it.isNotBlank() },
+                        if (order.urgentDelivery) "URGENT" else null
+                    )
+                    val metaTag = if (metaParts.isNotEmpty()) " [${metaParts.joinToString(" • ")}]" else ""
+                    val withinPrefix = if (order.deliveryWithinDays > 0) "Within ${order.deliveryWithinDays}d • " else ""
+                    val estNote = when {
+                        order.estimatedDeliveryDate.isNotBlank() -> "\n${withinPrefix}Est: ${order.estimatedDeliveryDate}"
+                        order.deliveryWithinDays > 0 -> "\nWithin ${order.deliveryWithinDays}d"
+                        else -> ""
+                    }
                     val hasPending = itemDue > 0.009 || itemProd < line.quantity || deliv?.deliveryStatus != DeliveryStatus.DELIVERED
                     rows.add(
                         ReportTableRow(
                             cells = listOf(
-                                "${order.dateKey} • ${line.itemName}$sizeTag$estNote",
+                                "${order.dateKey} • ${line.itemName}$metaTag$estNote",
                                 "${DateKeyUtils.formatQty(line.quantity)} ${line.unit}",
                                 "${DateKeyUtils.formatQty(itemProd)}/${DateKeyUtils.formatQty(line.quantity)} ${line.unit}",
                                 DateKeyUtils.formatCurrency(itemTotal),
@@ -1174,7 +1216,7 @@ object ReportDataBuilder {
                                 delivText
                             ),
                             statusBadge = if (itemDue > 0.009) "Due" else delivShort,
-                            highlightWarning = hasPending
+                            highlightWarning = hasPending || order.urgentDelivery
                         )
                     )
                 }
@@ -1191,6 +1233,7 @@ object ReportDataBuilder {
                 batch.items.forEach { pLine ->
                     val matchesFilter = filterQuery.isEmpty() ||
                         pLine.itemName.lowercase().contains(filterQuery) ||
+                        pLine.brandType.lowercase().contains(filterQuery) ||
                         batch.dateKey.contains(filterQuery) ||
                         delivText.lowercase().contains(filterQuery)
                     if (!matchesFilter) return@forEach
@@ -1199,11 +1242,15 @@ object ReportDataBuilder {
                     totalProducedQty += pLine.producedQty
                     totalBilled += amt
                     totalDue += amt
-                    val sizeTag = if (pLine.itemSize.isNotBlank()) " [${pLine.itemSize}]" else ""
+                    val metaParts = listOfNotNull(
+                        pLine.itemSize.takeIf { it.isNotBlank() },
+                        pLine.brandType.takeIf { it.isNotBlank() }
+                    )
+                    val metaTag = if (metaParts.isNotEmpty()) " [${metaParts.joinToString(" • ")}]" else ""
                     rows.add(
                         ReportTableRow(
                             cells = listOf(
-                                "${batch.dateKey} • ${pLine.itemName}$sizeTag (Batch)",
+                                "${batch.dateKey} • ${pLine.itemName}$metaTag (Batch)",
                                 "${DateKeyUtils.formatQty(pLine.targetQty)} ${pLine.unit}",
                                 "${DateKeyUtils.formatQty(pLine.producedQty)}/${DateKeyUtils.formatQty(pLine.targetQty)} ${pLine.unit}",
                                 DateKeyUtils.formatCurrency(amt),

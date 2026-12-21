@@ -68,6 +68,8 @@ import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonEmerald
 import com.example.ui.theme.NeonRose
 import com.example.ui.theme.PrestigeGold
+import com.example.ui.theme.StatusDangerBg
+import com.example.ui.theme.StatusDangerFg
 import com.example.ui.theme.TextIcePrimary
 import com.example.ui.theme.TextNebulaMuted
 
@@ -84,10 +86,15 @@ fun OrdersScreen(
     modifier: Modifier = Modifier
 ) {
     var statusFilter by remember { mutableStateOf<OrderStatus?>(null) }
+    var onlyUrgent by remember { mutableStateOf(false) }
     var orderPendingDelete by remember { mutableStateOf<CustomerOrder?>(null) }
 
-    val filtered = remember(orders, statusFilter) {
-        if (statusFilter == null) orders else orders.filter { it.orderStatus == statusFilter }
+    val filtered = remember(orders, statusFilter, onlyUrgent) {
+        orders.filter { order ->
+            val matchesStatus = statusFilter == null || order.orderStatus == statusFilter
+            val matchesUrgent = !onlyUrgent || order.urgentDelivery
+            matchesStatus && matchesUrgent
+        }
     }
     val dueCount = remember(orders) {
         orders.count {
@@ -95,6 +102,9 @@ fun OrdersScreen(
                 it.paymentState != PaymentStatus.PAID &&
                 it.dueAmount > 0.009
         }
+    }
+    val urgentCount = remember(orders) {
+        orders.count { it.urgentDelivery && it.orderStatus != OrderStatus.CANCELLED }
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -128,9 +138,32 @@ fun OrdersScreen(
                 ),
                 modifier = Modifier.testTag("orders_due_list_chip")
             )
+            if (urgentCount > 0) {
+                FilterChip(
+                    selected = onlyUrgent,
+                    onClick = { onlyUrgent = !onlyUrgent },
+                    label = { Text("Urgent ($urgentCount)") },
+                    colors = FilterChipDefaults.filterChipColors(
+                        containerColor = StatusDangerBg.copy(alpha = 0.72f),
+                        labelColor = StatusDangerFg,
+                        selectedContainerColor = NeonRose.copy(alpha = 0.28f),
+                        selectedLabelColor = StatusDangerFg
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = onlyUrgent,
+                        borderColor = NeonRose.copy(alpha = 0.6f),
+                        selectedBorderColor = NeonRose
+                    ),
+                    modifier = Modifier.testTag("orders_urgent_filter_chip")
+                )
+            }
             CyberFilterChip(
-                selected = statusFilter == null,
-                onClick = { statusFilter = null },
+                selected = statusFilter == null && !onlyUrgent,
+                onClick = {
+                    statusFilter = null
+                    onlyUrgent = false
+                },
                 label = "All (${orders.size})"
             )
             OrderStatus.entries.forEach { status ->
@@ -241,8 +274,8 @@ private fun CustomerOrderCard(
 
     GlassNeonCard(
         cornerRadius = 20.dp,
-        borderStart = NeonCyan.copy(0.55f),
-        borderEnd = CyberPurple.copy(0.45f),
+        borderStart = if (order.urgentDelivery) NeonRose.copy(0.85f) else NeonCyan.copy(0.55f),
+        borderEnd = if (order.urgentDelivery) PrestigeGold.copy(0.65f) else CyberPurple.copy(0.45f),
         contentPadding = PaddingValues(14.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -349,9 +382,13 @@ private fun CustomerOrderCard(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val sizeSuffix = if (line.itemSize.isNotBlank()) " (${line.itemSize})" else ""
+                            val itemMeta = listOfNotNull(
+                                line.itemSize.takeIf { it.isNotBlank() },
+                                line.brandType.takeIf { it.isNotBlank() }
+                            ).joinToString(" • ")
+                            val metaSuffix = if (itemMeta.isNotBlank()) " ($itemMeta)" else ""
                             Text(
-                                text = "${idx + 1}. ${line.itemName}$sizeSuffix",
+                                text = "${idx + 1}. ${line.itemName}$metaSuffix",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Medium,
                                 color = TextIcePrimary,
@@ -402,7 +439,8 @@ private fun CustomerOrderCard(
                 )
             }
 
-            if (order.estimatedDeliveryDate.isNotBlank()) {
+            val deadlineSummary = order.deliveryDeadlineSummary
+            if (deadlineSummary.isNotBlank()) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -410,14 +448,14 @@ private fun CustomerOrderCard(
                     Icon(
                         imageVector = Icons.Outlined.EventAvailable,
                         contentDescription = null,
-                        tint = PrestigeGold,
+                        tint = if (order.urgentDelivery) NeonRose else PrestigeGold,
                         modifier = Modifier.size(15.dp)
                     )
                     Text(
-                        text = "Est. Delivery: ${DateKeyUtils.formatDisplay(order.estimatedDeliveryDate)}",
+                        text = deadlineSummary,
                         style = MaterialTheme.typography.labelMedium,
                         fontFamily = JetBrainsMonoFamily,
-                        color = PrestigeGold
+                        color = if (order.urgentDelivery) NeonRose else PrestigeGold
                     )
                 }
             }
@@ -439,6 +477,9 @@ private fun CustomerOrderCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (order.urgentDelivery) {
+                    StatusBadge("URGENT", StatusDangerBg, StatusDangerFg)
+                }
                 StatusBadge(order.orderStatus.label, statusBg, statusFg)
                 StatusBadge("Pay: ${order.paymentState.label}", payBg, payFg)
             }

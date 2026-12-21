@@ -109,26 +109,30 @@ fun DeliveryReminderBanner(
             )
             Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
+                val urgentPrefix = if (primary.urgentOrder) "URGENT • " else ""
                 Text(
                     text = when {
                         tomorrowReminders.size > 1 ->
-                            "${tomorrowReminders.size} Deliveries Tomorrow (1 Day Left)"
+                            "${urgentPrefix}${tomorrowReminders.size} Deliveries Tomorrow (1 Day Left)"
                         isTomorrow ->
-                            "Delivery Tomorrow (1 Day Left): ${primary.customerName}"
+                            "${urgentPrefix}Delivery Tomorrow (1 Day Left): ${primary.customerName}"
                         primary.isDueToday ->
-                            "Delivery Due Today: ${primary.customerName}"
+                            "${urgentPrefix}Delivery Due Today: ${primary.customerName}"
+                        primary.isOverdue ->
+                            "${urgentPrefix}Overdue Delivery: ${primary.customerName}"
                         else ->
-                            "Overdue Delivery: ${primary.customerName}"
+                            "${urgentPrefix}Scheduled Delivery (${primary.daysRemaining}d left): ${primary.customerName}"
                     },
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
-                    color = accentColor,
+                    color = if (primary.urgentOrder) StatusDangerFg else accentColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 val extraLabel = if (extraCount > 0) " (+$extraCount more)" else ""
+                val withinLabel = if (primary.deliveryWithinDays > 0) " • Within ${primary.deliveryWithinDays}d" else ""
                 Text(
-                    text = "${primary.itemSummary} • Est. ${DateKeyUtils.formatDisplay(primary.estimatedDeliveryDate)}$extraLabel",
+                    text = "${primary.itemSummary}$withinLabel • Est. ${DateKeyUtils.formatDisplay(primary.estimatedDeliveryDate)}$extraLabel",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextIcePrimary,
                     maxLines = 2,
@@ -418,7 +422,11 @@ private fun ReminderDetailCard(
         color = GlassNavySurface.copy(alpha = 0.85f),
         border = BorderStroke(
             width = 1.dp,
-            color = if (item.isOneDayBefore) PrestigeAmber.copy(alpha = 0.7f) else GlassNavyElevated
+            color = when {
+                item.urgentOrder -> StatusDangerFg.copy(alpha = 0.78f)
+                item.isOneDayBefore -> PrestigeAmber.copy(alpha = 0.7f)
+                else -> GlassNavyElevated
+            }
         ),
         modifier = Modifier
             .fillMaxWidth()
@@ -444,11 +452,23 @@ private fun ReminderDetailCard(
                     modifier = Modifier.weight(1f)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                StatusBadge(
-                    label = badgeLabel,
-                    bgColor = badgeBg,
-                    fgColor = badgeFg
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (item.urgentOrder) {
+                        StatusBadge(
+                            label = "URGENT",
+                            bgColor = StatusDangerBg,
+                            fgColor = StatusDangerFg
+                        )
+                    }
+                    StatusBadge(
+                        label = badgeLabel,
+                        bgColor = badgeBg,
+                        fgColor = badgeFg
+                    )
+                }
             }
 
             Row(
@@ -485,8 +505,9 @@ private fun ReminderDetailCard(
                         tint = TextNebulaMuted,
                         modifier = Modifier.size(15.dp)
                     )
+                    val withinSuffix = if (item.deliveryWithinDays > 0) " (Within ${item.deliveryWithinDays}d)" else ""
                     Text(
-                        text = "Est. Delivery: ${DateKeyUtils.formatDisplay(item.estimatedDeliveryDate)}",
+                        text = "Est. Delivery: ${DateKeyUtils.formatDisplay(item.estimatedDeliveryDate)}$withinSuffix",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextNebulaMuted
                     )

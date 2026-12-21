@@ -80,6 +80,8 @@ import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonEmerald
 import com.example.ui.theme.NeonRose
 import com.example.ui.theme.PrestigeGold
+import com.example.ui.theme.StatusDangerBg
+import com.example.ui.theme.StatusDangerFg
 import com.example.ui.theme.StatusSuccessBg
 import com.example.ui.theme.StatusSuccessFg
 import com.example.ui.theme.TextIcePrimary
@@ -99,18 +101,23 @@ fun ProductionScreen(
 ) {
     var statusFilter by remember { mutableStateOf<ProductionStatus?>(null) }
     var onlyWithPrevDue by remember { mutableStateOf(false) }
+    var onlyUrgent by remember { mutableStateOf(false) }
     var showPrevDueOption by remember { mutableStateOf(true) }
     var batchPendingDelete by remember { mutableStateOf<ProductionBatch?>(null) }
 
     val prevDueCount = remember(batches, customerPrevDueMap) {
         batches.count { customerPrevDueMap.containsKey(it.id) }
     }
+    val urgentCount = remember(batches) {
+        batches.count { it.urgentDelivery }
+    }
 
-    val filtered = remember(batches, statusFilter, onlyWithPrevDue, customerPrevDueMap) {
+    val filtered = remember(batches, statusFilter, onlyWithPrevDue, onlyUrgent, customerPrevDueMap) {
         batches.filter { batch ->
             val statusMatches = statusFilter == null || batch.productionStatus == statusFilter
             val prevDueMatches = !onlyWithPrevDue || customerPrevDueMap.containsKey(batch.id)
-            statusMatches && prevDueMatches
+            val urgentMatches = !onlyUrgent || batch.urgentDelivery
+            statusMatches && prevDueMatches && urgentMatches
         }
     }
 
@@ -188,13 +195,34 @@ fun ProductionScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             ProdFilterChip(
-                selected = statusFilter == null && !onlyWithPrevDue,
+                selected = statusFilter == null && !onlyWithPrevDue && !onlyUrgent,
                 onClick = {
                     statusFilter = null
                     onlyWithPrevDue = false
+                    onlyUrgent = false
                 },
                 label = "All (${batches.size})"
             )
+            if (urgentCount > 0) {
+                FilterChip(
+                    selected = onlyUrgent,
+                    onClick = { onlyUrgent = !onlyUrgent },
+                    label = { Text("Urgent ($urgentCount)") },
+                    colors = FilterChipDefaults.filterChipColors(
+                        containerColor = StatusDangerBg.copy(alpha = 0.72f),
+                        labelColor = StatusDangerFg,
+                        selectedContainerColor = NeonRose.copy(alpha = 0.28f),
+                        selectedLabelColor = StatusDangerFg
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = onlyUrgent,
+                        borderColor = NeonRose.copy(alpha = 0.6f),
+                        selectedBorderColor = NeonRose
+                    ),
+                    modifier = Modifier.testTag("production_urgent_filter_chip")
+                )
+            }
             if (prevDueCount > 0) {
                 ProdFilterChip(
                     selected = onlyWithPrevDue,
@@ -317,8 +345,8 @@ private fun ProductionBatchCard(
 
     GlassNeonCard(
         cornerRadius = 20.dp,
-        borderStart = CyberPurple.copy(0.6f),
-        borderEnd = NeonBlue.copy(0.55f),
+        borderStart = if (batch.urgentDelivery) NeonRose.copy(0.85f) else CyberPurple.copy(0.6f),
+        borderEnd = if (batch.urgentDelivery) PrestigeGold.copy(0.65f) else NeonBlue.copy(0.55f),
         onClick = onEdit,
         contentPadding = PaddingValues(14.dp),
         modifier = Modifier
@@ -370,7 +398,15 @@ private fun ProductionBatchCard(
                         )
                     }
                 }
-                StatusBadge(batch.productionStatus.label, bg, fg)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (batch.urgentDelivery) {
+                        StatusBadge("URGENT", StatusDangerBg, StatusDangerFg)
+                    }
+                    StatusBadge(batch.productionStatus.label, bg, fg)
+                }
             }
 
             if (batch.customerName.isNotBlank()) {
@@ -425,12 +461,13 @@ private fun ProductionBatchCard(
                                 )
                             }
                         }
-                        if (batch.estimatedDeliveryDate.isNotBlank()) {
+                        val batchDeadline = batch.deliveryDeadlineSummary
+                        if (batchDeadline.isNotBlank()) {
                             Text(
-                                text = "Est. Delivery: ${DateKeyUtils.formatDisplay(batch.estimatedDeliveryDate)}",
+                                text = batchDeadline,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontFamily = JetBrainsMonoFamily,
-                                color = PrestigeGold
+                                color = if (batch.urgentDelivery) NeonRose else PrestigeGold
                             )
                         }
                     }
@@ -642,9 +679,13 @@ private fun ProductionBatchCard(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                val sizeSuffix = if (line.itemSize.isNotBlank()) " (${line.itemSize})" else ""
+                                val itemMeta = listOfNotNull(
+                                    line.itemSize.takeIf { it.isNotBlank() },
+                                    line.brandType.takeIf { it.isNotBlank() }
+                                ).joinToString(" • ")
+                                val metaSuffix = if (itemMeta.isNotBlank()) " ($itemMeta)" else ""
                                 Text(
-                                    text = "${idx + 1}. ${line.itemName}$sizeSuffix",
+                                    text = "${idx + 1}. ${line.itemName}$metaSuffix",
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = FontWeight.Medium,
                                     color = TextIcePrimary,

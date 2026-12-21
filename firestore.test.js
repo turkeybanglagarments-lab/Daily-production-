@@ -38,6 +38,7 @@ function validSavedItemPayload(uid, overrides = {}) {
     name: "Artisan Bakery Box",
     nameLower: "artisan bakery box",
     defaultSize: "12x12",
+    defaultBrandType: "Branded",
     unit: "box",
     unitPrice: 120,
     createdAt: now,
@@ -55,6 +56,7 @@ function validCustomerItemPresetPayload(uid, overrides = {}) {
     itemName: "Artisan Bakery Box",
     itemNameLower: "artisan bakery box",
     itemSize: "12x12",
+    brandType: "Branded",
     unit: "box",
     unitPrice: 125,
     createdAt: now,
@@ -76,6 +78,7 @@ function validOrderPayload(uid, overrides = {}) {
       {
         itemName: "Artisan Bakery Box",
         itemSize: "12x12",
+        brandType: "Branded",
         quantity: 20,
         unit: "box",
         unitPrice: 120,
@@ -84,6 +87,7 @@ function validOrderPayload(uid, overrides = {}) {
       {
         itemName: "Butter Loaf",
         itemSize: "500g",
+        brandType: "Non Branded",
         quantity: 5,
         unit: "pcs",
         unitPrice: 120,
@@ -97,6 +101,8 @@ function validOrderPayload(uid, overrides = {}) {
     paidAmount: 1000,
     deliveryAddress: "House 12, Road 4, Banani",
     estimatedDeliveryDate: "2026-12-22",
+    urgentDelivery: true,
+    deliveryWithinDays: 4,
     notes: "Morning batch",
     status: "PENDING",
     paymentStatus: "PARTIAL",
@@ -128,6 +134,8 @@ function validProductionPayload(uid, overrides = {}) {
     customerPhone: "01711000111",
     deliveryAddress: "House 12, Road 4, Banani",
     estimatedDeliveryDate: "2026-12-22",
+    urgentDelivery: true,
+    deliveryWithinDays: 4,
     codAmount: 2000,
     unitPrice: 120,
     orderTotalAmount: 3000,
@@ -137,6 +145,8 @@ function validProductionPayload(uid, overrides = {}) {
     items: [
       {
         itemName: "Artisan Bakery Box",
+        itemSize: "12x12",
+        brandType: "Branded",
         targetQty: 20,
         producedQty: 0,
         unit: "box",
@@ -144,6 +154,8 @@ function validProductionPayload(uid, overrides = {}) {
       },
       {
         itemName: "Butter Loaf",
+        itemSize: "500g",
+        brandType: "Non Branded",
         targetQty: 5,
         producedQty: 0,
         unit: "pcs",
@@ -306,6 +318,7 @@ test("Owner customer & multi-item order CRUD: valid Kotlin-aligned payloads succ
       name: "Artisan Bakery Box",
       nameLower: "artisan bakery box",
       defaultSize: "14x14",
+      defaultBrandType: "Non Branded",
       unit: "pcs",
       unitPrice: 135,
       updatedAt: new Date(Date.now() - 400),
@@ -317,7 +330,7 @@ test("Owner customer & multi-item order CRUD: valid Kotlin-aligned payloads succ
     )
   );
 
-  // Per-customer item size & price preset create, update, list & invalid rejection
+  // Per-customer item size, brandType & price preset create, update, list & invalid rejection
   const cipRef = aliceDb.doc(`users/${ALICE_UID}/customerItemPrices/cip_rahim_1`);
   await assertSucceeds(cipRef.set(validCustomerItemPresetPayload(ALICE_UID)));
   await assertSucceeds(aliceDb.collection(`users/${ALICE_UID}/customerItemPrices`).get());
@@ -328,6 +341,7 @@ test("Owner customer & multi-item order CRUD: valid Kotlin-aligned payloads succ
       itemName: "Artisan Bakery Box",
       itemNameLower: "artisan bakery box",
       itemSize: "16x16",
+      brandType: "Non Branded",
       unit: "box",
       unitPrice: 145,
       updatedAt: new Date(Date.now() - 350),
@@ -336,6 +350,28 @@ test("Owner customer & multi-item order CRUD: valid Kotlin-aligned payloads succ
   await assertFails(
     aliceDb.doc(`users/${ALICE_UID}/customerItemPrices/cip_bad`).set(
       validCustomerItemPresetPayload(ALICE_UID, { itemName: "", unitPrice: -10 })
+    )
+  );
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/customerItemPrices/cip_bad_brand`).set(
+      validCustomerItemPresetPayload(ALICE_UID, { brandType: "CustomBrand" })
+    )
+  );
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/orders/order_bad_brand`).set(
+      validOrderPayload(ALICE_UID, {
+        items: [
+          {
+            itemName: "Artisan Bakery Box",
+            itemSize: "12x12",
+            brandType: "UnknownBrand",
+            quantity: 10,
+            unit: "box",
+            unitPrice: 120,
+            lineTotal: 1200,
+          },
+        ],
+      })
     )
   );
 
@@ -442,7 +478,24 @@ test("Owner customer & multi-item order CRUD: valid Kotlin-aligned payloads succ
     )
   );
 
-  // Full order update with new estimatedDeliveryDate succeeds
+  // Invalid deliveryWithinDays bounds rejected
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/orders/order_bad_days_neg`).set(
+      validOrderPayload(ALICE_UID, { deliveryWithinDays: -1 })
+    )
+  );
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/orders/order_bad_days_high`).set(
+      validOrderPayload(ALICE_UID, { deliveryWithinDays: 4000 })
+    )
+  );
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/productions/prod_bad_days`).set(
+      validProductionPayload(ALICE_UID, { deliveryWithinDays: -2 })
+    )
+  );
+
+  // Full order update with new estimatedDeliveryDate, urgentDelivery, and deliveryWithinDays succeeds
   await assertSucceeds(
     orderRef.update({
       dateKey: "2026-12-18",
@@ -458,6 +511,8 @@ test("Owner customer & multi-item order CRUD: valid Kotlin-aligned payloads succ
       paidAmount: 1500,
       deliveryAddress: "House 12, Road 4, Banani",
       estimatedDeliveryDate: "2026-12-25",
+      urgentDelivery: false,
+      deliveryWithinDays: 7,
       notes: "Morning batch",
       status: "READY",
       paymentStatus: "PARTIAL",

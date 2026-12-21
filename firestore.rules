@@ -51,6 +51,7 @@ service cloud.firestore {
              data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
              data.nameLower is string && data.nameLower.size() >= 1 && data.nameLower.size() <= 100 &&
              (!('defaultSize' in data) || (data.defaultSize is string && data.defaultSize.size() <= 60)) &&
+             (!('defaultBrandType' in data) || data.defaultBrandType in ['', 'Branded', 'Non Branded']) &&
              data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 20 &&
              data.unitPrice is number && data.unitPrice >= 0 && data.unitPrice <= 10000000 &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
@@ -64,6 +65,7 @@ service cloud.firestore {
              data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 100 &&
              data.itemNameLower is string && data.itemNameLower.size() >= 1 && data.itemNameLower.size() <= 100 &&
              (!('itemSize' in data) || (data.itemSize is string && data.itemSize.size() <= 60)) &&
+             (!('brandType' in data) || data.brandType in ['', 'Branded', 'Non Branded']) &&
              data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 20 &&
              data.unitPrice is number && data.unitPrice >= 0 && data.unitPrice <= 10000000 &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
@@ -85,7 +87,8 @@ service cloud.firestore {
                data.items[0].itemName is string &&
                data.items[0].itemName.size() >= 1 &&
                data.items[0].itemName.size() <= 100 &&
-               (!('itemSize' in data.items[0]) || (data.items[0].itemSize is string && data.items[0].itemSize.size() <= 60))
+               (!('itemSize' in data.items[0]) || (data.items[0].itemSize is string && data.items[0].itemSize.size() <= 60)) &&
+               (!('brandType' in data.items[0]) || data.items[0].brandType in ['', 'Branded', 'Non Branded'])
              )) &&
              data.quantity is number && data.quantity > 0 && data.quantity <= 1000000 &&
              data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 20 &&
@@ -94,6 +97,8 @@ service cloud.firestore {
              (!('paidAmount' in data) || (data.paidAmount is number && data.paidAmount >= 0 && data.paidAmount <= 100000000)) &&
              data.deliveryAddress is string && data.deliveryAddress.size() <= 200 &&
              (!('estimatedDeliveryDate' in data) || data.estimatedDeliveryDate == '' || isValidDateKey(data.estimatedDeliveryDate)) &&
+             (!('urgentDelivery' in data) || data.urgentDelivery is bool) &&
+             (!('deliveryWithinDays' in data) || (data.deliveryWithinDays is int && data.deliveryWithinDays >= 0 && data.deliveryWithinDays <= 3650)) &&
              data.notes is string && data.notes.size() <= 300 &&
              data.status in ['PENDING', 'IN_PRODUCTION', 'READY', 'DELIVERED', 'CANCELLED'] &&
              data.paymentStatus in ['UNPAID', 'PARTIAL', 'PAID'] &&
@@ -128,6 +133,8 @@ service cloud.firestore {
              (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 30)) &&
              (!('deliveryAddress' in data) || (data.deliveryAddress is string && data.deliveryAddress.size() <= 200)) &&
              (!('estimatedDeliveryDate' in data) || data.estimatedDeliveryDate == '' || isValidDateKey(data.estimatedDeliveryDate)) &&
+             (!('urgentDelivery' in data) || data.urgentDelivery is bool) &&
+             (!('deliveryWithinDays' in data) || (data.deliveryWithinDays is int && data.deliveryWithinDays >= 0 && data.deliveryWithinDays <= 3650)) &&
              (!('codAmount' in data) || (data.codAmount is number && data.codAmount >= 0 && data.codAmount <= 100000000)) &&
              (!('unitPrice' in data) || (data.unitPrice is number && data.unitPrice >= 0 && data.unitPrice <= 10000000)) &&
              (!('orderTotalAmount' in data) || (data.orderTotalAmount is number && data.orderTotalAmount >= 0 && data.orderTotalAmount <= 100000000)) &&
@@ -142,7 +149,8 @@ service cloud.firestore {
                  data.items[0].itemName is string &&
                  data.items[0].itemName.size() >= 1 &&
                  data.items[0].itemName.size() <= 100 &&
-                 (!('itemSize' in data.items[0]) || (data.items[0].itemSize is string && data.items[0].itemSize.size() <= 60))
+                 (!('itemSize' in data.items[0]) || (data.items[0].itemSize is string && data.items[0].itemSize.size() <= 60)) &&
+                 (!('brandType' in data.items[0]) || data.items[0].brandType in ['', 'Branded', 'Non Branded'])
                ))
              )) &&
              data.batchCode is string && data.batchCode.size() <= 40 &&
@@ -226,7 +234,7 @@ service cloud.firestore {
                            'createdAt', 'updatedAt'
                          ]) &&
                          incoming().keys().hasOnly([
-                           'userId', 'name', 'nameLower', 'defaultSize', 'unit', 'unitPrice',
+                           'userId', 'name', 'nameLower', 'defaultSize', 'defaultBrandType', 'unit', 'unitPrice',
                            'createdAt', 'updatedAt'
                          ]) &&
                          isValidSavedItem(incoming(), userId);
@@ -237,7 +245,7 @@ service cloud.firestore {
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
                          incoming().diff(existing()).affectedKeys().hasOnly([
-                           'name', 'nameLower', 'defaultSize', 'unit', 'unitPrice', 'updatedAt'
+                           'name', 'nameLower', 'defaultSize', 'defaultBrandType', 'unit', 'unitPrice', 'updatedAt'
                          ]);
 
         allow delete: if isOwner(userId) && isValidId(itemId);
@@ -255,7 +263,7 @@ service cloud.firestore {
                          ]) &&
                          incoming().keys().hasOnly([
                            'userId', 'customerKey', 'customerName', 'itemName', 'itemNameLower',
-                           'itemSize', 'unit', 'unitPrice', 'createdAt', 'updatedAt'
+                           'itemSize', 'brandType', 'unit', 'unitPrice', 'createdAt', 'updatedAt'
                          ]) &&
                          isValidCustomerItemPreset(incoming(), userId);
 
@@ -266,7 +274,7 @@ service cloud.firestore {
                          incoming().createdAt == existing().createdAt &&
                          incoming().diff(existing()).affectedKeys().hasOnly([
                            'customerKey', 'customerName', 'itemName', 'itemNameLower',
-                           'itemSize', 'unit', 'unitPrice', 'updatedAt'
+                           'itemSize', 'brandType', 'unit', 'unitPrice', 'updatedAt'
                          ]);
 
         allow delete: if isOwner(userId) && isValidId(presetId);
@@ -288,6 +296,7 @@ service cloud.firestore {
                            'userId', 'dateKey', 'customerId', 'customerName', 'customerPhone',
                            'itemName', 'items', 'quantity', 'unit', 'unitPrice',
                            'totalAmount', 'paidAmount', 'deliveryAddress', 'estimatedDeliveryDate',
+                           'urgentDelivery', 'deliveryWithinDays',
                            'notes', 'status', 'paymentStatus',
                            'lastPaidDate', 'lastPaymentMethod', 'lastCollectedBy', 'paymentHistory',
                            'createdAt', 'updatedAt'
@@ -315,6 +324,7 @@ service cloud.firestore {
                              'dateKey', 'customerId', 'customerName', 'customerPhone',
                              'itemName', 'items', 'quantity', 'unit', 'unitPrice',
                              'totalAmount', 'paidAmount', 'deliveryAddress', 'estimatedDeliveryDate',
+                             'urgentDelivery', 'deliveryWithinDays',
                              'notes', 'status', 'paymentStatus',
                              'lastPaidDate', 'lastPaymentMethod', 'lastCollectedBy', 'paymentHistory',
                              'updatedAt'
@@ -338,7 +348,8 @@ service cloud.firestore {
                          ]) &&
                          incoming().keys().hasOnly([
                            'userId', 'dateKey', 'orderId', 'customerName', 'customerPhone',
-                           'deliveryAddress', 'estimatedDeliveryDate', 'codAmount', 'unitPrice',
+                           'deliveryAddress', 'estimatedDeliveryDate', 'urgentDelivery', 'deliveryWithinDays',
+                           'codAmount', 'unitPrice',
                            'orderTotalAmount', 'orderPaidAmount', 'deliveryId', 'productName', 'items',
                            'batchCode', 'targetQty', 'producedQty', 'unit', 'shiftOrLine',
                            'supervisor', 'rawMaterialNotes', 'status', 'createdAt', 'updatedAt'
@@ -363,7 +374,8 @@ service cloud.firestore {
                            // Action: Full batch edit or editor submit to delivery
                            (incoming().diff(existing()).affectedKeys().hasOnly([
                              'dateKey', 'orderId', 'customerName', 'customerPhone',
-                             'deliveryAddress', 'estimatedDeliveryDate', 'codAmount', 'unitPrice',
+                             'deliveryAddress', 'estimatedDeliveryDate', 'urgentDelivery', 'deliveryWithinDays',
+                             'codAmount', 'unitPrice',
                              'orderTotalAmount', 'orderPaidAmount', 'deliveryId', 'productName', 'items',
                              'batchCode', 'targetQty', 'producedQty', 'unit', 'shiftOrLine',
                              'supervisor', 'rawMaterialNotes', 'status', 'updatedAt'

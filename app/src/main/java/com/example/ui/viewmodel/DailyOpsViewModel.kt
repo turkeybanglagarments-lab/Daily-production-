@@ -286,9 +286,13 @@ class DailyOpsViewModel(
             val filteredOrders = if (query.isEmpty()) dateOrders else dateOrders.filter { order ->
                 order.customerName.lowercase().contains(query) ||
                     order.itemName.lowercase().contains(query) ||
-                    order.items.any { it.itemName.lowercase().contains(query) } ||
+                    order.items.any {
+                        it.itemName.lowercase().contains(query) ||
+                            it.brandType.lowercase().contains(query)
+                    } ||
                     order.customerPhone.lowercase().contains(query) ||
-                    order.deliveryAddress.lowercase().contains(query)
+                    order.deliveryAddress.lowercase().contains(query) ||
+                    (order.urgentDelivery && "urgent".contains(query))
             }
             val filteredProds = if (query.isEmpty()) dateProds else dateProds.filter { batch ->
                 batch.productName.lowercase().contains(query) ||
@@ -296,7 +300,11 @@ class DailyOpsViewModel(
                     batch.batchCode.lowercase().contains(query) ||
                     batch.supervisor.lowercase().contains(query) ||
                     batch.shiftOrLine.lowercase().contains(query) ||
-                    batch.items.any { it.itemName.lowercase().contains(query) }
+                    (batch.urgentDelivery && "urgent".contains(query)) ||
+                    batch.items.any {
+                        it.itemName.lowercase().contains(query) ||
+                            it.brandType.lowercase().contains(query)
+                    }
             }
             val filteredDelivs = if (query.isEmpty()) dateDelivs else dateDelivs.filter {
                 it.customerName.lowercase().contains(query) ||
@@ -450,7 +458,13 @@ class DailyOpsViewModel(
         }
     }
 
-    fun saveItemToCatalog(name: String, defaultSize: String = "", unit: String, unitPrice: Double) {
+    fun saveItemToCatalog(
+        name: String,
+        defaultSize: String = "",
+        defaultBrandType: String = "",
+        unit: String,
+        unitPrice: Double
+    ) {
         val cleanName = ItemCatalogUtils.normalizeItemName(name)
         if (cleanName.isEmpty()) return
         viewModelScope.launch {
@@ -458,6 +472,7 @@ class DailyOpsViewModel(
                 userId = currentUserId,
                 name = cleanName,
                 defaultSize = defaultSize,
+                defaultBrandType = defaultBrandType,
                 unit = unit,
                 unitPrice = unitPrice,
                 onDelayedFailure = handleDelayedWriteError("saving item")
@@ -473,6 +488,7 @@ class DailyOpsViewModel(
         customerPhone: String,
         itemName: String,
         itemSize: String,
+        brandType: String = "",
         unit: String,
         unitPrice: Double
     ) {
@@ -486,6 +502,7 @@ class DailyOpsViewModel(
                 customerPhone = customerPhone,
                 itemName = cleanItem,
                 itemSize = itemSize,
+                brandType = brandType,
                 unit = unit,
                 unitPrice = unitPrice,
                 onDelayedFailure = handleDelayedWriteError("saving customer item preset")
@@ -509,6 +526,8 @@ class DailyOpsViewModel(
         paidAmount: Double,
         deliveryAddress: String,
         estimatedDeliveryDate: String,
+        urgentDelivery: Boolean = false,
+        deliveryWithinDays: Int = 0,
         notes: String,
         status: OrderStatus,
         paymentStatus: PaymentStatus,
@@ -521,8 +540,9 @@ class DailyOpsViewModel(
             _syncAlert.value = null
             _isSaving.value = true
             val normalizedDate = DateKeyUtils.normalizeDateKey(dateKey) ?: dateKey.trim()
+            val cleanWithinDays = deliveryWithinDays.coerceIn(0, 3650)
             val normalizedEstDate = if (estimatedDeliveryDate.isBlank()) {
-                ""
+                if (cleanWithinDays > 0) DateKeyUtils.shiftDays(normalizedDate, cleanWithinDays) else ""
             } else {
                 DateKeyUtils.normalizeDateKey(estimatedDeliveryDate) ?: estimatedDeliveryDate.trim()
             }
@@ -539,6 +559,8 @@ class DailyOpsViewModel(
                 paidAmount = paidAmount,
                 deliveryAddress = deliveryAddress,
                 estimatedDeliveryDate = normalizedEstDate,
+                urgentDelivery = urgentDelivery,
+                deliveryWithinDays = cleanWithinDays,
                 notes = notes,
                 status = status,
                 paymentStatus = paymentStatus,
@@ -1200,13 +1222,16 @@ class DailyOpsViewModel(
                 if (cleanName.isNotEmpty()) {
                     val key = cleanName.lowercase()
                     val cleanSize = ItemCatalogUtils.normalizeItemSize(line.itemSize)
+                    val cleanBrand = ItemCatalogUtils.normalizeBrandType(line.brandType)
                     val prevSize = byKey[key]?.defaultSize.orEmpty()
+                    val prevBrand = byKey[key]?.defaultBrandType.orEmpty()
                     byKey[key] = SavedItem(
                         id = ItemCatalogUtils.catalogDocId(cleanName),
                         userId = currentUserId,
                         name = cleanName,
                         nameLower = key,
                         defaultSize = cleanSize.ifBlank { prevSize },
+                        defaultBrandType = cleanBrand.ifBlank { prevBrand },
                         unit = line.unit.trim().ifBlank { "pcs" }.take(20),
                         unitPrice = line.unitPrice.coerceAtLeast(0.0)
                     )
@@ -1227,6 +1252,7 @@ class DailyOpsViewModel(
                                 name = cleanName,
                                 nameLower = key,
                                 defaultSize = ItemCatalogUtils.normalizeItemSize(line.itemSize),
+                                defaultBrandType = ItemCatalogUtils.normalizeBrandType(line.brandType),
                                 unit = line.unit.trim().ifBlank { "pcs" }.take(20),
                                 unitPrice = line.unitPrice.coerceAtLeast(0.0)
                             )
@@ -1245,6 +1271,7 @@ class DailyOpsViewModel(
                             name = cleanName,
                             nameLower = key,
                             defaultSize = "",
+                            defaultBrandType = "",
                             unit = batch.unit.trim().ifBlank { "pcs" }.take(20),
                             unitPrice = batch.unitPrice.coerceAtLeast(0.0)
                         )
@@ -1257,10 +1284,12 @@ class DailyOpsViewModel(
             if (cleanName.isNotEmpty()) {
                 val key = cleanName.lowercase()
                 val fallbackSize = byKey[key]?.defaultSize.orEmpty()
+                val fallbackBrand = byKey[key]?.defaultBrandType.orEmpty()
                 byKey[key] = item.copy(
                     name = cleanName,
                     nameLower = key,
-                    defaultSize = item.defaultSize.ifBlank { fallbackSize }
+                    defaultSize = item.defaultSize.ifBlank { fallbackSize },
+                    defaultBrandType = ItemCatalogUtils.normalizeBrandType(item.defaultBrandType).ifBlank { fallbackBrand }
                 )
             }
         }
@@ -1291,6 +1320,7 @@ class DailyOpsViewModel(
                             itemName = cleanItem,
                             itemNameLower = iLower,
                             itemSize = ItemCatalogUtils.normalizeItemSize(preset.itemSize),
+                            brandType = ItemCatalogUtils.normalizeBrandType(preset.brandType),
                             unit = preset.unit.trim().ifBlank { "pcs" }.take(20),
                             unitPrice = preset.unitPrice.coerceAtLeast(0.0)
                         )
@@ -1319,6 +1349,7 @@ class DailyOpsViewModel(
                                     itemName = cleanItem,
                                     itemNameLower = iLower,
                                     itemSize = ItemCatalogUtils.normalizeItemSize(line.itemSize),
+                                    brandType = ItemCatalogUtils.normalizeBrandType(line.brandType),
                                     unit = line.unit.trim().ifBlank { "pcs" }.take(20),
                                     unitPrice = line.unitPrice.coerceAtLeast(0.0),
                                     createdAt = order.createdAt,

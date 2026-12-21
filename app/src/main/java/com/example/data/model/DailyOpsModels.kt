@@ -3,6 +3,7 @@ package com.example.data.model
 import androidx.annotation.Keep
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.Exclude
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
 import java.security.MessageDigest
@@ -91,6 +92,7 @@ data class SavedItem(
     val name: String = "",
     val nameLower: String = "",
     val defaultSize: String = "",
+    val defaultBrandType: String = "",
     val unit: String = "pcs",
     val unitPrice: Double = 0.0,
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -107,6 +109,7 @@ data class CustomerItemPreset(
     val itemName: String = "",
     val itemNameLower: String = "",
     val itemSize: String = "",
+    val brandType: String = "",
     val unit: String = "pcs",
     val unitPrice: Double = 0.0,
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -118,6 +121,7 @@ data class CustomerItemPreset(
 data class OrderLineItem(
     val itemName: String = "",
     val itemSize: String = "",
+    val brandType: String = "",
     val quantity: Double = 1.0,
     val unit: String = "pcs",
     val unitPrice: Double = 0.0,
@@ -129,6 +133,7 @@ data class OrderLineItem(
 data class ProductionLineItem(
     val itemName: String = "",
     val itemSize: String = "",
+    val brandType: String = "",
     val targetQty: Double = 1.0,
     val producedQty: Double = 0.0,
     val unit: String = "pcs",
@@ -163,6 +168,8 @@ data class CustomerOrder(
     val paidAmount: Double = 0.0,
     val deliveryAddress: String = "",
     val estimatedDeliveryDate: String = "",
+    val urgentDelivery: Boolean = false,
+    val deliveryWithinDays: Int = 0,
     val notes: String = "",
     val status: String = OrderStatus.PENDING.name,
     val paymentStatus: String = PaymentStatus.UNPAID.name,
@@ -202,6 +209,22 @@ data class CustomerOrder(
 
     val dueAmount: Double
         get() = (totalAmount - effectivePaidAmount).coerceAtLeast(0.0)
+
+    @get:Exclude
+    val deliveryDeadlineSummary: String
+        get() {
+            val est = estimatedDeliveryDate.trim()
+            val daysPart = when {
+                deliveryWithinDays > 0 -> "Within $deliveryWithinDays day${if (deliveryWithinDays == 1) "" else "s"}"
+                est.isNotBlank() && est == dateKey -> "Same Day (0d)"
+                else -> ""
+            }
+            val datePart = if (est.isNotBlank()) "Est. Delivery: ${DateKeyUtils.formatDisplay(est)}" else ""
+            return listOfNotNull(
+                daysPart.takeIf { it.isNotBlank() },
+                datePart.takeIf { it.isNotBlank() }
+            ).joinToString(" • ")
+        }
 
     /**
      * Returns how much money was collected for this order on [targetDateKey],
@@ -243,6 +266,8 @@ data class ProductionBatch(
     val customerPhone: String = "",
     val deliveryAddress: String = "",
     val estimatedDeliveryDate: String = "",
+    val urgentDelivery: Boolean = false,
+    val deliveryWithinDays: Int = 0,
     val codAmount: Double = 0.0,
     val unitPrice: Double = 0.0,
     val orderTotalAmount: Double = 0.0,
@@ -266,6 +291,22 @@ data class ProductionBatch(
         get() = if (targetQty <= 0.0) 0f else (producedQty / targetQty).toFloat().coerceIn(0f, 1f)
     val isLinkedToOrder: Boolean get() = orderId.isNotBlank()
     val isSubmittedToDelivery: Boolean get() = deliveryId.isNotBlank()
+
+    @get:Exclude
+    val deliveryDeadlineSummary: String
+        get() {
+            val est = estimatedDeliveryDate.trim()
+            val daysPart = when {
+                deliveryWithinDays > 0 -> "Within $deliveryWithinDays day${if (deliveryWithinDays == 1) "" else "s"}"
+                est.isNotBlank() && est == dateKey -> "Same Day (0d)"
+                else -> ""
+            }
+            val datePart = if (est.isNotBlank()) "Est. Delivery: ${DateKeyUtils.formatDisplay(est)}" else ""
+            return listOfNotNull(
+                daysPart.takeIf { it.isNotBlank() },
+                datePart.takeIf { it.isNotBlank() }
+            ).joinToString(" • ")
+        }
 }
 
 data class ProducedPriceBreakdown(
@@ -426,11 +467,21 @@ object CustomerIdentityUtils {
 }
 
 object ItemCatalogUtils {
+    const val BRANDED = "Branded"
+    const val NON_BRANDED = "Non Branded"
+    val BRAND_TYPES = listOf(BRANDED, NON_BRANDED)
+
     fun normalizeItemName(raw: String): String =
         raw.trim().replace(Regex("\\s+"), " ").take(100)
 
     fun normalizeItemSize(raw: String): String =
         raw.trim().replace(Regex("\\s+"), " ").take(60)
+
+    fun normalizeBrandType(raw: String): String = when (raw.trim().lowercase()) {
+        "branded" -> BRANDED
+        "non branded", "non-branded", "nonbranded" -> NON_BRANDED
+        else -> ""
+    }
 
     fun catalogDocId(name: String): String {
         val cleanLower = normalizeItemName(name).lowercase()
@@ -584,6 +635,13 @@ object DateKeyUtils {
         }
         cal.add(Calendar.DAY_OF_YEAR, deltaDays)
         return sdf.format(cal.time)
+    }
+
+    fun daysBetween(startDateKey: String, endDateKey: String): Int? {
+        val cleanStart = normalizeDateKey(startDateKey) ?: return null
+        val cleanEnd = normalizeDateKey(endDateKey) ?: return null
+        val diffMillis = toUtcMillis(cleanEnd) - toUtcMillis(cleanStart)
+        return java.util.concurrent.TimeUnit.MILLISECONDS.toDays(diffMillis).toInt()
     }
 
     fun formatDisplay(dateKey: String): String {

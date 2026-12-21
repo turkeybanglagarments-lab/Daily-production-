@@ -262,27 +262,46 @@ fun ProductionEditorSheet(
                 style = MaterialTheme.typography.headlineSmall
             )
 
-            if (existingBatch != null && existingBatch.customerName.isNotBlank()) {
+            if (existingBatch != null && (existingBatch.customerName.isNotBlank() || existingBatch.urgentDelivery || existingBatch.deliveryDeadlineSummary.isNotBlank())) {
                 Surface(
                     shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                    border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.35f)),
+                    color = if (existingBatch.urgentDelivery) {
+                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (existingBatch.urgentDelivery) MaterialTheme.colorScheme.error.copy(alpha = 0.65f) else NeonCyan.copy(alpha = 0.35f)
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
                         modifier = Modifier.padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Text(
-                            text = "Order Customer: ${existingBatch.customerName}" +
-                                if (existingBatch.customerPhone.isNotBlank()) " • ${existingBatch.customerPhone}" else "",
-                            style = MaterialTheme.typography.labelLarge
-                        )
+                        if (existingBatch.customerName.isNotBlank()) {
+                            Text(
+                                text = "Order Customer: ${existingBatch.customerName}" +
+                                    if (existingBatch.customerPhone.isNotBlank()) " • ${existingBatch.customerPhone}" else "",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
                         if (existingBatch.deliveryAddress.isNotBlank()) {
                             Text(
                                 text = existingBatch.deliveryAddress,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        val deadlineText = existingBatch.deliveryDeadlineSummary
+                        if (existingBatch.urgentDelivery || deadlineText.isNotBlank()) {
+                            val prefix = if (existingBatch.urgentDelivery) "URGENT • " else ""
+                            Text(
+                                text = "$prefix${deadlineText.ifBlank { "Priority Delivery" }}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (existingBatch.urgentDelivery) MaterialTheme.colorScheme.error else PrestigeGold
                             )
                         }
                     }
@@ -611,9 +630,13 @@ fun ProductionEditorSheet(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1.25f)) {
-                                    val sizeSuffix = if (item.itemSize.isNotBlank()) " (${item.itemSize})" else ""
+                                    val itemMeta = listOfNotNull(
+                                        item.itemSize.takeIf { it.isNotBlank() },
+                                        item.brandType.takeIf { it.isNotBlank() }
+                                    ).joinToString(" • ")
+                                    val metaSuffix = if (itemMeta.isNotBlank()) " ($itemMeta)" else ""
                                     Text(
-                                        text = "${idx + 1}. ${item.itemName}$sizeSuffix",
+                                        text = "${idx + 1}. ${item.itemName}$metaSuffix",
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Medium,
                                         maxLines = 1,
@@ -1041,6 +1064,32 @@ fun SubmitProductionToDeliverySheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
+            val batchDeadline = batch.deliveryDeadlineSummary
+            if (batch.urgentDelivery || batchDeadline.isNotBlank()) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = if (batch.urgentDelivery) {
+                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+                    } else {
+                        PrestigeGold.copy(alpha = 0.14f)
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (batch.urgentDelivery) MaterialTheme.colorScheme.error.copy(alpha = 0.7f) else PrestigeGold.copy(alpha = 0.5f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    val prefix = if (batch.urgentDelivery) "URGENT DELIVERY • " else ""
+                    Text(
+                        text = "$prefix${batchDeadline.ifBlank { "Priority Dispatch" }}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = if (batch.urgentDelivery) MaterialTheme.colorScheme.error else PrestigeGold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
+
             if (!displayedError.isNullOrBlank()) {
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer,
@@ -1066,9 +1115,13 @@ fun SubmitProductionToDeliverySheet(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1.3f)) {
-                            val sizeSuffix = if (item.itemSize.isNotBlank()) " (${item.itemSize})" else ""
+                            val itemMeta = listOfNotNull(
+                                item.itemSize.takeIf { it.isNotBlank() },
+                                item.brandType.takeIf { it.isNotBlank() }
+                            ).joinToString(" • ")
+                            val metaSuffix = if (itemMeta.isNotBlank()) " ($itemMeta)" else ""
                             Text(
-                                text = "${item.itemName}$sizeSuffix",
+                                text = "${item.itemName}$metaSuffix",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
