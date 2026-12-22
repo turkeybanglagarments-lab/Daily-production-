@@ -548,6 +548,40 @@ class DailyOpsViewModel(
         }
     }
 
+    fun saveRegularPricesBatch(
+        entries: List<com.example.data.model.RegularPriceDraftEntry>,
+        onSaved: () -> Unit
+    ) {
+        if (entries.isEmpty()) return
+        viewModelScope.launch {
+            _saveError.value = null
+            _syncAlert.value = null
+            _isSaving.value = true
+            val result = repository.saveRegularPricesBatch(
+                userId = currentUserId,
+                entries = entries,
+                onDelayedFailure = handleDelayedWriteError("saving regular prices")
+            )
+            _isSaving.value = false
+            result.onSuccess { synced ->
+                _saveError.value = null
+                val count = entries.size
+                _messages.tryEmit(
+                    when {
+                        !synced -> "$count item price${if (count == 1) "" else "s"} saved offline — will sync when online"
+                        count == 1 -> "${entries.first().brandType} item price saved"
+                        else -> "$count regular price items saved"
+                    }
+                )
+                onSaved()
+            }.onFailure { err ->
+                val msg = formatSaveError(err, "Failed to save regular prices")
+                _saveError.value = msg
+                _messages.tryEmit(msg)
+            }
+        }
+    }
+
     fun deleteRegularPrice(priceId: String) {
         viewModelScope.launch {
             val result = repository.deleteRegularPrice(currentUserId, priceId)

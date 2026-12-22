@@ -133,6 +133,16 @@ data class RegularPriceItem(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+data class RegularPriceDraftEntry(
+    val brandType: String = ItemCatalogUtils.BRANDED,
+    val itemName: String = "",
+    val itemSize: String = "",
+    val itemColor: String = "",
+    val unit: String = "pcs",
+    val unitPrice: Double = 0.0,
+    val notes: String = ""
+)
+
 @Keep
 @IgnoreExtraProperties
 data class OrderLineItem(

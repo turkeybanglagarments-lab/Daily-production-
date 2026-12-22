@@ -762,6 +762,66 @@ class DailyOpsRepository(
         }
     }
 
+    suspend fun saveRegularPricesBatch(
+        userId: String,
+        entries: List<com.example.data.model.RegularPriceDraftEntry>,
+        onDelayedFailure: ((Throwable) -> Unit)? = null
+    ): Result<Boolean> {
+        var docPath = "users/$userId/regularPrices"
+        return try {
+            val uid = requireMatchingUser(userId)
+            require(entries.isNotEmpty()) { "Add at least one regular price item." }
+            require(entries.size <= 50) { "You can add up to 50 items at once." }
+
+            val colRef = db.collection("users").document(uid).collection("regularPrices")
+            docPath = colRef.path
+            val batch = db.batch()
+
+            entries.forEachIndexed { index, entry ->
+                val rowLabel = "Item #${index + 1}"
+                val cleanBrandType = ItemCatalogUtils.normalizeBrandType(entry.brandType)
+                require(cleanBrandType == ItemCatalogUtils.BRANDED || cleanBrandType == ItemCatalogUtils.NON_BRANDED) {
+                    "$rowLabel: Please select Branded or Non Branded."
+                }
+                val cleanName = ItemCatalogUtils.normalizeItemName(entry.itemName)
+                require(cleanName.isNotEmpty()) { "$rowLabel: Item name is required." }
+                val cleanSize = ItemCatalogUtils.normalizeItemSize(entry.itemSize)
+                val cleanColor = ItemCatalogUtils.normalizeItemColor(entry.itemColor)
+                val cleanUnit = entry.unit.trim().ifBlank { "pcs" }.take(20)
+                require(entry.unitPrice.isFinite() && entry.unitPrice in 0.0..10_000_000.0) {
+                    "$rowLabel: Unit price must be between 0 and 10,000,000."
+                }
+                val cleanNotes = entry.notes.trim().take(200)
+
+                val docRef = colRef.document()
+                batch.set(
+                    docRef,
+                    mapOf(
+                        "userId" to uid,
+                        "brandType" to cleanBrandType,
+                        "itemName" to cleanName,
+                        "itemNameLower" to cleanName.lowercase(),
+                        "itemSize" to cleanSize,
+                        "itemColor" to cleanColor,
+                        "unit" to cleanUnit,
+                        "unitPrice" to entry.unitPrice,
+                        "notes" to cleanNotes,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            val synced = batch.commit().awaitWrite(OperationType.CREATE, docPath, onDelayedFailure)
+            Result.success(synced)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun deleteRegularPrice(
         userId: String,
         priceId: String

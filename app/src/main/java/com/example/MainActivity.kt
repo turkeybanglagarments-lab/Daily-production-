@@ -1112,6 +1112,18 @@ private fun DailyOpsMainFeature(
                             activeEditor = null
                         }
                     )
+                },
+                onSaveBatch = { entries ->
+                    viewModel.saveRegularPricesBatch(
+                        entries = entries,
+                        onSaved = {
+                            val lastBrand = entries.lastOrNull()?.brandType
+                            if (lastBrand in ItemCatalogUtils.BRAND_TYPES) {
+                                activePriceBrandTab = lastBrand!!
+                            }
+                            activeEditor = null
+                        }
+                    )
                 }
             )
         }
