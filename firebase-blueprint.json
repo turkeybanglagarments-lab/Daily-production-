@@ -555,6 +555,70 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "RegularPriceItem": {
+      "title": "RegularPriceItem",
+      "description": "A Branded or Non Branded regular catalog price entry with item name, size, colour, unit, and unit price.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "brandType": {
+          "type": "string",
+          "enum": ["Branded", "Non Branded"],
+          "description": "Catalog partition: Branded or Non Branded."
+        },
+        "itemName": {
+          "type": "string",
+          "description": "Display name of the item."
+        },
+        "itemNameLower": {
+          "type": "string",
+          "description": "Lowercase item name for search and sorting."
+        },
+        "itemSize": {
+          "type": "string",
+          "description": "Item size or dimensions (e.g., 12x12, 500ml, XL)."
+        },
+        "itemColor": {
+          "type": "string",
+          "description": "Item colour label (e.g., White, Kraft, Black, Red)."
+        },
+        "unit": {
+          "type": "string",
+          "description": "Measurement unit (pcs, kg, box, pack, L, dozen)."
+        },
+        "unitPrice": {
+          "type": "number",
+          "description": "Regular price per unit."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional short pricing note or specification."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "brandType",
+        "itemName",
+        "itemNameLower",
+        "unit",
+        "unitPrice",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -569,6 +633,10 @@
     "/users/{userId}/customerItemPrices/{presetId}": {
       "schema": { "$ref": "#/entities/CustomerItemPreset" },
       "description": "Per-customer item size and price presets scoped to each authenticated user."
+    },
+    "/users/{userId}/regularPrices/{priceId}": {
+      "schema": { "$ref": "#/entities/RegularPriceItem" },
+      "description": "Regular price list partitioned into Branded and Non Branded items per authenticated user."
     },
     "/users/{userId}/orders/{orderId}": {
       "schema": { "$ref": "#/entities/CustomerOrder" },

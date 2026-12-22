@@ -72,6 +72,20 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidRegularPrice(data, userId) {
+      return data.userId == userId &&
+             data.brandType in ['Branded', 'Non Branded'] &&
+             data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 100 &&
+             data.itemNameLower is string && data.itemNameLower.size() >= 1 && data.itemNameLower.size() <= 100 &&
+             (!('itemSize' in data) || (data.itemSize is string && data.itemSize.size() <= 60)) &&
+             (!('itemColor' in data) || (data.itemColor is string && data.itemColor.size() <= 40)) &&
+             data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 20 &&
+             data.unitPrice is number && data.unitPrice >= 0 && data.unitPrice <= 10000000 &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 200)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     function isValidOrder(data, userId) {
       return data.userId == userId &&
              isValidDateKey(data.dateKey) &&
@@ -278,6 +292,37 @@ service cloud.firestore {
                          ]);
 
         allow delete: if isOwner(userId) && isValidId(presetId);
+      }
+
+      match /regularPrices/{priceId} {
+        allow get: if isOwner(userId) && isValidId(priceId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(priceId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'brandType', 'itemName', 'itemNameLower',
+                           'unit', 'unitPrice', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'brandType', 'itemName', 'itemNameLower',
+                           'itemSize', 'itemColor', 'unit', 'unitPrice', 'notes',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidRegularPrice(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(priceId) &&
+                         isValidRegularPrice(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'brandType', 'itemName', 'itemNameLower',
+                           'itemSize', 'itemColor', 'unit', 'unitPrice', 'notes',
+                           'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(priceId);
       }
 
       match /orders/{orderId} {

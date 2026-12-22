@@ -64,7 +64,6 @@ import com.example.ui.components.EmptyLedgerCard
 import com.example.ui.components.ErpEnterpriseMetrics
 import com.example.ui.components.ErpExecutiveKpiGrid
 import com.example.ui.components.ErpFinancialHealthCard
-import com.example.ui.components.ErpModuleLauncherGrid
 import com.example.ui.components.ErpPipelineFlowCard
 import com.example.ui.components.ErpPreviousDueAlertCard
 import com.example.ui.components.FuturisticGradientButton
@@ -193,7 +192,7 @@ fun OverviewScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
                             Text(
                                 text = "DAILYOPS ERP",
                                 style = MaterialTheme.typography.labelSmall,
@@ -212,21 +211,6 @@ fun OverviewScreen(
                                 else "Active Date: ${DateKeyUtils.formatDisplay(dashboard.selectedDateKey)}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = NeonCyan.copy(alpha = 0.9f)
-                            )
-                        }
-                        Surface(
-                            onClick = onToggleAllDates,
-                            shape = RoundedCornerShape(100.dp),
-                            color = if (dashboard.showAllDates) NeonCyan.copy(alpha = 0.24f) else GlassNavyElevated.copy(alpha = 0.75f),
-                            border = BorderStroke(1.dp, NeonCyan.copy(0.75f)),
-                            modifier = Modifier.testTag("erp_hero_scope_toggle")
-                        ) {
-                            Text(
-                                text = if (dashboard.showAllDates) "All Dates ✓" else "View All",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontFamily = JetBrainsMonoFamily,
-                                color = NeonCyan,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                             )
                         }
                     }
@@ -261,43 +245,7 @@ fun OverviewScreen(
             }
         }
 
-        // 2. Quick Create Action Strip
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                QuickCreateButton(
-                    icon = Icons.AutoMirrored.Outlined.ReceiptLong,
-                    label = "+ Order",
-                    accent = NeonCyan,
-                    onClick = onAddOrderClick,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("quick_add_order_button")
-                )
-                QuickCreateButton(
-                    icon = Icons.Outlined.Factory,
-                    label = "+ Batch",
-                    accent = CyberPurple,
-                    onClick = onAddProductionClick,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("quick_add_production_button")
-                )
-                QuickCreateButton(
-                    icon = Icons.Outlined.People,
-                    label = "+ Customer",
-                    accent = PrestigeGold,
-                    onClick = onAddCustomerClick,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("quick_add_customer_button")
-                )
-            }
-        }
-
-        // 3. Executive KPI Grid (All-Time + Selected Period)
+        // 2. Executive KPI Grid (All-Time + Selected Period)
         item {
             ErpExecutiveKpiGrid(
                 metrics = metrics,
@@ -310,7 +258,7 @@ fun OverviewScreen(
             )
         }
 
-        // 4. Interactive 4-Stage ERP Operations Pipeline
+        // 3. Interactive 4-Stage ERP Operations Pipeline
         item {
             ErpPipelineFlowCard(
                 metrics = metrics,
@@ -320,26 +268,11 @@ fun OverviewScreen(
             )
         }
 
-        // 5. Financial Collection & Settlement Visual Bar
+        // 4. Financial Collection & Settlement Visual Bar
         item {
             ErpFinancialHealthCard(
                 metrics = metrics,
                 onOpenReports = onOpenReports
-            )
-        }
-
-        // 6. All ERP Modules Grid Launcher (8 modules)
-        item {
-            ErpModuleLauncherGrid(
-                metrics = metrics,
-                onNavigateOrders = onNavigateOrders,
-                onOpenDueList = onOpenDueList,
-                onNavigateProduction = onNavigateProduction,
-                onNavigateDelivery = onNavigateDelivery,
-                onNavigateCustomers = onNavigateCustomers,
-                onOpenReports = onOpenReports,
-                onOpenAiHub = onOpenAiHub,
-                onOpenSecurityVault = onOpenSecurityVault
             )
         }
 

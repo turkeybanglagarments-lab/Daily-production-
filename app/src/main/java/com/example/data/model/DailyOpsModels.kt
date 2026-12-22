@@ -118,6 +118,23 @@ data class CustomerItemPreset(
 
 @Keep
 @IgnoreExtraProperties
+data class RegularPriceItem(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val brandType: String = ItemCatalogUtils.BRANDED,
+    val itemName: String = "",
+    val itemNameLower: String = "",
+    val itemSize: String = "",
+    val itemColor: String = "",
+    val unit: String = "pcs",
+    val unitPrice: Double = 0.0,
+    val notes: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
 data class OrderLineItem(
     val itemName: String = "",
     val itemSize: String = "",
@@ -476,6 +493,9 @@ object ItemCatalogUtils {
 
     fun normalizeItemSize(raw: String): String =
         raw.trim().replace(Regex("\\s+"), " ").take(60)
+
+    fun normalizeItemColor(raw: String): String =
+        raw.trim().replace(Regex("\\s+"), " ").take(40)
 
     fun normalizeBrandType(raw: String): String = when (raw.trim().lowercase()) {
         "branded" -> BRANDED

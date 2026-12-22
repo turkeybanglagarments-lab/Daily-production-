@@ -11,50 +11,30 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ReceiptLong
-import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
-import androidx.compose.material.icons.filled.Dashboard
-import androidx.compose.material.icons.filled.Factory
-import androidx.compose.material.icons.filled.LocalShipping
-import androidx.compose.material.icons.filled.People
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Dashboard
-import androidx.compose.material.icons.outlined.Factory
-import androidx.compose.material.icons.outlined.LocalShipping
-import androidx.compose.material.icons.outlined.People
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.Icon
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -67,10 +47,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -85,15 +65,21 @@ import com.example.data.model.CustomerOrder
 import com.example.data.model.CustomerProfile
 import com.example.data.model.DeliveryRecord
 import com.example.data.model.DeliveryStatus
+import com.example.data.model.ItemCatalogUtils
+import com.example.data.model.OrderStatus
+import com.example.data.model.PaymentStatus
 import com.example.data.model.ProductionBatch
+import com.example.data.model.RegularPriceItem
 import com.example.data.repository.DailyOpsRepository
 import com.example.notifications.DeliveryNotificationHelper
 import com.example.notifications.DeliveryReminderPrefs
 import com.example.notifications.DeliveryReminderScheduler
 import com.example.reports.ReportMode
+import com.example.ui.components.DailyOpsSidebarContent
 import com.example.ui.components.DailyOpsTopHeader
 import com.example.ui.components.DateNavigatorBar
 import com.example.ui.components.SearchFieldBar
+import com.example.ui.components.SidebarDestination
 import com.example.ui.components.SpaceCyberBackdrop
 import com.example.ui.components.VaultSecurityPrefs
 import com.example.ui.screens.AiToolsDashboardScreen
@@ -104,6 +90,7 @@ import com.example.ui.screens.DueListScreen
 import com.example.ui.screens.OrdersScreen
 import com.example.ui.screens.OverviewScreen
 import com.example.ui.screens.ProductionScreen
+import com.example.ui.screens.RegularPriceScreen
 import com.example.ui.screens.ReportsScreen
 import com.example.ui.screens.SecurityScannerScreen
 import com.example.ui.sheets.CollectPaymentSheet
@@ -113,11 +100,9 @@ import com.example.ui.sheets.DeliveryNotificationsSheet
 import com.example.ui.sheets.DeliveryReminderBanner
 import com.example.ui.sheets.OrderEditorSheet
 import com.example.ui.sheets.ProductionEditorSheet
+import com.example.ui.sheets.RegularPriceEditorSheet
 import com.example.ui.sheets.SubmitProductionToDeliverySheet
-import com.example.ui.theme.CosmicNavySurface
 import com.example.ui.theme.DailyOpsTheme
-import com.example.ui.theme.DeepNavyBg
-import com.example.ui.theme.GlassNavyElevated
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.TextIcePrimary
 import com.example.ui.theme.TextNebulaMuted
@@ -130,17 +115,13 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.launch
 
-private enum class DailyOpsTab(
-    val label: String,
-    val selectedIcon: ImageVector,
-    val unselectedIcon: ImageVector,
-    val testTag: String
-) {
-    OVERVIEW("Dashboard", Icons.Filled.Dashboard, Icons.Outlined.Dashboard, "tab_overview"),
-    ORDERS("Orders", Icons.AutoMirrored.Filled.ReceiptLong, Icons.AutoMirrored.Outlined.ReceiptLong, "tab_orders"),
-    PRODUCTION("Production", Icons.Filled.Factory, Icons.Outlined.Factory, "tab_production"),
-    DELIVERY("Delivery", Icons.Filled.LocalShipping, Icons.Outlined.LocalShipping, "tab_delivery"),
-    CUSTOMERS("Customers", Icons.Filled.People, Icons.Outlined.People, "tab_customers")
+private enum class DailyOpsTab(val label: String) {
+    OVERVIEW("Dashboard"),
+    ORDERS("Orders"),
+    PRODUCTION("Production"),
+    DELIVERY("Delivery"),
+    CUSTOMERS("Customers"),
+    REGULAR_PRICE("Regular Price")
 }
 
 private enum class OverlayHub {
@@ -162,6 +143,10 @@ private sealed interface ActiveEditor {
     data class SubmitToDelivery(val batch: ProductionBatch) : ActiveEditor
     data class Delivery(val existing: DeliveryRecord) : ActiveEditor
     data class Customer(val existing: CustomerProfile? = null) : ActiveEditor
+    data class RegularPrice(
+        val existing: RegularPriceItem? = null,
+        val defaultBrandType: String = ItemCatalogUtils.BRANDED
+    ) : ActiveEditor
 }
 
 class MainActivity : ComponentActivity() {
@@ -263,6 +248,7 @@ private fun DailyOpsMainFeature(
     val vmSelectedDateKey by viewModel.selectedDateKey.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var currentTab by rememberSaveable { mutableStateOf(DailyOpsTab.OVERVIEW) }
+    var activePriceBrandTab by rememberSaveable { mutableStateOf(ItemCatalogUtils.BRANDED) }
     var activeEditor by remember { mutableStateOf<ActiveEditor?>(null) }
     var showNotificationsSheet by rememberSaveable { mutableStateOf(false) }
     var hasPhoneNotifPermission by remember {
@@ -350,169 +336,183 @@ private fun DailyOpsMainFeature(
         return
     }
 
-    if (activeOverlay != OverlayHub.NONE) {
-        BackHandler {
-            activeOverlay = OverlayHub.NONE
-            reportInitialCustomerKey = null
-            reportInitialMode = null
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+
+    when {
+        drawerState.isOpen -> {
+            BackHandler {
+                scope.launch { drawerState.close() }
+            }
         }
-    } else if (currentTab != DailyOpsTab.OVERVIEW) {
-        BackHandler { currentTab = DailyOpsTab.OVERVIEW }
+        activeOverlay != OverlayHub.NONE -> {
+            BackHandler {
+                activeOverlay = OverlayHub.NONE
+                reportInitialCustomerKey = null
+                reportInitialMode = null
+            }
+        }
+        currentTab != DailyOpsTab.OVERVIEW -> {
+            BackHandler { currentTab = DailyOpsTab.OVERVIEW }
+        }
     }
 
-    SpaceCyberBackdrop {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val useNavRail = maxWidth >= 600.dp
+    val activeDestination = when (activeOverlay) {
+        OverlayHub.REPORTS -> SidebarDestination.REPORTS
+        OverlayHub.DUE_LIST -> SidebarDestination.DUE_LIST
+        OverlayHub.AI_TOOLS -> SidebarDestination.AI_TOOLS
+        OverlayHub.SECURITY_VAULT -> SidebarDestination.SECURITY_VAULT
+        OverlayHub.NONE -> when (currentTab) {
+            DailyOpsTab.OVERVIEW -> SidebarDestination.OVERVIEW
+            DailyOpsTab.ORDERS -> SidebarDestination.ORDERS
+            DailyOpsTab.PRODUCTION -> SidebarDestination.PRODUCTION
+            DailyOpsTab.DELIVERY -> SidebarDestination.DELIVERY
+            DailyOpsTab.CUSTOMERS -> SidebarDestination.CUSTOMERS
+            DailyOpsTab.REGULAR_PRICE -> SidebarDestination.REGULAR_PRICE
+        }
+    }
 
-            Scaffold(
-                containerColor = Color.Transparent,
-                contentWindowInsets = WindowInsets.safeDrawing,
-                snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-                bottomBar = {
-                    if (!useNavRail && activeOverlay == OverlayHub.NONE) {
-                        Surface(
-                            color = CosmicNavySurface.copy(alpha = 0.94f),
-                            border = BorderStroke(1.dp, GlassNavyElevated),
-                            shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
-                            modifier = Modifier.navigationBarsPadding()
-                        ) {
-                            NavigationBar(
-                                containerColor = Color.Transparent,
-                                tonalElevation = 0.dp
-                            ) {
-                                DailyOpsTab.entries.forEach { tab ->
-                                    val selected = currentTab == tab
-                                    NavigationBarItem(
-                                        selected = selected,
-                                        onClick = { currentTab = tab },
-                                        icon = {
-                                            Icon(
-                                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                                contentDescription = tab.label
-                                            )
-                                        },
-                                        label = {
-                                            Text(
-                                                text = tab.label,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        },
-                                        colors = NavigationBarItemDefaults.colors(
-                                            selectedIconColor = NeonCyan,
-                                            selectedTextColor = NeonCyan,
-                                            indicatorColor = NeonCyan.copy(alpha = 0.16f),
-                                            unselectedIconColor = TextNebulaMuted,
-                                            unselectedTextColor = TextNebulaMuted
-                                        ),
-                                        modifier = Modifier.testTag(tab.testTag)
-                                    )
+    val activeSectionTitle = when (activeOverlay) {
+        OverlayHub.REPORTS -> "Reports"
+        OverlayHub.DUE_LIST -> "Due List"
+        OverlayHub.AI_TOOLS -> "AI Hub"
+        OverlayHub.SECURITY_VAULT -> "3D Vault"
+        OverlayHub.NONE -> currentTab.label
+    }
+
+    val dueOrdersCount = remember(loadedDashboard?.allOrders) {
+        loadedDashboard?.allOrders
+            ?.filter { it.orderStatus != OrderStatus.CANCELLED }
+            ?.count { it.paymentState != PaymentStatus.PAID && it.dueAmount > 0.0 }
+            ?: 0
+    }
+    val brandedPriceCount = remember(loadedDashboard?.allRegularPrices) {
+        loadedDashboard?.allRegularPrices?.count { it.brandType == ItemCatalogUtils.BRANDED } ?: 0
+    }
+    val nonBrandedPriceCount = remember(loadedDashboard?.allRegularPrices) {
+        loadedDashboard?.allRegularPrices?.count { it.brandType == ItemCatalogUtils.NON_BRANDED } ?: 0
+    }
+
+    val originalLayoutDirection = LocalLayoutDirection.current
+
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+        ModalNavigationDrawer(
+            drawerState = drawerState,
+            drawerContent = {
+                CompositionLocalProvider(LocalLayoutDirection provides originalLayoutDirection) {
+                    DailyOpsSidebarContent(
+                        userEmail = userEmail,
+                        userName = userName,
+                        activeDestination = activeDestination,
+                        showAllDates = loadedDashboard?.showAllDates ?: false,
+                        ordersCount = loadedDashboard?.allOrders?.size ?: 0,
+                        batchesCount = loadedDashboard?.allProductions?.size ?: 0,
+                        deliveriesCount = loadedDashboard?.allDeliveries?.size ?: 0,
+                        customersCount = loadedDashboard?.allCustomers?.size ?: 0,
+                        brandedPriceCount = brandedPriceCount,
+                        nonBrandedPriceCount = nonBrandedPriceCount,
+                        dueOrdersCount = dueOrdersCount,
+                        unreadUrgentCount = unreadUrgentCount,
+                        onCloseDrawer = { scope.launch { drawerState.close() } },
+                        onSelectDestination = { destination ->
+                            scope.launch { drawerState.close() }
+                            reportInitialCustomerKey = null
+                            reportInitialMode = null
+                            when (destination) {
+                                SidebarDestination.OVERVIEW -> {
+                                    activeOverlay = OverlayHub.NONE
+                                    currentTab = DailyOpsTab.OVERVIEW
                                 }
+                                SidebarDestination.ORDERS -> {
+                                    activeOverlay = OverlayHub.NONE
+                                    currentTab = DailyOpsTab.ORDERS
+                                }
+                                SidebarDestination.PRODUCTION -> {
+                                    activeOverlay = OverlayHub.NONE
+                                    currentTab = DailyOpsTab.PRODUCTION
+                                }
+                                SidebarDestination.DELIVERY -> {
+                                    activeOverlay = OverlayHub.NONE
+                                    currentTab = DailyOpsTab.DELIVERY
+                                }
+                                SidebarDestination.CUSTOMERS -> {
+                                    activeOverlay = OverlayHub.NONE
+                                    currentTab = DailyOpsTab.CUSTOMERS
+                                }
+                                SidebarDestination.REGULAR_PRICE -> {
+                                    activeOverlay = OverlayHub.NONE
+                                    currentTab = DailyOpsTab.REGULAR_PRICE
+                                }
+                                SidebarDestination.DUE_LIST -> activeOverlay = OverlayHub.DUE_LIST
+                                SidebarDestination.REPORTS -> activeOverlay = OverlayHub.REPORTS
+                                SidebarDestination.AI_TOOLS -> activeOverlay = OverlayHub.AI_TOOLS
+                                SidebarDestination.SECURITY_VAULT -> activeOverlay = OverlayHub.SECURITY_VAULT
                             }
+                        },
+                        onAddOrder = {
+                            scope.launch { drawerState.close() }
+                            activeEditor = ActiveEditor.Order()
+                        },
+                        onAddProduction = {
+                            scope.launch { drawerState.close() }
+                            activeEditor = ActiveEditor.Production()
+                        },
+                        onAddCustomer = {
+                            scope.launch { drawerState.close() }
+                            activeEditor = ActiveEditor.Customer()
+                        },
+                        onAddRegularPrice = { brandType ->
+                            scope.launch { drawerState.close() }
+                            activePriceBrandTab = brandType
+                            activeOverlay = OverlayHub.NONE
+                            currentTab = DailyOpsTab.REGULAR_PRICE
+                            activeEditor = ActiveEditor.RegularPrice(defaultBrandType = brandType)
+                        },
+                        onOpenNotifications = {
+                            scope.launch { drawerState.close() }
+                            val urgentKeys = urgentReminders.map { it.notificationKey }
+                            DeliveryReminderPrefs.markAllRead(context, urgentKeys)
+                            readInAppKeys = DeliveryReminderPrefs.getReadInAppKeys(context)
+                            showNotificationsSheet = true
+                        },
+                        onToggleAllDates = {
+                            scope.launch { drawerState.close() }
+                            viewModel.toggleShowAllDates()
+                        },
+                        onSignOutConfirmed = {
+                            scope.launch { drawerState.close() }
+                            signOut(credentialManager = credentialManager, scope = scope)
                         }
-                    }
-                },
-                floatingActionButton = {
-                    if (activeOverlay == OverlayHub.NONE && currentTab != DailyOpsTab.DELIVERY) {
-                        FloatingActionButton(
-                            onClick = {
-                                activeEditor = when (currentTab) {
-                                    DailyOpsTab.OVERVIEW, DailyOpsTab.ORDERS -> ActiveEditor.Order()
-                                    DailyOpsTab.PRODUCTION -> ActiveEditor.Production()
-                                    DailyOpsTab.CUSTOMERS -> ActiveEditor.Customer()
-                                    DailyOpsTab.DELIVERY -> null
-                                }
-                            },
-                            containerColor = NeonCyan,
-                            contentColor = DeepNavyBg,
-                            modifier = Modifier.testTag("main_fab_add")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Add,
-                                contentDescription = when (currentTab) {
-                                    DailyOpsTab.PRODUCTION -> "Add production batch"
-                                    DailyOpsTab.CUSTOMERS -> "Add customer"
-                                    else -> "Add customer order"
-                                }
-                            )
-                        }
-                    }
+                    )
                 }
-            ) { innerPadding ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                ) {
-                    if (useNavRail && activeOverlay == OverlayHub.NONE) {
-                        NavigationRail(
-                            containerColor = CosmicNavySurface.copy(alpha = 0.92f),
-                            modifier = Modifier.fillMaxHeight()
-                        ) {
-                            DailyOpsTab.entries.forEach { tab ->
-                                val selected = currentTab == tab
-                                NavigationRailItem(
-                                    selected = selected,
-                                    onClick = { currentTab = tab },
-                                    icon = {
-                                        Icon(
-                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                            contentDescription = tab.label
-                                        )
-                                    },
-                                    label = {
-                                        Text(
-                                            text = tab.label,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    },
-                                    colors = NavigationRailItemDefaults.colors(
-                                        selectedIconColor = NeonCyan,
-                                        selectedTextColor = NeonCyan,
-                                        indicatorColor = NeonCyan.copy(alpha = 0.16f),
-                                        unselectedIconColor = TextNebulaMuted,
-                                        unselectedTextColor = TextNebulaMuted
-                                    ),
-                                    modifier = Modifier.testTag(tab.testTag)
-                                )
-                            }
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.TopCenter
-                    ) {
-                        Column(
+            }
+        ) {
+            CompositionLocalProvider(LocalLayoutDirection provides originalLayoutDirection) {
+                SpaceCyberBackdrop {
+                    Scaffold(
+                        containerColor = Color.Transparent,
+                        contentWindowInsets = WindowInsets.safeDrawing,
+                        snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
+                    ) { innerPadding ->
+                        Box(
                             modifier = Modifier
-                                .widthIn(max = 840.dp)
                                 .fillMaxSize()
+                                .padding(innerPadding),
+                            contentAlignment = Alignment.TopCenter
                         ) {
-                            DailyOpsTopHeader(
-                                userEmail = userEmail,
-                                userName = userName,
-                                unreadNotificationsCount = unreadUrgentCount,
-                                onOpenNotifications = {
-                                    val urgentKeys = urgentReminders.map { it.notificationKey }
-                                    DeliveryReminderPrefs.markAllRead(context, urgentKeys)
-                                    readInAppKeys = DeliveryReminderPrefs.getReadInAppKeys(context)
-                                    showNotificationsSheet = true
-                                },
-                                onOpenReports = {
-                                    reportInitialCustomerKey = null
-                                    reportInitialMode = null
-                                    activeOverlay = OverlayHub.REPORTS
-                                },
-                                onOpenAiHub = { activeOverlay = OverlayHub.AI_TOOLS },
-                                onOpenSecurityVault = { activeOverlay = OverlayHub.SECURITY_VAULT },
-                                onSignOutConfirmed = {
-                                    signOut(credentialManager = credentialManager, scope = scope)
-                                }
-                            )
+                            Column(
+                                modifier = Modifier
+                                    .widthIn(max = 840.dp)
+                                    .fillMaxSize()
+                            ) {
+                                DailyOpsTopHeader(
+                                    activeSectionTitle = activeSectionTitle,
+                                    userEmail = userEmail,
+                                    userName = userName,
+                                    unreadNotificationsCount = unreadUrgentCount,
+                                    onOpenMenuDrawer = {
+                                        scope.launch { drawerState.open() }
+                                    }
+                                )
 
                             if (activeOverlay == OverlayHub.NONE && activeBannerReminders.isNotEmpty()) {
                                 DeliveryReminderBanner(
@@ -662,7 +662,7 @@ private fun DailyOpsMainFeature(
 
                                         is UiState.Success -> {
                                             val data = state.data
-                                            if (currentTab != DailyOpsTab.CUSTOMERS) {
+                                            if (currentTab != DailyOpsTab.CUSTOMERS && currentTab != DailyOpsTab.REGULAR_PRICE) {
                                                 DateNavigatorBar(
                                                     selectedDateKey = data.selectedDateKey,
                                                     showAllDates = data.showAllDates,
@@ -681,6 +681,7 @@ private fun DailyOpsMainFeature(
                                                         DailyOpsTab.PRODUCTION -> "Search product, order, batch..."
                                                         DailyOpsTab.DELIVERY -> "Search recipient, driver, address..."
                                                         DailyOpsTab.CUSTOMERS -> "Search customer name, phone, address..."
+                                                        DailyOpsTab.REGULAR_PRICE -> "Search item name, size, colour, price..."
                                                         DailyOpsTab.OVERVIEW -> ""
                                                     },
                                                     onQueryChange = { viewModel.updateSearchQuery(it) }
@@ -784,6 +785,27 @@ private fun DailyOpsMainFeature(
                                                     onDeleteCustomer = { customerId -> viewModel.deleteCustomer(customerId) },
                                                     modifier = Modifier.weight(1f)
                                                 )
+
+                                                DailyOpsTab.REGULAR_PRICE -> RegularPriceScreen(
+                                                    items = data.regularPrices,
+                                                    allItems = data.allRegularPrices,
+                                                    activeBrandType = activePriceBrandTab,
+                                                    searchQuery = data.searchQuery,
+                                                    onSelectBrandType = { activePriceBrandTab = it },
+                                                    onAddPriceItem = { brand ->
+                                                        activeEditor = ActiveEditor.RegularPrice(defaultBrandType = brand)
+                                                    },
+                                                    onEditPriceItem = { priceItem ->
+                                                        activeEditor = ActiveEditor.RegularPrice(
+                                                            existing = priceItem,
+                                                            defaultBrandType = priceItem.brandType
+                                                        )
+                                                    },
+                                                    onDeletePriceItem = { priceId ->
+                                                        viewModel.deleteRegularPrice(priceId)
+                                                    },
+                                                    modifier = Modifier.weight(1f)
+                                                )
                                             }
                                         }
                                     }
@@ -794,6 +816,7 @@ private fun DailyOpsMainFeature(
                 }
             }
         }
+    }
     }
 
     val successData = (dashboardState as? UiState.Success)?.data
@@ -1057,6 +1080,37 @@ private fun DailyOpsMainFeature(
                         collectedBy = collectedBy,
                         referenceNote = referenceNote,
                         onSaved = { activeEditor = null }
+                    )
+                }
+            )
+        }
+
+        is ActiveEditor.RegularPrice -> {
+            RegularPriceEditorSheet(
+                existingPrice = editor.existing,
+                defaultBrandType = editor.defaultBrandType,
+                savedItems = savedItems,
+                allRegularPrices = successData?.allRegularPrices.orEmpty(),
+                isSaving = isSaving,
+                saveError = saveError,
+                onDismiss = {
+                    viewModel.clearSaveError()
+                    activeEditor = null
+                },
+                onSave = { brandType, itemName, itemSize, itemColor, unit, unitPrice, notes ->
+                    viewModel.saveRegularPrice(
+                        existingPrice = editor.existing,
+                        brandType = brandType,
+                        itemName = itemName,
+                        itemSize = itemSize,
+                        itemColor = itemColor,
+                        unit = unit,
+                        unitPrice = unitPrice,
+                        notes = notes,
+                        onSaved = {
+                            activePriceBrandTab = brandType
+                            activeEditor = null
+                        }
                     )
                 }
             )

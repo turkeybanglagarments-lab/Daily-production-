@@ -20,6 +20,7 @@ import com.example.data.model.PaymentStatus
 import com.example.data.model.ProductionBatch
 import com.example.data.model.ProductionLineItem
 import com.example.data.model.ProductionStatus
+import com.example.data.model.RegularPriceItem
 import com.example.data.model.SavedItem
 import com.google.android.gms.tasks.Task
 import com.google.firebase.Firebase
@@ -189,6 +190,37 @@ class DailyOpsRepository(
                         CustomerItemPreset::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     ).sortedByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeRegularPrices(userId: String): Flow<List<RegularPriceItem>> = flow {
+        val uid = requireMatchingUser(userId)
+        val path = "users/$uid/regularPrices"
+        emitAll(
+            db.collection("users").document(uid).collection("regularPrices")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        RegularPriceItem::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedWith(
+                        compareBy<RegularPriceItem> { it.brandType }
+                            .thenBy { it.itemName.lowercase() }
+                            .thenBy { it.itemSize.lowercase() }
+                            .thenBy { it.itemColor.lowercase() }
+                    )
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -652,6 +684,99 @@ class DailyOpsRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveRegularPrice(
+        userId: String,
+        existingId: String?,
+        brandType: String,
+        itemName: String,
+        itemSize: String,
+        itemColor: String,
+        unit: String,
+        unitPrice: Double,
+        notes: String,
+        onDelayedFailure: ((Throwable) -> Unit)? = null
+    ): Result<Boolean> {
+        var docPath = "users/$userId/regularPrices"
+        return try {
+            val uid = requireMatchingUser(userId)
+            val cleanBrandType = ItemCatalogUtils.normalizeBrandType(brandType)
+            require(cleanBrandType == ItemCatalogUtils.BRANDED || cleanBrandType == ItemCatalogUtils.NON_BRANDED) {
+                "Please select Branded or Non Branded."
+            }
+            val cleanName = ItemCatalogUtils.normalizeItemName(itemName)
+            require(cleanName.isNotEmpty()) { "Item name is required." }
+            val cleanSize = ItemCatalogUtils.normalizeItemSize(itemSize)
+            val cleanColor = ItemCatalogUtils.normalizeItemColor(itemColor)
+            val cleanUnit = unit.trim().ifBlank { "pcs" }.take(20)
+            require(unitPrice.isFinite() && unitPrice in 0.0..10_000_000.0) {
+                "Unit price must be between 0 and 10,000,000."
+            }
+            val cleanNotes = notes.trim().take(200)
+
+            val colRef = db.collection("users").document(uid).collection("regularPrices")
+            val isUpdate = !existingId.isNullOrBlank()
+            val docRef = if (isUpdate) colRef.document(existingId!!) else colRef.document()
+            docPath = docRef.path
+
+            val synced = if (isUpdate) {
+                docRef.update(
+                    mapOf(
+                        "brandType" to cleanBrandType,
+                        "itemName" to cleanName,
+                        "itemNameLower" to cleanName.lowercase(),
+                        "itemSize" to cleanSize,
+                        "itemColor" to cleanColor,
+                        "unit" to cleanUnit,
+                        "unitPrice" to unitPrice,
+                        "notes" to cleanNotes,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).awaitWrite(OperationType.UPDATE, docPath, onDelayedFailure)
+            } else {
+                docRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "brandType" to cleanBrandType,
+                        "itemName" to cleanName,
+                        "itemNameLower" to cleanName.lowercase(),
+                        "itemSize" to cleanSize,
+                        "itemColor" to cleanColor,
+                        "unit" to cleanUnit,
+                        "unitPrice" to unitPrice,
+                        "notes" to cleanNotes,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).awaitWrite(OperationType.CREATE, docPath, onDelayedFailure)
+            }
+            Result.success(synced)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteRegularPrice(
+        userId: String,
+        priceId: String
+    ): Result<Unit> {
+        var docPath = "users/$userId/regularPrices/$priceId"
+        return try {
+            val uid = requireMatchingUser(userId)
+            val docRef = db.collection("users").document(uid).collection("regularPrices").document(priceId)
+            docPath = docRef.path
+            docRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
             Result.failure(e)
         }
     }

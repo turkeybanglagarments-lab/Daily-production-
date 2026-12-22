@@ -20,16 +20,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.outlined.Logout
-import androidx.compose.material.icons.filled.NotificationsActive
-import androidx.compose.material.icons.outlined.Assessment
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Fingerprint
-import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -92,18 +86,13 @@ import com.example.ui.theme.TextNebulaMuted
 
 @Composable
 fun DailyOpsTopHeader(
+    activeSectionTitle: String,
     userEmail: String?,
     userName: String?,
     unreadNotificationsCount: Int = 0,
-    onOpenNotifications: () -> Unit = {},
-    onOpenReports: () -> Unit,
-    onOpenAiHub: () -> Unit,
-    onOpenSecurityVault: () -> Unit,
-    onSignOutConfirmed: () -> Unit,
+    onOpenMenuDrawer: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var showSignOutDialog by remember { mutableStateOf(false) }
-
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -131,18 +120,18 @@ fun DailyOpsTopHeader(
                     contentColor = NeonCyan
                 ) {
                     Text(
-                        text = "v${BuildConfig.VERSION_NAME}",
+                        text = activeSectionTitle,
                         style = MaterialTheme.typography.labelSmall,
                         maxLines = 1,
                         softWrap = false,
                         modifier = Modifier
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                            .testTag("app_version_badge")
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                            .testTag("app_section_badge")
                     )
                 }
             }
             Text(
-                text = userName?.takeIf { it.isNotBlank() } ?: userEmail ?: "Cyber Operations Hub",
+                text = userName?.takeIf { it.isNotBlank() } ?: userEmail ?: "v${BuildConfig.VERSION_NAME} • Operations Hub",
                 style = MaterialTheme.typography.bodySmall,
                 color = TextNebulaMuted,
                 maxLines = 1,
@@ -150,200 +139,64 @@ fun DailyOpsTopHeader(
             )
         }
 
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(0.dp)
+        // Single 3-Dot Sidebar Menu Trigger (all menus live inside the sidebar)
+        IconButton(
+            onClick = onOpenMenuDrawer,
+            modifier = Modifier.testTag("header_menu_button")
         ) {
-            // Delivery Notifications Bell IconButton (48dp touch target)
-            IconButton(
-                onClick = onOpenNotifications,
-                modifier = Modifier.testTag("header_notifications_button")
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Box(
+            Box(contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.linearGradient(
+                                if (unreadNotificationsCount > 0) {
+                                    listOf(PrestigeGold.copy(0.24f), NeonCyan.copy(0.24f))
+                                } else {
+                                    listOf(NeonCyan.copy(0.2f), CyberPurple.copy(0.2f))
+                                }
+                            )
+                        )
+                        .border(
+                            1.dp,
+                            if (unreadNotificationsCount > 0) PrestigeGold.copy(alpha = 0.85f)
+                            else NeonCyan.copy(alpha = 0.65f),
+                            CircleShape
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.MoreVert,
+                        contentDescription = if (unreadNotificationsCount > 0) {
+                            "Open menu ($unreadNotificationsCount urgent notifications)"
+                        } else {
+                            "Open sidebar menu"
+                        },
+                        tint = if (unreadNotificationsCount > 0) PrestigeGold else NeonCyan,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+                if (unreadNotificationsCount > 0) {
+                    Surface(
+                        shape = CircleShape,
+                        color = NeonRose,
+                        border = BorderStroke(1.dp, CosmicNavySurface),
                         modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(
-                                Brush.linearGradient(
-                                    if (unreadNotificationsCount > 0) {
-                                        listOf(PrestigeGold.copy(0.26f), NeonRose.copy(0.24f))
-                                    } else {
-                                        listOf(NeonCyan.copy(0.18f), NeonBlue.copy(0.18f))
-                                    }
-                                )
-                            )
-                            .border(
-                                1.dp,
-                                if (unreadNotificationsCount > 0) PrestigeGold.copy(alpha = 0.85f)
-                                else NeonCyan.copy(alpha = 0.5f),
-                                CircleShape
-                            ),
-                        contentAlignment = Alignment.Center
+                            .align(Alignment.TopEnd)
+                            .testTag("header_menu_badge")
                     ) {
-                        Icon(
-                            imageVector = if (unreadNotificationsCount > 0) {
-                                Icons.Filled.NotificationsActive
-                            } else {
-                                Icons.Outlined.Notifications
-                            },
-                            contentDescription = if (unreadNotificationsCount > 0) {
-                                "Open Delivery Notifications ($unreadNotificationsCount active)"
-                            } else {
-                                "Open Delivery Notifications"
-                            },
-                            tint = if (unreadNotificationsCount > 0) PrestigeGold else NeonCyan,
-                            modifier = Modifier.size(18.dp)
+                        Text(
+                            text = if (unreadNotificationsCount > 9) "9+" else unreadNotificationsCount.toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = TextIcePrimary,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 0.dp)
                         )
                     }
-                    if (unreadNotificationsCount > 0) {
-                        Surface(
-                            shape = CircleShape,
-                            color = NeonRose,
-                            border = BorderStroke(1.dp, CosmicNavySurface),
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .testTag("header_notifications_badge")
-                        ) {
-                            Text(
-                                text = if (unreadNotificationsCount > 9) "9+" else unreadNotificationsCount.toString(),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = TextIcePrimary,
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 0.dp)
-                            )
-                        }
-                    }
                 }
-            }
-
-            // Reports & Export Hub IconButton (48dp touch target)
-            IconButton(
-                onClick = onOpenReports,
-                modifier = Modifier.testTag("header_reports_button")
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.linearGradient(
-                                listOf(NeonCyan.copy(0.24f), NeonBlue.copy(0.24f))
-                            )
-                        )
-                        .border(1.dp, NeonCyan.copy(alpha = 0.65f), CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Assessment,
-                        contentDescription = "Open Reports & Export",
-                        tint = NeonCyan,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            // AI Tools Hub Quick Trigger (48dp touch target)
-            Surface(
-                onClick = onOpenAiHub,
-                shape = RoundedCornerShape(12.dp),
-                color = CyberPurple.copy(alpha = 0.24f),
-                border = BorderStroke(
-                    1.dp,
-                    Brush.linearGradient(listOf(NeonCyan.copy(0.75f), CyberPurple.copy(0.85f)))
-                ),
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("header_ai_hub_button")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.AutoAwesome,
-                        contentDescription = "Open AI Tools Hub",
-                        tint = NeonCyan,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = "AI",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = TextIcePrimary
-                    )
-                }
-            }
-
-            // 3D Holographic Security Vault IconButton (48dp touch target)
-            IconButton(
-                onClick = onOpenSecurityVault,
-                modifier = Modifier.testTag("header_security_vault_button")
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.linearGradient(
-                                listOf(NeonBlue.copy(0.28f), CyberPurple.copy(0.28f))
-                            )
-                        )
-                        .border(1.dp, NeonCyan.copy(alpha = 0.6f), CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Fingerprint,
-                        contentDescription = "Open 3D Security Vault",
-                        tint = NeonCyan,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            IconButton(
-                onClick = { showSignOutDialog = true },
-                modifier = Modifier.testTag("sign_out_button")
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.Logout,
-                    contentDescription = "Sign out",
-                    tint = TextNebulaMuted,
-                    modifier = Modifier.size(20.dp)
-                )
             }
         }
-    }
-
-    if (showSignOutDialog) {
-        AlertDialog(
-            onDismissRequest = { showSignOutDialog = false },
-            containerColor = CosmicNavySurface,
-            title = { Text("Sign out of DailyOps?", color = TextIcePrimary) },
-            text = {
-                Text(
-                    "Your orders, production batches, and delivery records stay safely encrypted and synced in the cloud.",
-                    color = TextNebulaMuted
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showSignOutDialog = false
-                        onSignOutConfirmed()
-                    },
-                    modifier = Modifier.testTag("confirm_sign_out_button")
-                ) {
-                    Text("Sign Out")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSignOutDialog = false }) {
-                    Text("Cancel")
-                }
-            }
-        )
     }
 }
 

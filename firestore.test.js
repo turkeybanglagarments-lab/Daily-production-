@@ -65,6 +65,24 @@ function validCustomerItemPresetPayload(uid, overrides = {}) {
   };
 }
 
+function validRegularPricePayload(uid, overrides = {}) {
+  const now = new Date(Date.now() - 2000);
+  return {
+    userId: uid,
+    brandType: "Branded",
+    itemName: "Artisan Bakery Box",
+    itemNameLower: "artisan bakery box",
+    itemSize: "12x12",
+    itemColor: "White",
+    unit: "box",
+    unitPrice: 130,
+    notes: "Standard matte print",
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
 function validOrderPayload(uid, overrides = {}) {
   const now = new Date(Date.now() - 2000);
   return {
@@ -235,6 +253,7 @@ test("Unauthenticated access is denied across customers, items, customerItemPric
   await assertFails(unauthDb.collection(`users/${ALICE_UID}/customers`).get());
   await assertFails(unauthDb.collection(`users/${ALICE_UID}/items`).get());
   await assertFails(unauthDb.collection(`users/${ALICE_UID}/customerItemPrices`).get());
+  await assertFails(unauthDb.collection(`users/${ALICE_UID}/regularPrices`).get());
   await assertFails(unauthDb.collection(`users/${ALICE_UID}/orders`).get());
   await assertFails(unauthDb.collection(`users/${ALICE_UID}/productions`).get());
   await assertFails(unauthDb.collection(`users/${ALICE_UID}/deliveries`).get());
@@ -248,16 +267,20 @@ test("Unauthenticated access is denied across customers, items, customerItemPric
     unauthDb.doc(`users/${ALICE_UID}/customerItemPrices/cip_1`).set(validCustomerItemPresetPayload(ALICE_UID))
   );
   await assertFails(
+    unauthDb.doc(`users/${ALICE_UID}/regularPrices/rp_1`).set(validRegularPricePayload(ALICE_UID))
+  );
+  await assertFails(
     unauthDb.doc(`users/${ALICE_UID}/orders/order_1`).set(validOrderPayload(ALICE_UID))
   );
 });
 
-test("Cross-user isolation: Bob cannot read or write Alice's customers, items, customerItemPrices, orders, productions, or deliveries", async () => {
+test("Cross-user isolation: Bob cannot read or write Alice's customers, items, customerItemPrices, regularPrices, orders, productions, or deliveries", async () => {
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
     await db.doc(`users/${ALICE_UID}/customers/c1`).set(validCustomerPayload(ALICE_UID));
     await db.doc(`users/${ALICE_UID}/items/item_1`).set(validSavedItemPayload(ALICE_UID));
     await db.doc(`users/${ALICE_UID}/customerItemPrices/cip_1`).set(validCustomerItemPresetPayload(ALICE_UID));
+    await db.doc(`users/${ALICE_UID}/regularPrices/rp_1`).set(validRegularPricePayload(ALICE_UID));
     await db.doc(`users/${ALICE_UID}/orders/o1`).set(validOrderPayload(ALICE_UID));
     await db.doc(`users/${ALICE_UID}/productions/p1`).set(validProductionPayload(ALICE_UID));
     await db.doc(`users/${ALICE_UID}/deliveries/d1`).set(validDeliveryPayload(ALICE_UID));
@@ -278,6 +301,11 @@ test("Cross-user isolation: Bob cannot read or write Alice's customers, items, c
   await assertFails(bobDb.doc(`users/${ALICE_UID}/customerItemPrices/cip_1`).get());
   await assertFails(
     bobDb.doc(`users/${ALICE_UID}/customerItemPrices/cip_1`).update({ unitPrice: 99, updatedAt: new Date(Date.now() - 500) })
+  );
+  await assertFails(bobDb.collection(`users/${ALICE_UID}/regularPrices`).get());
+  await assertFails(bobDb.doc(`users/${ALICE_UID}/regularPrices/rp_1`).get());
+  await assertFails(
+    bobDb.doc(`users/${ALICE_UID}/regularPrices/rp_1`).update({ unitPrice: 99, updatedAt: new Date(Date.now() - 500) })
   );
   await assertFails(bobDb.collection(`users/${ALICE_UID}/orders`).get());
   await assertFails(bobDb.doc(`users/${ALICE_UID}/orders/o1`).get());
@@ -355,6 +383,51 @@ test("Owner customer & multi-item order CRUD: valid Kotlin-aligned payloads succ
   await assertFails(
     aliceDb.doc(`users/${ALICE_UID}/customerItemPrices/cip_bad_brand`).set(
       validCustomerItemPresetPayload(ALICE_UID, { brandType: "CustomBrand" })
+    )
+  );
+
+  // Regular Price list (Branded + Non Branded parts) create, update, delete & validation
+  const rpBrandedRef = aliceDb.doc(`users/${ALICE_UID}/regularPrices/rp_branded_1`);
+  const rpNonBrandedRef = aliceDb.doc(`users/${ALICE_UID}/regularPrices/rp_nonbranded_1`);
+  await assertSucceeds(rpBrandedRef.set(validRegularPricePayload(ALICE_UID, { brandType: "Branded" })));
+  await assertSucceeds(
+    rpNonBrandedRef.set(
+      validRegularPricePayload(ALICE_UID, {
+        brandType: "Non Branded",
+        itemSize: "10x10",
+        itemColor: "Kraft",
+        unitPrice: 95,
+      })
+    )
+  );
+  await assertSucceeds(aliceDb.collection(`users/${ALICE_UID}/regularPrices`).get());
+  await assertSucceeds(
+    rpBrandedRef.update({
+      brandType: "Branded",
+      itemName: "Artisan Bakery Box",
+      itemNameLower: "artisan bakery box",
+      itemSize: "14x14",
+      itemColor: "Black",
+      unit: "box",
+      unitPrice: 140,
+      notes: "Foil finish",
+      updatedAt: new Date(Date.now() - 320),
+    })
+  );
+  await assertSucceeds(rpNonBrandedRef.delete());
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/regularPrices/rp_bad_brand`).set(
+      validRegularPricePayload(ALICE_UID, { brandType: "Wholesale" })
+    )
+  );
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/regularPrices/rp_bad_empty`).set(
+      validRegularPricePayload(ALICE_UID, { itemName: "", unitPrice: -1 })
+    )
+  );
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/regularPrices/rp_ghost_id`).set(
+      validRegularPricePayload(ALICE_UID, { id: "rp_ghost_id" })
     )
   );
   await assertFails(

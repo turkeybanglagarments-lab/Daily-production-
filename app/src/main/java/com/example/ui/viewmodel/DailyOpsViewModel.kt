@@ -23,6 +23,7 @@ import com.example.data.model.ProductionBatch
 import com.example.data.model.ProductionLineItem
 import com.example.data.model.ProductionPriceCalculator
 import com.example.data.model.ProductionStatus
+import com.example.data.model.RegularPriceItem
 import com.example.data.model.SavedItem
 import com.example.data.repository.DailyOpsRepository
 import com.example.notifications.DeliveryReminderCalculator
@@ -63,6 +64,8 @@ data class DailyOpsDashboardUi(
     val allCustomers: List<CustomerProfile> = emptyList(),
     val savedItems: List<SavedItem> = emptyList(),
     val customerItemPresets: List<CustomerItemPreset> = emptyList(),
+    val regularPrices: List<RegularPriceItem> = emptyList(),
+    val allRegularPrices: List<RegularPriceItem> = emptyList(),
     val customerPrevDueMap: Map<String, CustomerProductionDueSummary> = emptyMap(),
     val deliveryReminders: List<DeliveryReminderItem> = emptyList(),
     val summary: DailySummary = DailySummary()
@@ -71,6 +74,7 @@ data class DailyOpsDashboardUi(
 private data class DashboardTailInputs(
     val itemsUi: UiState<List<SavedItem>>,
     val presetsUi: UiState<List<CustomerItemPreset>>,
+    val regularPricesUi: UiState<List<RegularPriceItem>>,
     val dateKey: String,
     val showAllDates: Boolean,
     val query: String
@@ -231,23 +235,50 @@ class DailyOpsViewModel(
             initialValue = UiState.Loading
         )
 
+    val regularPricesState: StateFlow<UiState<List<RegularPriceItem>>> =
+        repository.observeRegularPrices(currentUserId)
+            .map<List<RegularPriceItem>, UiState<List<RegularPriceItem>>> { UiState.Success(it) }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                val rootError = firestoreError ?: error
+                Log.w(TAG, "Error observing regular prices", rootError)
+                emit(UiState.Error(rootError.localizedMessage ?: "Failed to load regular price list"))
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Loading
+            )
+
     val dashboardState: StateFlow<UiState<DailyOpsDashboardUi>> = combine(
         ordersState,
         productionsState,
         deliveriesState,
         customersState,
         combine(
-            savedItemsState,
-            customerItemPresetsState,
+            combine(savedItemsState, customerItemPresetsState, regularPricesState) { items, presets, prices ->
+                Triple(items, presets, prices)
+            },
             _selectedDateKey,
             _showAllDates,
             _searchQuery
-        ) { itemsUi, presetsUi, date, allDates, query ->
-            DashboardTailInputs(itemsUi, presetsUi, date, allDates, query)
+        ) { catalogTriple, date, allDates, query ->
+            DashboardTailInputs(
+                itemsUi = catalogTriple.first,
+                presetsUi = catalogTriple.second,
+                regularPricesUi = catalogTriple.third,
+                dateKey = date,
+                showAllDates = allDates,
+                query = query
+            )
         }
     ) { ordersUi, prodUi, delivUi, custUi, tail ->
         val itemsUi = tail.itemsUi
         val presetsUi = tail.presetsUi
+        val regularPricesUi = tail.regularPricesUi
         val dateKey = tail.dateKey
         val allDates = tail.showAllDates
         val rawQuery = tail.query
@@ -269,6 +300,7 @@ class DailyOpsViewModel(
             val allCustomers = (custUi as? UiState.Success)?.data.orEmpty()
             val catalogItems = (itemsUi as? UiState.Success)?.data.orEmpty()
             val firestorePresets = (presetsUi as? UiState.Success)?.data.orEmpty()
+            val allRegularPrices = (regularPricesUi as? UiState.Success)?.data.orEmpty()
             val mergedSavedItems = mergeSavedCatalogItems(
                 catalogItems = catalogItems,
                 allOrders = allOrders,
@@ -322,6 +354,14 @@ class DailyOpsViewModel(
                     it.businessType.lowercase().contains(query) ||
                     it.phone.lowercase().contains(query) ||
                     it.address.lowercase().contains(query) ||
+                    it.notes.lowercase().contains(query)
+            }
+            val filteredRegularPrices = if (query.isEmpty()) allRegularPrices else allRegularPrices.filter {
+                it.itemName.lowercase().contains(query) ||
+                    it.itemSize.lowercase().contains(query) ||
+                    it.itemColor.lowercase().contains(query) ||
+                    it.brandType.lowercase().contains(query) ||
+                    it.unit.lowercase().contains(query) ||
                     it.notes.lowercase().contains(query)
             }
 
@@ -379,6 +419,8 @@ class DailyOpsViewModel(
                     allCustomers = allCustomers,
                     savedItems = mergedSavedItems,
                     customerItemPresets = mergedCustomerItemPresets,
+                    regularPrices = filteredRegularPrices,
+                    allRegularPrices = allRegularPrices,
                     customerPrevDueMap = customerPrevDueMap,
                     deliveryReminders = deliveryReminders,
                     summary = summary
@@ -454,6 +496,65 @@ class DailyOpsViewModel(
                 _messages.tryEmit("Customer deleted")
             }.onFailure { err ->
                 _messages.tryEmit(err.localizedMessage ?: "Could not delete customer")
+            }
+        }
+    }
+
+    // --- Regular Price Catalog (Branded & Non Branded) ---
+
+    fun saveRegularPrice(
+        existingPrice: RegularPriceItem?,
+        brandType: String,
+        itemName: String,
+        itemSize: String,
+        itemColor: String,
+        unit: String,
+        unitPrice: Double,
+        notes: String,
+        onSaved: () -> Unit
+    ) {
+        viewModelScope.launch {
+            _saveError.value = null
+            _syncAlert.value = null
+            _isSaving.value = true
+            val result = repository.saveRegularPrice(
+                userId = currentUserId,
+                existingId = existingPrice?.id?.takeIf { it.isNotBlank() },
+                brandType = brandType,
+                itemName = itemName,
+                itemSize = itemSize,
+                itemColor = itemColor,
+                unit = unit,
+                unitPrice = unitPrice,
+                notes = notes,
+                onDelayedFailure = handleDelayedWriteError("saving regular price")
+            )
+            _isSaving.value = false
+            result.onSuccess { synced ->
+                _saveError.value = null
+                _messages.tryEmit(
+                    when {
+                        !synced -> "Price saved offline — will sync when online"
+                        existingPrice == null -> "$brandType item price saved"
+                        else -> "$brandType item price updated"
+                    }
+                )
+                onSaved()
+            }.onFailure { err ->
+                val msg = formatSaveError(err, "Failed to save regular price")
+                _saveError.value = msg
+                _messages.tryEmit(msg)
+            }
+        }
+    }
+
+    fun deleteRegularPrice(priceId: String) {
+        viewModelScope.launch {
+            val result = repository.deleteRegularPrice(currentUserId, priceId)
+            result.onSuccess {
+                _messages.tryEmit("Regular price item deleted")
+            }.onFailure { err ->
+                _messages.tryEmit(err.localizedMessage ?: "Could not delete regular price item")
             }
         }
     }
