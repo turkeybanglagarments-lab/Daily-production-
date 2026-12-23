@@ -163,6 +163,36 @@ data class ProductionLineItem(
     val brandType: String = "",
     val targetQty: Double = 1.0,
     val producedQty: Double = 0.0,
+    val deliveredQty: Double = 0.0,
+    val unit: String = "pcs",
+    val unitPrice: Double = 0.0
+) {
+    val readyToDeliverQty: Double get() = (producedQty - deliveredQty).coerceAtLeast(0.0)
+    val remainingToProduceQty: Double get() = (targetQty - producedQty).coerceAtLeast(0.0)
+    val orderRemainingDueQty: Double get() = (targetQty - deliveredQty).coerceAtLeast(0.0)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class ProductionRunEntry(
+    val runDate: String = DateKeyUtils.todayKey(),
+    val itemName: String = "",
+    val itemSize: String = "",
+    val brandType: String = "",
+    val qty: Double = 0.0,
+    val unit: String = "pcs",
+    val shiftOrLine: String = "",
+    val supervisor: String = "",
+    val notes: String = ""
+)
+
+@Keep
+@IgnoreExtraProperties
+data class DeliveryLineItem(
+    val itemName: String = "",
+    val itemSize: String = "",
+    val brandType: String = "",
+    val qty: Double = 0.0,
     val unit: String = "pcs",
     val unitPrice: Double = 0.0
 )
@@ -300,8 +330,11 @@ data class ProductionBatch(
     val orderTotalAmount: Double = 0.0,
     val orderPaidAmount: Double = 0.0,
     val deliveryId: String = "",
+    val deliveryIds: List<String> = emptyList(),
+    val deliveredQty: Double = 0.0,
     val productName: String = "",
     val items: List<ProductionLineItem> = emptyList(),
+    val productionRuns: List<ProductionRunEntry> = emptyList(),
     val batchCode: String = "",
     val targetQty: Double = 1.0,
     val producedQty: Double = 0.0,
@@ -316,8 +349,49 @@ data class ProductionBatch(
     val productionStatus: ProductionStatus get() = ProductionStatus.fromRaw(status)
     val progressFraction: Float
         get() = if (targetQty <= 0.0) 0f else (producedQty / targetQty).toFloat().coerceIn(0f, 1f)
+    val deliveredProgressFraction: Float
+        get() = if (targetQty <= 0.0) 0f else (deliveredQty / targetQty).toFloat().coerceIn(0f, 1f)
     val isLinkedToOrder: Boolean get() = orderId.isNotBlank()
-    val isSubmittedToDelivery: Boolean get() = deliveryId.isNotBlank()
+    val effectiveDeliveryIds: List<String>
+        get() = (deliveryIds + listOfNotNull(deliveryId.takeIf { it.isNotBlank() })).distinct()
+    val deliveryCount: Int get() = effectiveDeliveryIds.size
+    val isSubmittedToDelivery: Boolean get() = effectiveDeliveryIds.isNotEmpty()
+    val readyToDeliverQty: Double get() = (producedQty - deliveredQty).coerceAtLeast(0.0)
+    val orderRemainingDueQty: Double get() = (targetQty - deliveredQty).coerceAtLeast(0.0)
+    val isFullyDelivered: Boolean get() = targetQty > 0.0 && deliveredQty >= targetQty - 0.001
+
+    fun producedQtyOnDate(targetDateKey: String): Double {
+        val norm = DateKeyUtils.normalizeDateKey(targetDateKey) ?: targetDateKey.trim()
+        return if (productionRuns.isNotEmpty()) {
+            productionRuns
+                .filter { (DateKeyUtils.normalizeDateKey(it.runDate) ?: it.runDate.trim()) == norm }
+                .sumOf { it.qty.coerceAtLeast(0.0) }
+        } else {
+            val batchDate = DateKeyUtils.normalizeDateKey(dateKey) ?: dateKey.trim()
+            if (batchDate == norm) producedQty.coerceAtLeast(0.0) else 0.0
+        }
+    }
+
+    fun producedQtyForItemOnDate(itemName: String, targetDateKey: String): Double {
+        val normDate = DateKeyUtils.normalizeDateKey(targetDateKey) ?: targetDateKey.trim()
+        val normItem = itemName.trim()
+        return if (productionRuns.isNotEmpty()) {
+            productionRuns
+                .filter {
+                    (DateKeyUtils.normalizeDateKey(it.runDate) ?: it.runDate.trim()) == normDate &&
+                        it.itemName.trim().equals(normItem, ignoreCase = true)
+                }
+                .sumOf { it.qty.coerceAtLeast(0.0) }
+        } else {
+            val batchDate = DateKeyUtils.normalizeDateKey(dateKey) ?: dateKey.trim()
+            if (batchDate == normDate) {
+                items.firstOrNull { it.itemName.trim().equals(normItem, ignoreCase = true) }
+                    ?.producedQty?.coerceAtLeast(0.0) ?: 0.0
+            } else {
+                0.0
+            }
+        }
+    }
 
     @get:Exclude
     val deliveryDeadlineSummary: String
@@ -373,6 +447,43 @@ object ProductionPriceCalculator {
             payableCod = payableCod
         )
     }
+
+    fun calculateDispatch(
+        batch: ProductionBatch,
+        dispatchQty: Double,
+        dispatchItems: List<DeliveryLineItem>,
+        alreadyDeliveredValue: Double = 0.0,
+        orderRemainingDue: Double? = null
+    ): ProducedPriceBreakdown {
+        val safeQty = dispatchQty.coerceAtLeast(0.0)
+        val dispatchValue = when {
+            dispatchItems.isNotEmpty() && dispatchItems.any { it.unitPrice > 0.0 } -> {
+                dispatchItems.sumOf { (it.qty.coerceAtLeast(0.0) * it.unitPrice.coerceAtLeast(0.0)) }
+            }
+            batch.unitPrice > 0.0 -> {
+                safeQty * batch.unitPrice
+            }
+            batch.orderTotalAmount > 0.0 && batch.targetQty > 0.0 -> {
+                (safeQty / batch.targetQty) * batch.orderTotalAmount
+            }
+            batch.codAmount > 0.0 && batch.targetQty > 0.0 -> {
+                (safeQty / batch.targetQty) * (batch.codAmount + batch.orderPaidAmount)
+            }
+            else -> 0.0
+        }.coerceAtLeast(0.0)
+
+        val totalPaid = batch.orderPaidAmount.coerceAtLeast(0.0)
+        val remainingAdvance = (totalPaid - alreadyDeliveredValue.coerceAtLeast(0.0)).coerceAtLeast(0.0)
+        var payableCod = (dispatchValue - remainingAdvance).coerceAtLeast(0.0)
+        if (orderRemainingDue != null) {
+            payableCod = payableCod.coerceAtMost(orderRemainingDue.coerceAtLeast(0.0))
+        }
+        return ProducedPriceBreakdown(
+            producedValue = dispatchValue,
+            advancePaid = totalPaid,
+            payableCod = payableCod
+        )
+    }
 }
 
 @Keep
@@ -383,6 +494,9 @@ data class DeliveryRecord(
     val dateKey: String = DateKeyUtils.todayKey(),
     val orderId: String = "",
     val productionId: String = "",
+    val dispatchNumber: Int = 1,
+    val totalDispatchedQty: Double = 0.0,
+    val items: List<DeliveryLineItem> = emptyList(),
     val customerName: String = "",
     val customerPhone: String = "",
     val deliveryAddress: String = "",
@@ -395,6 +509,8 @@ data class DeliveryRecord(
     val courierSlipNo: String = "",
     val conditionEnabled: Boolean = false,
     val conditionAmount: Double = 0.0,
+    val conditionReceived: Boolean = false,
+    val conditionReceivedDate: String = "",
     val deliveryAmount: Double = 0.0,
     val codAmount: Double = 0.0,
     val deliveryFee: Double = 0.0,
@@ -407,6 +523,18 @@ data class DeliveryRecord(
     val mediaType: DeliveryMedia get() = DeliveryMedia.fromRaw(deliveryMedia)
     val effectiveDeliveryAmount: Double
         get() = if (deliveryAmount > 0.0) deliveryAmount else codAmount
+    val hasCourierDetails: Boolean
+        get() = mediaType == DeliveryMedia.COURIER ||
+            conditionEnabled ||
+            courierName.isNotBlank() ||
+            courierBranch.isNotBlank() ||
+            courierSlipNo.isNotBlank()
+    val conditionCourierSummary: String
+        get() = listOfNotNull(
+            courierName.trim().takeIf { it.isNotBlank() },
+            courierBranch.trim().takeIf { it.isNotBlank() }?.let { "Branch: $it" },
+            courierSlipNo.trim().takeIf { it.isNotBlank() }?.let { "Challan/Inv: $it" }
+        ).joinToString(" • ")
 }
 
 data class DailySummary(

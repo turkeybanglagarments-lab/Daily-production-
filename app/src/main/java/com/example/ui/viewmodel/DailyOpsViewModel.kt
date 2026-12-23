@@ -10,6 +10,7 @@ import com.example.data.model.CustomerProductionDueSummary
 import com.example.data.model.CustomerProfile
 import com.example.data.model.DailySummary
 import com.example.data.model.DateKeyUtils
+import com.example.data.model.DeliveryLineItem
 import com.example.data.model.DeliveryMedia
 import com.example.data.model.DeliveryRecord
 import com.example.data.model.DeliveryStatus
@@ -22,6 +23,7 @@ import com.example.data.model.PreviousCustomerDueItem
 import com.example.data.model.ProductionBatch
 import com.example.data.model.ProductionLineItem
 import com.example.data.model.ProductionPriceCalculator
+import com.example.data.model.ProductionRunEntry
 import com.example.data.model.ProductionStatus
 import com.example.data.model.RegularPriceItem
 import com.example.data.model.SavedItem
@@ -312,7 +314,22 @@ class DailyOpsViewModel(
             )
 
             val dateOrders = if (allDates) allOrders else allOrders.filter { it.dateKey == dateKey }
-            val dateProds = if (allDates) allProds else allProds.filter { it.dateKey == dateKey }
+            val delivDatesByBatchId = allDelivs
+                .filter { it.productionId.isNotBlank() }
+                .groupBy { it.productionId }
+                .mapValues { (_, list) -> list.map { it.dateKey }.toSet() }
+            val dateProds = if (allDates) {
+                allProds
+            } else {
+                allProds.filter { batch ->
+                    val hasDelivOnDate = delivDatesByBatchId[batch.id]?.contains(dateKey) == true
+                    val hasOpenOrderDue = !batch.isFullyDelivered && batch.dateKey <= dateKey
+                    batch.dateKey == dateKey ||
+                        batch.productionRuns.any { it.runDate == dateKey } ||
+                        hasDelivOnDate ||
+                        hasOpenOrderDue
+                }
+            }
             val dateDelivs = if (allDates) allDelivs else allDelivs.filter { it.dateKey == dateKey }
 
             val filteredOrders = if (query.isEmpty()) dateOrders else dateOrders.filter { order ->
@@ -336,6 +353,11 @@ class DailyOpsViewModel(
                     batch.items.any {
                         it.itemName.lowercase().contains(query) ||
                             it.brandType.lowercase().contains(query)
+                    } ||
+                    batch.productionRuns.any {
+                        it.itemName.lowercase().contains(query) ||
+                            it.notes.lowercase().contains(query) ||
+                            it.supervisor.lowercase().contains(query)
                     }
             }
             val filteredDelivs = if (query.isEmpty()) dateDelivs else dateDelivs.filter {
@@ -384,7 +406,11 @@ class DailyOpsViewModel(
                 totalBatches = dateProds.size,
                 completedBatches = dateProds.count { it.productionStatus == ProductionStatus.COMPLETED },
                 totalTargetQty = dateProds.sumOf { it.targetQty },
-                totalProducedQty = dateProds.sumOf { it.producedQty },
+                totalProducedQty = if (allDates) {
+                    dateProds.sumOf { it.producedQty }
+                } else {
+                    dateProds.sumOf { it.producedQtyOnDate(dateKey) }
+                },
                 totalDeliveries = dateDelivs.size,
                 outForDeliveryCount = dateDelivs.count { it.deliveryStatus == DeliveryStatus.OUT_FOR_DELIVERY },
                 deliveredCount = dateDelivs.count { it.deliveryStatus == DeliveryStatus.DELIVERED },
@@ -732,6 +758,7 @@ class DailyOpsViewModel(
         paymentMethod: String,
         collectedBy: String,
         referenceNote: String,
+        markConditionDeliveryIds: List<String> = emptyList(),
         onSaved: () -> Unit
     ) {
         viewModelScope.launch {
@@ -748,6 +775,7 @@ class DailyOpsViewModel(
                 paymentMethod = paymentMethod,
                 collectedBy = cleanCollector,
                 referenceNote = referenceNote,
+                markConditionDeliveryIds = markConditionDeliveryIds,
                 onDelayedFailure = handleDelayedWriteError("recording due payment")
             )
             _isSaving.value = false
@@ -872,6 +900,47 @@ class DailyOpsViewModel(
         }
     }
 
+    fun addProductionRun(
+        batch: ProductionBatch,
+        runDate: String,
+        runLines: List<ProductionRunEntry>,
+        shiftOrLine: String,
+        supervisor: String,
+        notes: String,
+        onSaved: (ProductionBatch) -> Unit
+    ) {
+        viewModelScope.launch {
+            _saveError.value = null
+            _syncAlert.value = null
+            _isSaving.value = true
+            val result = repository.addProductionRun(
+                userId = currentUserId,
+                batch = batch,
+                runDate = runDate,
+                runLines = runLines,
+                shiftOrLine = shiftOrLine,
+                supervisor = supervisor,
+                notes = notes,
+                onDelayedFailure = handleDelayedWriteError("logging production run")
+            )
+            _isSaving.value = false
+            result.onSuccess { updatedBatch ->
+                _saveError.value = null
+                val normalizedDate = DateKeyUtils.normalizeDateKey(runDate) ?: runDate.trim()
+                if (!_showAllDates.value && normalizedDate.isNotBlank() && normalizedDate != _selectedDateKey.value) {
+                    _selectedDateKey.value = normalizedDate
+                }
+                val addedQty = runLines.sumOf { it.qty }
+                _messages.tryEmit("Production run logged (+${DateKeyUtils.formatQty(addedQty)} ${batch.unit})")
+                onSaved(updatedBatch)
+            }.onFailure { err ->
+                val msg = formatSaveError(err, "Failed to log production run")
+                _saveError.value = msg
+                _messages.tryEmit(msg)
+            }
+        }
+    }
+
     fun saveAndSubmitProductionFromEditor(
         existingBatch: ProductionBatch,
         dateKey: String,
@@ -892,6 +961,11 @@ class DailyOpsViewModel(
             _syncAlert.value = null
             _isSaving.value = true
             val normalizedDate = DateKeyUtils.normalizeDateKey(dateKey) ?: dateKey.trim()
+            val prevByName = existingBatch.items.associateBy { it.itemName.trim().lowercase() }
+            val preservedItems = items.mapIndexed { idx, line ->
+                val prev = prevByName[line.itemName.trim().lowercase()] ?: existingBatch.items.getOrNull(idx)
+                line.copy(deliveredQty = prev?.deliveredQty ?: line.deliveredQty)
+            }
             val updatedBatch = existingBatch.copy(
                 dateKey = normalizedDate,
                 productName = productName,
@@ -903,14 +977,49 @@ class DailyOpsViewModel(
                 shiftOrLine = shiftOrLine,
                 supervisor = supervisor,
                 rawMaterialNotes = rawMaterialNotes,
-                items = items
+                items = preservedItems
             )
-            val pricing = ProductionPriceCalculator.calculate(updatedBatch, producedQty, items)
+            val dispatchLines = preservedItems
+                .filter { it.readyToDeliverQty > 0.0 }
+                .map {
+                    DeliveryLineItem(
+                        itemName = it.itemName,
+                        itemSize = it.itemSize,
+                        brandType = it.brandType,
+                        qty = it.readyToDeliverQty,
+                        unit = it.unit,
+                        unitPrice = it.unitPrice
+                    )
+                }
+            val readyBatchQty = if (dispatchLines.isNotEmpty()) {
+                dispatchLines.sumOf { it.qty }
+            } else {
+                (producedQty - existingBatch.deliveredQty).coerceAtLeast(0.0)
+            }
+            val isNewDispatch = readyBatchQty > 0.0 || !existingBatch.isSubmittedToDelivery
+            val effectiveQty = if (isNewDispatch) readyBatchQty else producedQty
+            val targetId = if (isNewDispatch) null else existingBatch.deliveryId.takeIf { it.isNotBlank() }
+
+            val allDelivs = (dashboardState.value as? UiState.Success)?.data?.allDeliveries.orEmpty()
+            val priorDispatchedValue = allDelivs
+                .filter { it.productionId == existingBatch.id && it.id != targetId }
+                .sumOf { it.effectiveDeliveryAmount }
+            val pricing = ProductionPriceCalculator.calculateDispatch(
+                batch = updatedBatch,
+                dispatchQty = effectiveQty,
+                dispatchItems = dispatchLines,
+                alreadyDeliveredValue = priorDispatchedValue
+            )
+            val nextDispatchNum = existingBatch.deliveryCount + 1
             val result = repository.submitProductionToDelivery(
                 userId = currentUserId,
                 batch = updatedBatch,
-                producedQty = producedQty,
-                updatedItems = items,
+                dispatchDateKey = DateKeyUtils.todayKey(),
+                dispatchedQty = effectiveQty,
+                dispatchedItems = dispatchLines,
+                targetDeliveryId = targetId,
+                producedQtyOverride = producedQty,
+                updatedProductionItems = preservedItems,
                 customerName = updatedBatch.customerName,
                 customerPhone = updatedBatch.customerPhone,
                 deliveryAddress = updatedBatch.deliveryAddress,
@@ -937,8 +1046,8 @@ class DailyOpsViewModel(
                 _messages.tryEmit(
                     when {
                         !synced -> "Submitted locally — will sync to cloud when online"
-                        existingBatch.isSubmittedToDelivery -> "Production & Delivery updated (${DateKeyUtils.formatCurrency(pricing.producedValue)})"
-                        else -> "Submitted to Delivery (${DateKeyUtils.formatCurrency(pricing.producedValue)})"
+                        isNewDispatch -> "Dispatch #$nextDispatchNum created (${DateKeyUtils.formatCurrency(pricing.producedValue)})"
+                        else -> "Production & Delivery updated (${DateKeyUtils.formatCurrency(pricing.producedValue)})"
                     }
                 )
                 onSubmitted()
@@ -982,8 +1091,12 @@ class DailyOpsViewModel(
 
     fun submitProductionToDelivery(
         batch: ProductionBatch,
-        producedQty: Double,
-        updatedItems: List<ProductionLineItem>,
+        dispatchDateKey: String,
+        dispatchedQty: Double,
+        dispatchedItems: List<DeliveryLineItem>,
+        targetDeliveryId: String?,
+        producedQtyOverride: Double? = null,
+        updatedProductionItems: List<ProductionLineItem>? = null,
         customerName: String,
         customerPhone: String,
         deliveryAddress: String,
@@ -995,6 +1108,8 @@ class DailyOpsViewModel(
         courierSlipNo: String,
         conditionEnabled: Boolean,
         conditionAmount: Double,
+        conditionReceived: Boolean = false,
+        conditionReceivedDate: String = "",
         deliveryAmount: Double,
         codAmount: Double,
         deliveryFee: Double,
@@ -1008,8 +1123,12 @@ class DailyOpsViewModel(
             val result = repository.submitProductionToDelivery(
                 userId = currentUserId,
                 batch = batch,
-                producedQty = producedQty,
-                updatedItems = updatedItems,
+                dispatchDateKey = dispatchDateKey,
+                dispatchedQty = dispatchedQty,
+                dispatchedItems = dispatchedItems,
+                targetDeliveryId = targetDeliveryId,
+                producedQtyOverride = producedQtyOverride,
+                updatedProductionItems = updatedProductionItems,
                 customerName = customerName,
                 customerPhone = customerPhone,
                 deliveryAddress = deliveryAddress,
@@ -1021,6 +1140,8 @@ class DailyOpsViewModel(
                 courierSlipNo = courierSlipNo,
                 conditionEnabled = conditionEnabled,
                 conditionAmount = conditionAmount,
+                conditionReceived = conditionReceived,
+                conditionReceivedDate = conditionReceivedDate,
                 deliveryAmount = deliveryAmount,
                 codAmount = codAmount,
                 deliveryFee = deliveryFee,
@@ -1030,11 +1151,12 @@ class DailyOpsViewModel(
             _isSaving.value = false
             result.onSuccess { synced ->
                 _saveError.value = null
+                val nextNum = batch.deliveryCount + 1
                 _messages.tryEmit(
                     when {
-                        !synced -> "Delivery saved offline — will sync when online"
-                        batch.isSubmittedToDelivery -> "Production & Delivery updated"
-                        else -> "Production submitted to Delivery"
+                        !synced -> "Dispatch saved offline — will sync when online"
+                        !targetDeliveryId.isNullOrBlank() -> "Delivery dispatch updated"
+                        else -> "Dispatch #$nextNum submitted to Delivery"
                     }
                 )
                 onSubmitted()
@@ -1073,6 +1195,8 @@ class DailyOpsViewModel(
         courierSlipNo: String,
         conditionEnabled: Boolean,
         conditionAmount: Double,
+        conditionReceived: Boolean = false,
+        conditionReceivedDate: String = "",
         codAmount: Double,
         deliveryFee: Double,
         notes: String,
@@ -1098,6 +1222,8 @@ class DailyOpsViewModel(
                 courierSlipNo = courierSlipNo,
                 conditionEnabled = conditionEnabled,
                 conditionAmount = conditionAmount,
+                conditionReceived = conditionReceived,
+                conditionReceivedDate = conditionReceivedDate,
                 codAmount = codAmount,
                 deliveryFee = deliveryFee,
                 notes = notes,
@@ -1111,6 +1237,45 @@ class DailyOpsViewModel(
                 onSaved()
             }.onFailure { err ->
                 val msg = formatSaveError(err, "Failed to update delivery")
+                _saveError.value = msg
+                _messages.tryEmit(msg)
+            }
+        }
+    }
+
+    fun markConditionPaymentReceived(
+        delivery: DeliveryRecord,
+        receivedDate: String,
+        alsoRecordOrderPayment: Boolean,
+        collectedBy: String = "",
+        onSaved: () -> Unit
+    ) {
+        viewModelScope.launch {
+            _saveError.value = null
+            _syncAlert.value = null
+            _isSaving.value = true
+            val normalizedDate = DateKeyUtils.normalizeDateKey(receivedDate) ?: DateKeyUtils.todayKey()
+            val result = repository.markConditionPaymentReceived(
+                userId = currentUserId,
+                delivery = delivery,
+                receivedDate = normalizedDate,
+                alsoRecordOrderPayment = alsoRecordOrderPayment,
+                collectedBy = collectedBy,
+                onDelayedFailure = handleDelayedWriteError("recording condition payment")
+            )
+            _isSaving.value = false
+            result.onSuccess { synced ->
+                _saveError.value = null
+                _messages.tryEmit(
+                    if (synced) {
+                        "Condition received (${DateKeyUtils.formatDisplay(normalizedDate)})"
+                    } else {
+                        "Condition received date saved offline — will sync when online"
+                    }
+                )
+                onSaved()
+            }.onFailure { err ->
+                val msg = formatSaveError(err, "Failed to mark condition received")
                 _saveError.value = msg
                 _messages.tryEmit(msg)
             }
@@ -1160,13 +1325,14 @@ class DailyOpsViewModel(
 
         val ordersById = allOrders.associateBy { it.id }
         val deliveriesById = allDelivs.associateBy { it.id }
-        val deliveriesByProdId = allDelivs.filter { it.productionId.isNotBlank() }.associateBy { it.productionId }
-        val deliveriesByOrderId = allDelivs.filter { it.orderId.isNotBlank() }.associateBy { it.orderId }
+        val deliveriesByProdId = allDelivs.filter { it.productionId.isNotBlank() }.groupBy { it.productionId }
+        val deliveriesByOrderId = allDelivs.filter { it.orderId.isNotBlank() }.groupBy { it.orderId }
 
-        fun resolveDelivery(batch: ProductionBatch): DeliveryRecord? {
-            return batch.deliveryId.takeIf { it.isNotBlank() }?.let { deliveriesById[it] }
-                ?: deliveriesByProdId[batch.id]
-                ?: batch.orderId.takeIf { it.isNotBlank() }?.let { deliveriesByOrderId[it] }
+        fun resolveDeliveries(batch: ProductionBatch): List<DeliveryRecord> {
+            val fromIds = batch.effectiveDeliveryIds.mapNotNull { deliveriesById[it] }
+            val fromProd = deliveriesByProdId[batch.id].orEmpty()
+            val fromOrder = batch.orderId.takeIf { it.isNotBlank() }?.let { deliveriesByOrderId[it] }.orEmpty()
+            return (fromIds + fromProd + fromOrder).distinctBy { it.id }
         }
 
         val batchesByCustomer = mutableMapOf<String, MutableList<ProductionBatch>>()
@@ -1199,14 +1365,27 @@ class DailyOpsViewModel(
 
                 for (j in 0 until idx) {
                     val prevBatch = sorted[j]
-                    val prevDelivery = resolveDelivery(prevBatch)
-                    val isDelivered = prevDelivery?.deliveryStatus == DeliveryStatus.DELIVERED
+                    val prevDeliveries = resolveDeliveries(prevBatch)
+                    val allDispatchesDelivered = prevDeliveries.isNotEmpty() &&
+                        prevDeliveries.all { it.deliveryStatus == DeliveryStatus.DELIVERED }
                     val remProd = (prevBatch.targetQty - prevBatch.producedQty).coerceAtLeast(0.0)
-                    // Include previous order/batch whenever full delivery is not yet completed or production remains
-                    if (!isDelivered || remProd > 0.0) {
+                    val remDelivQty = if (prevBatch.deliveredQty > 0.0) {
+                        (prevBatch.targetQty - prevBatch.deliveredQty).coerceAtLeast(0.0)
+                    } else {
+                        0.0
+                    }
+                    // Include previous order/batch whenever full delivery is not yet completed or production/dispatch remains
+                    if (!allDispatchesDelivered || remProd > 0.0 || remDelivQty > 0.001) {
                         val linkedOrder = prevBatch.orderId.takeIf { it.isNotBlank() }?.let { ordersById[it] }
                         val codDue = linkedOrder?.dueAmount ?: prevBatch.codAmount
-                        val deliveryLabel = prevDelivery?.deliveryStatus?.label ?: "Not Sent to Delivery"
+                        val deliveryLabel = when {
+                            prevDeliveries.isEmpty() -> "Not Sent to Delivery"
+                            prevDeliveries.size == 1 -> prevDeliveries.first().deliveryStatus.label
+                            else -> {
+                                val doneCount = prevDeliveries.count { it.deliveryStatus == DeliveryStatus.DELIVERED }
+                                "${prevDeliveries.size} Dispatches ($doneCount Deliv)"
+                            }
+                        }
                         prevDueItems.add(
                             PreviousCustomerDueItem(
                                 batchId = prevBatch.id,

@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.CustomerProductionDueSummary
 import com.example.data.model.CustomerProfile
 import com.example.data.model.DateKeyUtils
+import com.example.data.model.DeliveryLineItem
 import com.example.data.model.DeliveryMedia
 import com.example.data.model.DeliveryRecord
 import com.example.data.model.DeliveryStatus
@@ -69,6 +70,7 @@ import com.example.data.model.ItemCatalogUtils
 import com.example.data.model.ProductionBatch
 import com.example.data.model.ProductionLineItem
 import com.example.data.model.ProductionPriceCalculator
+import com.example.data.model.ProductionRunEntry
 import com.example.data.model.ProductionStatus
 import com.example.data.model.SavedItem
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -89,12 +91,15 @@ private val COURIER_PRESETS = listOf(
 @Composable
 fun ProductionEditorSheet(
     existingBatch: ProductionBatch?,
+    existingDeliveries: List<DeliveryRecord> = emptyList(),
+    activeDateKey: String = DateKeyUtils.todayKey(),
     prevDueSummary: CustomerProductionDueSummary? = null,
     savedItems: List<SavedItem> = emptyList(),
     defaultDateKey: String,
     isSaving: Boolean,
     saveError: String? = null,
     onDismiss: () -> Unit,
+    onOpenLogRun: (() -> Unit)? = null,
     onSave: (
         dateKey: String,
         productName: String,
@@ -262,7 +267,7 @@ fun ProductionEditorSheet(
                 style = MaterialTheme.typography.headlineSmall
             )
 
-            if (existingBatch != null && (existingBatch.customerName.isNotBlank() || existingBatch.urgentDelivery || existingBatch.deliveryDeadlineSummary.isNotBlank())) {
+            if (existingBatch != null && (existingBatch.customerName.isNotBlank() || existingBatch.urgentDelivery || existingBatch.deliveryDeadlineSummary.isNotBlank() || existingBatch.deliveredQty > 0.0 || existingBatch.productionRuns.isNotEmpty())) {
                 Surface(
                     shape = MaterialTheme.shapes.small,
                     color = if (existingBatch.urgentDelivery) {
@@ -278,7 +283,7 @@ fun ProductionEditorSheet(
                 ) {
                     Column(
                         modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         if (existingBatch.customerName.isNotBlank()) {
                             Text(
@@ -303,6 +308,63 @@ fun ProductionEditorSheet(
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (existingBatch.urgentDelivery) MaterialTheme.colorScheme.error else PrestigeGold
                             )
+                        }
+                        val sortedDelivs = existingDeliveries.sortedWith(
+                            compareBy<DeliveryRecord> { it.dispatchNumber }.thenBy { it.dateKey }
+                        )
+                        val todayProdVal = existingBatch.producedQtyOnDate(activeDateKey)
+                        Text(
+                            text = "Total Order: ${DateKeyUtils.formatQty(existingBatch.targetQty)} • Today Prod: ${DateKeyUtils.formatQty(todayProdVal)} • Prev Deliv: ${DateKeyUtils.formatQty(existingBatch.deliveredQty)} • Due: ${DateKeyUtils.formatQty(existingBatch.orderRemainingDueQty)} ${existingBatch.unit}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFamily,
+                            color = NeonCyan
+                        )
+                        if (sortedDelivs.isNotEmpty()) {
+                            val datesSummary = sortedDelivs.joinToString(", ") { d ->
+                                val q = if (d.totalDispatchedQty > 0.0) d.totalDispatchedQty else d.items.sumOf { it.qty }
+                                "${DateKeyUtils.formatDisplay(d.dateKey)}: ${DateKeyUtils.formatQty(q)}"
+                            }
+                            Text(
+                                text = "Prev Deliveries: $datesSummary",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFamily,
+                                color = NeonEmerald
+                            )
+                        }
+                        if (existingBatch.deliveredQty > 0.0 || existingBatch.isSubmittedToDelivery || existingBatch.productionRuns.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Runs: ${existingBatch.productionRuns.size} • Dispatched: ${DateKeyUtils.formatQty(existingBatch.deliveredQty)} ${existingBatch.unit} (${existingBatch.deliveryCount}x) • Ready: ${DateKeyUtils.formatQty(existingBatch.readyToDeliverQty)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    color = NeonEmerald,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (onOpenLogRun != null) {
+                                    TextButton(
+                                        onClick = onOpenLogRun,
+                                        modifier = Modifier.testTag("editor_open_log_run_button")
+                                    ) {
+                                        Text("+ Add Run")
+                                    }
+                                }
+                            }
+                        } else if (onOpenLogRun != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                TextButton(
+                                    onClick = onOpenLogRun,
+                                    modifier = Modifier.testTag("editor_open_log_run_button")
+                                ) {
+                                    Text("+ Log Today's Run")
+                                }
+                            }
                         }
                     }
                 }
@@ -642,8 +704,9 @@ fun ProductionEditorSheet(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    val itemTodayProd = existingBatch?.producedQtyForItemOnDate(item.itemName, activeDateKey) ?: 0.0
                                     Text(
-                                        text = "New Target: ${DateKeyUtils.formatQty(item.targetQty)} ${item.unit}" +
+                                        text = "Order: ${DateKeyUtils.formatQty(item.targetQty)} • Today: ${DateKeyUtils.formatQty(itemTodayProd)} • Deliv: ${DateKeyUtils.formatQty(item.deliveredQty)} • Due: ${DateKeyUtils.formatQty(item.orderRemainingDueQty)} ${item.unit}" +
                                             if (item.unitPrice > 0.0) " • ${DateKeyUtils.formatCurrency(item.unitPrice)}/${item.unit}" else "",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -918,7 +981,11 @@ fun ProductionEditorSheet(
                             Spacer(modifier = Modifier.width(6.dp))
                         }
                         Text(
-                            text = if (existingBatch.isSubmittedToDelivery) "Update Delivery" else "Submit to Delivery",
+                            text = when {
+                                existingBatch.readyToDeliverQty > 0.0 -> "Dispatch Ready"
+                                existingBatch.isSubmittedToDelivery -> "Update Delivery"
+                                else -> "Submit to Delivery"
+                            },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -959,15 +1026,523 @@ fun ProductionEditorSheet(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+fun LogProductionRunSheet(
+    batch: ProductionBatch,
+    existingDeliveries: List<DeliveryRecord> = emptyList(),
+    defaultDateKey: String,
+    isSaving: Boolean,
+    saveError: String? = null,
+    onDismiss: () -> Unit,
+    onSaveRun: (
+        runDate: String,
+        runLines: List<ProductionRunEntry>,
+        shiftOrLine: String,
+        supervisor: String,
+        notes: String,
+        dispatchAfterSave: Boolean
+    ) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var runDate by remember(batch, defaultDateKey) {
+        mutableStateOf(DateKeyUtils.normalizeDateKey(defaultDateKey) ?: DateKeyUtils.todayKey())
+    }
+    var showDatePicker by remember { mutableStateOf(false) }
+
+    val itemRunTexts = remember(batch) {
+        mutableStateListOf<String>().apply {
+            batch.items.forEach { line ->
+                val rem = line.remainingToProduceQty
+                add(if (rem > 0.0) DateKeyUtils.formatQty(rem) else "0")
+            }
+        }
+    }
+    var singleRunQtyText by remember(batch) {
+        val rem = (batch.targetQty - batch.producedQty).coerceAtLeast(0.0)
+        mutableStateOf(if (rem > 0.0) DateKeyUtils.formatQty(rem) else "0")
+    }
+    var shiftOrLine by remember(batch) { mutableStateOf(batch.shiftOrLine) }
+    var supervisor by remember(batch) { mutableStateOf(batch.supervisor) }
+    var notes by remember { mutableStateOf("") }
+    var validationError by remember { mutableStateOf<String?>(null) }
+    val displayedError = validationError?.takeIf { it.isNotBlank() } ?: saveError?.takeIf { it.isNotBlank() }
+
+    val runQtyThisRound = if (batch.items.isNotEmpty()) {
+        batch.items.indices.sumOf { idx ->
+            (DateKeyUtils.parseNumber(itemRunTexts.getOrNull(idx) ?: "") ?: 0.0).coerceAtLeast(0.0)
+        }
+    } else {
+        (DateKeyUtils.parseNumber(singleRunQtyText) ?: 0.0).coerceAtLeast(0.0)
+    }
+    val projectedProduced = batch.producedQty + runQtyThisRound
+    val projectedReady = (projectedProduced - batch.deliveredQty).coerceAtLeast(0.0)
+
+    fun fillRemainingFraction(fraction: Float) {
+        if (batch.items.isNotEmpty()) {
+            batch.items.forEachIndexed { idx, line ->
+                val q = (line.remainingToProduceQty * fraction).coerceAtLeast(0.0)
+                if (idx < itemRunTexts.size) {
+                    itemRunTexts[idx] = DateKeyUtils.formatQty(q)
+                }
+            }
+        } else {
+            val rem = (batch.targetQty - batch.producedQty).coerceAtLeast(0.0)
+            singleRunQtyText = DateKeyUtils.formatQty((rem * fraction).coerceAtLeast(0.0))
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .navigationBarsPadding()
+                .imePadding(),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            val sortedDelivs = remember(existingDeliveries) {
+                existingDeliveries.sortedWith(
+                    compareBy<DeliveryRecord> { it.dispatchNumber }.thenBy { it.dateKey }
+                )
+            }
+            val alreadyProducedOnRunDate = remember(batch, runDate) {
+                batch.producedQtyOnDate(runDate)
+            }
+
+            Text(
+                text = "Log Production Run #${batch.productionRuns.size + 1}",
+                style = MaterialTheme.typography.headlineSmall
+            )
+            Text(
+                text = "${batch.productName}${if (batch.customerName.isNotBlank()) " • ${batch.customerName}" else ""}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            // Same-Invoice Order, Previous Deliveries (Qty & Date), Due & Already Produced on Run Date
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                border = BorderStroke(1.dp, PrestigeGold.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Total Order: ${DateKeyUtils.formatQty(batch.targetQty)} ${batch.unit}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontFamily = JetBrainsMonoFamily
+                        )
+                        Text(
+                            text = "Order Due: ${DateKeyUtils.formatQty(batch.orderRemainingDueQty)} ${batch.unit}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontFamily = JetBrainsMonoFamily,
+                            color = if (batch.orderRemainingDueQty > 0.0) PrestigeGold else NeonEmerald
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Prev Delivered: ${DateKeyUtils.formatQty(batch.deliveredQty)} ${batch.unit}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFamily,
+                            color = NeonEmerald
+                        )
+                        Text(
+                            text = "Prod on ${DateKeyUtils.formatDisplay(runDate)}: ${DateKeyUtils.formatQty(alreadyProducedOnRunDate)} ${batch.unit}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFamily,
+                            color = NeonCyan
+                        )
+                    }
+                    if (sortedDelivs.isNotEmpty()) {
+                        val timeline = sortedDelivs.joinToString(", ") { d ->
+                            val q = if (d.totalDispatchedQty > 0.0) d.totalDispatchedQty else d.items.sumOf { it.qty }
+                            "${DateKeyUtils.formatDisplay(d.dateKey)}: ${DateKeyUtils.formatQty(q)} ${batch.unit}"
+                        }
+                        Text(
+                            text = "Delivery Dates: $timeline",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFamily,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = runDate,
+                onValueChange = { runDate = it.take(10) },
+                label = { Text("Production Date (YYYY-MM-DD) *") },
+                singleLine = true,
+                trailingIcon = {
+                    IconButton(onClick = { showDatePicker = true }) {
+                        Icon(
+                            imageVector = Icons.Outlined.CalendarMonth,
+                            contentDescription = "Pick run date"
+                        )
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("log_run_date_input")
+            )
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+            ) {
+                FilterChip(
+                    selected = false,
+                    onClick = { fillRemainingFraction(1f) },
+                    label = { Text("All Remaining") }
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = { fillRemainingFraction(0.5f) },
+                    label = { Text("50% Remaining") }
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = { fillRemainingFraction(0.25f) },
+                    label = { Text("25%") }
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = { fillRemainingFraction(0f) },
+                    label = { Text("Clear") }
+                )
+            }
+
+            if (batch.items.isNotEmpty()) {
+                Text("Produced Qty for This Run", style = MaterialTheme.typography.labelLarge)
+                batch.items.forEachIndexed { idx, line ->
+                    val metaParts = listOfNotNull(
+                        line.itemSize.takeIf { it.isNotBlank() },
+                        line.brandType.takeIf { it.isNotBlank() }
+                    ).joinToString(" • ")
+                    val metaSuffix = if (metaParts.isNotBlank()) " ($metaParts)" else ""
+                    val itemOnDate = batch.producedQtyForItemOnDate(line.itemName, runDate)
+                    val itemDelivTimeline = sortedDelivs.mapNotNull { deliv ->
+                        val matched = deliv.items
+                            .filter { it.itemName.trim().equals(line.itemName.trim(), ignoreCase = true) }
+                            .sumOf { it.qty }
+                        val q = when {
+                            matched > 0.0 -> matched
+                            deliv.items.isEmpty() && batch.items.size == 1 && deliv.totalDispatchedQty > 0.0 ->
+                                deliv.totalDispatchedQty
+                            else -> 0.0
+                        }
+                        if (q > 0.0) "${DateKeyUtils.formatDisplay(deliv.dateKey)}: ${DateKeyUtils.formatQty(q)}" else null
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1.35f)) {
+                            Text(
+                                text = "${idx + 1}. ${line.itemName}$metaSuffix",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Order ${DateKeyUtils.formatQty(line.targetQty)} • Due ${DateKeyUtils.formatQty(line.orderRemainingDueQty)} • Unprod ${DateKeyUtils.formatQty(line.remainingToProduceQty)} ${line.unit}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFamily,
+                                color = PrestigeGold
+                            )
+                            Text(
+                                text = "Total Prod ${DateKeyUtils.formatQty(line.producedQty)} • On ${DateKeyUtils.formatDisplay(runDate)}: ${DateKeyUtils.formatQty(itemOnDate)} ${line.unit}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFamily,
+                                color = NeonCyan
+                            )
+                            if (line.deliveredQty > 0.0 || itemDelivTimeline.isNotEmpty()) {
+                                val datesPart = if (itemDelivTimeline.isNotEmpty()) " (${itemDelivTimeline.joinToString(", ")})" else ""
+                                Text(
+                                    text = "Prev Deliv: ${DateKeyUtils.formatQty(line.deliveredQty)} ${line.unit}$datesPart",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    color = NeonEmerald
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = itemRunTexts.getOrElse(idx) { "0" },
+                            onValueChange = { if (idx < itemRunTexts.size) itemRunTexts[idx] = it },
+                            label = { Text("+Prod (${line.unit})") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier
+                                .weight(0.9f)
+                                .testTag("log_run_item_qty_$idx")
+                        )
+                    }
+                }
+            } else {
+                OutlinedTextField(
+                    value = singleRunQtyText,
+                    onValueChange = { singleRunQtyText = it },
+                    label = { Text("Add Produced Qty (${batch.unit}) *") },
+                    supportingText = {
+                        val remProd = (batch.targetQty - batch.producedQty).coerceAtLeast(0.0)
+                        Text("Order: ${DateKeyUtils.formatQty(batch.targetQty)} • Prev Deliv: ${DateKeyUtils.formatQty(batch.deliveredQty)} • Order Due: ${DateKeyUtils.formatQty(batch.orderRemainingDueQty)} • Unproduced: ${DateKeyUtils.formatQty(remProd)}")
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("log_run_single_qty_input")
+                )
+            }
+
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = NeonCyan.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("This Run Qty", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = "+${DateKeyUtils.formatQty(runQtyThisRound)} ${batch.unit}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                            color = NeonCyan
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Total Produced: ${DateKeyUtils.formatQty(projectedProduced)} / ${DateKeyUtils.formatQty(batch.targetQty)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFamily
+                        )
+                        Text(
+                            text = "Ready to Dispatch: ${DateKeyUtils.formatQty(projectedReady)} ${batch.unit}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFamily,
+                            color = NeonEmerald
+                        )
+                    }
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedTextField(
+                    value = shiftOrLine,
+                    onValueChange = { shiftOrLine = it.take(60) },
+                    label = { Text("Shift / Line") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = supervisor,
+                    onValueChange = { supervisor = it.take(60) },
+                    label = { Text("Supervisor") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            OutlinedTextField(
+                value = notes,
+                onValueChange = { notes = it.take(200) },
+                label = { Text("Run Notes (optional)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (!displayedError.isNullOrBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = displayedError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+
+            fun validateAndSubmit(dispatchAfterSave: Boolean) {
+                val normalizedDate = DateKeyUtils.normalizeDateKey(runDate)
+                if (normalizedDate == null) {
+                    validationError = "Date must match YYYY-MM-DD."
+                    return
+                }
+                val entries = if (batch.items.isNotEmpty()) {
+                    batch.items.mapIndexedNotNull { idx, line ->
+                        val q = DateKeyUtils.parseNumber(itemRunTexts.getOrNull(idx) ?: "") ?: -1.0
+                        if (q < 0.0) {
+                            validationError = "Enter a valid quantity for ${line.itemName}."
+                            return
+                        }
+                        if (q > 0.0) {
+                            ProductionRunEntry(
+                                runDate = normalizedDate,
+                                itemName = line.itemName,
+                                itemSize = line.itemSize,
+                                brandType = line.brandType,
+                                qty = q,
+                                unit = line.unit,
+                                shiftOrLine = shiftOrLine,
+                                supervisor = supervisor,
+                                notes = notes
+                            )
+                        } else null
+                    }
+                } else {
+                    val q = DateKeyUtils.parseNumber(singleRunQtyText) ?: -1.0
+                    if (q <= 0.0 || q > 1_000_000.0) {
+                        validationError = "Enter a run quantity greater than 0."
+                        return
+                    }
+                    listOf(
+                        ProductionRunEntry(
+                            runDate = normalizedDate,
+                            itemName = batch.productName,
+                            qty = q,
+                            unit = batch.unit,
+                            shiftOrLine = shiftOrLine,
+                            supervisor = supervisor,
+                            notes = notes
+                        )
+                    )
+                }
+                if (entries.isEmpty()) {
+                    validationError = "Enter at least one quantity greater than 0."
+                    return
+                }
+                validationError = null
+                onSaveRun(normalizedDate, entries, shiftOrLine, supervisor, notes, dispatchAfterSave)
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel")
+                }
+                OutlinedButton(
+                    enabled = !isSaving && runQtyThisRound > 0.0,
+                    onClick = { validateAndSubmit(false) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("save_production_run_button")
+                ) {
+                    Text("Save Run")
+                }
+                Button(
+                    enabled = !isSaving && runQtyThisRound > 0.0,
+                    onClick = { validateAndSubmit(true) },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = NeonCyan,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    modifier = Modifier
+                        .weight(1.2f)
+                        .testTag("save_and_dispatch_run_button")
+                ) {
+                    if (isSaving) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.width(6.dp))
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.LocalShipping,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                    }
+                    Text("Save & Dispatch", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+
+    if (showDatePicker) {
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = DateKeyUtils.toUtcMillis(runDate)
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pickerState.selectedDateMillis?.let { millis ->
+                            runDate = DateKeyUtils.fromUtcMillis(millis)
+                        }
+                        showDatePicker = false
+                    }
+                ) {
+                    Text("Select")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) {
+                    Text("Cancel")
+                }
+            }
+        ) {
+            DatePicker(state = pickerState)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 fun SubmitProductionToDeliverySheet(
     batch: ProductionBatch,
+    existingDeliveries: List<DeliveryRecord> = emptyList(),
+    orderRemainingDue: Double? = null,
     savedCustomers: List<CustomerProfile>,
     isSaving: Boolean,
     saveError: String? = null,
     onDismiss: () -> Unit,
     onSubmit: (
-        producedQty: Double,
-        updatedItems: List<ProductionLineItem>,
+        dispatchDateKey: String,
+        dispatchedQty: Double,
+        dispatchedItems: List<DeliveryLineItem>,
+        targetDeliveryId: String?,
+        producedQtyOverride: Double?,
+        updatedProductionItems: List<ProductionLineItem>?,
         customerName: String,
         customerPhone: String,
         deliveryAddress: String,
@@ -979,6 +1554,8 @@ fun SubmitProductionToDeliverySheet(
         courierSlipNo: String,
         conditionEnabled: Boolean,
         conditionAmount: Double,
+        conditionReceived: Boolean,
+        conditionReceivedDate: String,
         deliveryAmount: Double,
         codAmount: Double,
         deliveryFee: Double,
@@ -986,54 +1563,152 @@ fun SubmitProductionToDeliverySheet(
     ) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val itemQtyTexts = remember(batch) {
+    val sortedDispatches = remember(existingDeliveries) {
+        existingDeliveries.sortedWith(
+            compareBy<DeliveryRecord> { it.dispatchNumber }
+                .thenBy { it.dateKey }
+                .thenBy { it.id }
+        )
+    }
+
+    var selectedTargetDeliveryId by remember(batch.id) { mutableStateOf<String?>(null) }
+    val selectedExistingDeliv = sortedDispatches.firstOrNull { it.id == selectedTargetDeliveryId }
+    val nextDispatchNumber = (sortedDispatches.maxOfOrNull { it.dispatchNumber } ?: sortedDispatches.size) + 1
+
+    var dispatchDateKey by remember(batch.id, selectedTargetDeliveryId) {
+        mutableStateOf(selectedExistingDeliv?.dateKey ?: DateKeyUtils.todayKey())
+    }
+    var showDispatchDatePicker by remember { mutableStateOf(false) }
+
+    val itemQtyTexts = remember(batch.id, selectedTargetDeliveryId) {
         mutableStateListOf<String>().apply {
-            batch.items.forEach { line ->
-                val initial = if (line.producedQty > 0.0) line.producedQty else line.targetQty
-                add(DateKeyUtils.formatQty(initial))
+            if (selectedExistingDeliv != null && selectedExistingDeliv.items.isNotEmpty()) {
+                val byName = selectedExistingDeliv.items.associateBy { it.itemName.trim().lowercase() }
+                batch.items.forEachIndexed { idx, line ->
+                    val prev = byName[line.itemName.trim().lowercase()] ?: selectedExistingDeliv.items.getOrNull(idx)
+                    add(DateKeyUtils.formatQty(prev?.qty ?: 0.0))
+                }
+            } else {
+                batch.items.forEach { line ->
+                    val initial = when {
+                        line.readyToDeliverQty > 0.0 -> line.readyToDeliverQty
+                        line.remainingToProduceQty > 0.0 -> line.remainingToProduceQty
+                        else -> 0.0
+                    }
+                    add(DateKeyUtils.formatQty(initial))
+                }
             }
         }
     }
-    var singleProducedText by remember(batch) {
-        val initial = if (batch.producedQty > 0.0) batch.producedQty else batch.targetQty
+    var singleDispatchText by remember(batch.id, selectedTargetDeliveryId) {
+        val initial = if (selectedExistingDeliv != null) {
+            selectedExistingDeliv.totalDispatchedQty.takeIf { it > 0.0 } ?: batch.producedQty
+        } else {
+            when {
+                batch.readyToDeliverQty > 0.0 -> batch.readyToDeliverQty
+                (batch.targetQty - batch.deliveredQty) > 0.0 -> (batch.targetQty - batch.deliveredQty).coerceAtLeast(0.0)
+                else -> batch.targetQty
+            }
+        }
         mutableStateOf(DateKeyUtils.formatQty(initial))
     }
 
-    val currentItems = if (batch.items.isNotEmpty()) {
+    val dispatchLineItems = if (batch.items.isNotEmpty()) {
         batch.items.mapIndexed { idx, line ->
             val q = DateKeyUtils.parseNumber(itemQtyTexts.getOrNull(idx) ?: "")?.coerceAtLeast(0.0) ?: 0.0
-            line.copy(producedQty = q)
+            DeliveryLineItem(
+                itemName = line.itemName,
+                itemSize = line.itemSize,
+                brandType = line.brandType,
+                qty = q,
+                unit = line.unit,
+                unitPrice = line.unitPrice
+            )
         }
     } else emptyList()
 
-    val currentProducedTotal = if (currentItems.isNotEmpty()) {
-        currentItems.sumOf { it.producedQty }
+    val currentDispatchTotal = if (dispatchLineItems.isNotEmpty()) {
+        dispatchLineItems.sumOf { it.qty }
     } else {
-        (DateKeyUtils.parseNumber(singleProducedText) ?: 0.0).coerceAtLeast(0.0)
+        (DateKeyUtils.parseNumber(singleDispatchText) ?: 0.0).coerceAtLeast(0.0)
     }
 
-    val liveBreakdown = ProductionPriceCalculator.calculate(batch, currentProducedTotal, currentItems)
+    val priorDeliveredValue = sortedDispatches
+        .filter { it.id != selectedTargetDeliveryId }
+        .sumOf { it.effectiveDeliveryAmount }
+    val liveBreakdown = ProductionPriceCalculator.calculateDispatch(
+        batch = batch,
+        dispatchQty = currentDispatchTotal,
+        dispatchItems = dispatchLineItems,
+        alreadyDeliveredValue = priorDeliveredValue,
+        orderRemainingDue = orderRemainingDue
+    )
 
-    var customerName by remember(batch) { mutableStateOf(batch.customerName) }
-    var customerPhone by remember(batch) { mutableStateOf(batch.customerPhone) }
-    var deliveryAddress by remember(batch) { mutableStateOf(batch.deliveryAddress) }
-    var deliveryMedia by remember { mutableStateOf(DeliveryMedia.RIDER) }
-    var driverName by remember { mutableStateOf("") }
-    var vehicleNote by remember { mutableStateOf("") }
-    var courierName by remember { mutableStateOf("") }
-    var courierBranch by remember { mutableStateOf("") }
-    var courierSlipNo by remember { mutableStateOf("") }
-    var conditionEnabled by remember { mutableStateOf(false) }
-    var conditionManualOverride by remember(batch) { mutableStateOf(false) }
-    var conditionAmountText by remember(batch) {
-        mutableStateOf(DateKeyUtils.formatQty(liveBreakdown.payableCod))
+    var customerName by remember(batch.id, selectedTargetDeliveryId) {
+        mutableStateOf(selectedExistingDeliv?.customerName?.ifBlank { batch.customerName } ?: batch.customerName)
     }
-    var codManualOverride by remember(batch) { mutableStateOf(false) }
-    var codAmountText by remember(batch) {
-        mutableStateOf(DateKeyUtils.formatQty(liveBreakdown.payableCod))
+    var customerPhone by remember(batch.id, selectedTargetDeliveryId) {
+        mutableStateOf(selectedExistingDeliv?.customerPhone?.ifBlank { batch.customerPhone } ?: batch.customerPhone)
     }
-    var deliveryFeeText by remember { mutableStateOf("0") }
-    var notes by remember(batch) { mutableStateOf(batch.rawMaterialNotes) }
+    var deliveryAddress by remember(batch.id, selectedTargetDeliveryId) {
+        mutableStateOf(selectedExistingDeliv?.deliveryAddress?.ifBlank { batch.deliveryAddress } ?: batch.deliveryAddress)
+    }
+    var deliveryMedia by remember(batch.id, selectedTargetDeliveryId) {
+        mutableStateOf(selectedExistingDeliv?.mediaType ?: DeliveryMedia.RIDER)
+    }
+    var driverName by remember(batch.id, selectedTargetDeliveryId) {
+        mutableStateOf(selectedExistingDeliv?.driverName ?: "")
+    }
+    var vehicleNote by remember(batch.id, selectedTargetDeliveryId) {
+        mutableStateOf(selectedExistingDeliv?.vehicleNote ?: "")
+    }
+    var courierName by remember(batch.id, selectedTargetDeliveryId) {
+        mutableStateOf(selectedExistingDeliv?.courierName ?: "")
+    }
+    var courierBranch by remember(batch.id, selectedTargetDeliveryId) {
+        mutableStateOf(selectedExistingDeliv?.courierBranch ?: "")
+    }
+    var courierSlipNo by remember(batch.id, selectedTargetDeliveryId) {
+        mutableStateOf(selectedExistingDeliv?.courierSlipNo ?: "")
+    }
+    var conditionEnabled by remember(batch.id, selectedTargetDeliveryId) {
+        mutableStateOf(selectedExistingDeliv?.conditionEnabled ?: false)
+    }
+    var conditionManualOverride by remember(batch.id, selectedTargetDeliveryId) {
+        mutableStateOf(selectedExistingDeliv != null && selectedExistingDeliv.conditionEnabled)
+    }
+    var conditionAmountText by remember(batch.id, selectedTargetDeliveryId) {
+        mutableStateOf(
+            DateKeyUtils.formatQty(
+                selectedExistingDeliv?.conditionAmount?.takeIf { it > 0.0 } ?: liveBreakdown.payableCod
+            )
+        )
+    }
+    var conditionReceived by remember(batch.id, selectedTargetDeliveryId) {
+        mutableStateOf(selectedExistingDeliv?.conditionReceived ?: false)
+    }
+    var conditionReceivedDate by remember(batch.id, selectedTargetDeliveryId) {
+        mutableStateOf(
+            selectedExistingDeliv?.conditionReceivedDate?.ifBlank { DateKeyUtils.todayKey() }
+                ?: DateKeyUtils.todayKey()
+        )
+    }
+    var codManualOverride by remember(batch.id, selectedTargetDeliveryId) {
+        mutableStateOf(selectedExistingDeliv != null)
+    }
+    var codAmountText by remember(batch.id, selectedTargetDeliveryId) {
+        mutableStateOf(
+            DateKeyUtils.formatQty(
+                selectedExistingDeliv?.codAmount ?: liveBreakdown.payableCod
+            )
+        )
+    }
+    var deliveryFeeText by remember(batch.id, selectedTargetDeliveryId) {
+        mutableStateOf(DateKeyUtils.formatQty(selectedExistingDeliv?.deliveryFee ?: 0.0))
+    }
+    var notes by remember(batch.id, selectedTargetDeliveryId) {
+        mutableStateOf(selectedExistingDeliv?.notes ?: batch.rawMaterialNotes)
+    }
     var customerPickerExpanded by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
     val displayedError = validationError?.takeIf { it.isNotBlank() } ?: saveError?.takeIf { it.isNotBlank() }
@@ -1055,13 +1730,89 @@ fun SubmitProductionToDeliverySheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "Submit Production to Delivery",
+                text = if (selectedExistingDeliv != null) {
+                    "Update Dispatch #${selectedExistingDeliv.dispatchNumber}"
+                } else {
+                    "New Delivery Dispatch #$nextDispatchNumber"
+                },
                 style = MaterialTheme.typography.headlineSmall
             )
             Text(
-                text = "Delivery amount is automatically calculated from the produced quantity.",
+                text = "Order: ${DateKeyUtils.formatQty(batch.targetQty)} • Produced: ${DateKeyUtils.formatQty(batch.producedQty)} • Prev Deliv: ${DateKeyUtils.formatQty(batch.deliveredQty)} • Due: ${DateKeyUtils.formatQty(batch.orderRemainingDueQty)} ${batch.unit}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            if (sortedDispatches.isNotEmpty()) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Dispatch Round (${sortedDispatches.size} Previous)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = NeonCyan
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                        ) {
+                            FilterChip(
+                                selected = selectedTargetDeliveryId == null,
+                                onClick = { selectedTargetDeliveryId = null },
+                                label = { Text("+ New Dispatch (#$nextDispatchNumber)") },
+                                modifier = Modifier.testTag("dispatch_mode_new_chip")
+                            )
+                            sortedDispatches.forEach { prevDeliv ->
+                                FilterChip(
+                                    selected = selectedTargetDeliveryId == prevDeliv.id,
+                                    onClick = { selectedTargetDeliveryId = prevDeliv.id },
+                                    label = {
+                                        val qTxt = if (prevDeliv.totalDispatchedQty > 0.0) {
+                                            " (${DateKeyUtils.formatQty(prevDeliv.totalDispatchedQty)})"
+                                        } else ""
+                                        Text("Edit #${prevDeliv.dispatchNumber}$qTxt")
+                                    }
+                                )
+                            }
+                        }
+                        sortedDispatches.forEach { prevDeliv ->
+                            Text(
+                                text = "#${prevDeliv.dispatchNumber} • ${prevDeliv.dateKey} • ${prevDeliv.itemsSummary} • ${prevDeliv.deliveryStatus.label}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = dispatchDateKey,
+                onValueChange = { dispatchDateKey = it.take(10) },
+                label = { Text("Dispatch Date (YYYY-MM-DD) *") },
+                singleLine = true,
+                trailingIcon = {
+                    IconButton(onClick = { showDispatchDatePicker = true }) {
+                        Icon(
+                            imageVector = Icons.Outlined.CalendarMonth,
+                            contentDescription = "Pick dispatch date"
+                        )
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("submit_delivery_date_input")
             )
 
             val batchDeadline = batch.deliveryDeadlineSummary
@@ -1106,9 +1857,9 @@ fun SubmitProductionToDeliverySheet(
             }
 
             if (batch.items.isNotEmpty()) {
-                Text("Produced Quantity per Item", style = MaterialTheme.typography.labelLarge)
+                Text("Dispatch Quantity per Item", style = MaterialTheme.typography.labelLarge)
                 batch.items.forEachIndexed { index, item ->
-                    val itemProd = DateKeyUtils.parseNumber(itemQtyTexts.getOrNull(index) ?: "")?.coerceAtLeast(0.0) ?: 0.0
+                    val itemDisp = DateKeyUtils.parseNumber(itemQtyTexts.getOrNull(index) ?: "")?.coerceAtLeast(0.0) ?: 0.0
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1128,28 +1879,33 @@ fun SubmitProductionToDeliverySheet(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Target: ${DateKeyUtils.formatQty(item.targetQty)} ${item.unit}" +
-                                    if (item.unitPrice > 0.0) " • ${DateKeyUtils.formatCurrency(itemProd * item.unitPrice)}" else "",
-                                style = MaterialTheme.typography.bodySmall,
+                                text = "Order ${DateKeyUtils.formatQty(item.targetQty)} • Prev Deliv ${DateKeyUtils.formatQty(item.deliveredQty)} • Due ${DateKeyUtils.formatQty(item.orderRemainingDueQty)} • Ready ${DateKeyUtils.formatQty(item.readyToDeliverQty)}" +
+                                    if (item.unitPrice > 0.0) " • ${DateKeyUtils.formatCurrency(itemDisp * item.unitPrice)}" else "",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFamily,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         OutlinedTextField(
                             value = itemQtyTexts.getOrElse(index) { "0" },
                             onValueChange = { if (index < itemQtyTexts.size) itemQtyTexts[index] = it },
-                            label = { Text("Produced (${item.unit})") },
+                            label = { Text("Dispatch (${item.unit})") },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("dispatch_item_qty_$index")
                         )
                     }
                 }
             } else {
                 OutlinedTextField(
-                    value = singleProducedText,
-                    onValueChange = { singleProducedText = it },
-                    label = { Text("Produced Quantity (${batch.unit}) *") },
-                    supportingText = { Text("Target: ${DateKeyUtils.formatQty(batch.targetQty)} ${batch.unit}") },
+                    value = singleDispatchText,
+                    onValueChange = { singleDispatchText = it },
+                    label = { Text("Dispatch Quantity (${batch.unit}) *") },
+                    supportingText = {
+                        Text("Target: ${DateKeyUtils.formatQty(batch.targetQty)} • Prod: ${DateKeyUtils.formatQty(batch.producedQty)} • Prev Deliv: ${DateKeyUtils.formatQty(batch.deliveredQty)}")
+                    },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier
@@ -1173,7 +1929,7 @@ fun SubmitProductionToDeliverySheet(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Produced Delivery Amount", style = MaterialTheme.typography.labelLarge)
+                        Text("This Dispatch Amount", style = MaterialTheme.typography.labelLarge)
                         Text(
                             text = DateKeyUtils.formatCurrency(liveBreakdown.producedValue),
                             style = MaterialTheme.typography.titleSmall,
@@ -1182,9 +1938,9 @@ fun SubmitProductionToDeliverySheet(
                             color = PrestigeGold
                         )
                     }
-                    if (liveBreakdown.advancePaid > 0.0) {
+                    if (liveBreakdown.advancePaid > 0.0 || priorDeliveredValue > 0.0) {
                         Text(
-                            text = "Advance Paid: ${DateKeyUtils.formatCurrency(liveBreakdown.advancePaid)} • Payable Due: ${DateKeyUtils.formatCurrency(liveBreakdown.payableCod)}",
+                            text = "Advance Paid: ${DateKeyUtils.formatCurrency(liveBreakdown.advancePaid)} • Prior Dispatched: ${DateKeyUtils.formatCurrency(priorDeliveredValue)} • Payable COD: ${DateKeyUtils.formatCurrency(liveBreakdown.payableCod)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1268,12 +2024,26 @@ fun SubmitProductionToDeliverySheet(
                 courierSlipNo = courierSlipNo,
                 onCourierSlipNoChange = { courierSlipNo = it.take(60) },
                 conditionEnabled = conditionEnabled,
-                onConditionEnabledChange = { conditionEnabled = it },
+                onConditionEnabledChange = { enabled ->
+                    conditionEnabled = enabled
+                    if (!enabled) {
+                        conditionReceived = false
+                    }
+                },
                 conditionAmountText = displayedConditionText,
                 onConditionAmountChange = {
                     conditionManualOverride = true
                     conditionAmountText = it
                 },
+                conditionReceived = conditionReceived,
+                onConditionReceivedChange = { rec ->
+                    conditionReceived = rec
+                    if (rec && conditionReceivedDate.isBlank()) {
+                        conditionReceivedDate = DateKeyUtils.todayKey()
+                    }
+                },
+                conditionReceivedDate = conditionReceivedDate,
+                onConditionReceivedDateChange = { conditionReceivedDate = it.take(10) },
                 codAmountText = displayedCodText,
                 onCodAmountChange = {
                     codManualOverride = true
@@ -1321,24 +2091,38 @@ fun SubmitProductionToDeliverySheet(
                 Button(
                     enabled = !isSaving,
                     onClick = {
-                        val updatedItems = if (batch.items.isNotEmpty()) {
+                        val normalizedDispatchDate = DateKeyUtils.normalizeDateKey(dispatchDateKey)
+                        val parsedItems = if (batch.items.isNotEmpty()) {
                             batch.items.mapIndexed { idx, line ->
                                 val qty = DateKeyUtils.parseNumber(itemQtyTexts.getOrNull(idx) ?: "") ?: -1.0
                                 if (qty < 0.0) {
-                                    validationError = "Enter valid produced quantity for ${line.itemName}."
+                                    validationError = "Enter valid dispatch quantity for ${line.itemName}."
                                     return@Button
                                 }
-                                line.copy(producedQty = qty)
+                                DeliveryLineItem(
+                                    itemName = line.itemName,
+                                    itemSize = line.itemSize,
+                                    brandType = line.brandType,
+                                    qty = qty,
+                                    unit = line.unit,
+                                    unitPrice = line.unitPrice
+                                )
                             }
                         } else emptyList()
 
-                        val totalProduced = if (updatedItems.isNotEmpty()) {
-                            updatedItems.sumOf { it.producedQty }
+                        val totalDispatched = if (parsedItems.isNotEmpty()) {
+                            parsedItems.sumOf { it.qty }
                         } else {
-                            DateKeyUtils.parseNumber(singleProducedText) ?: -1.0
+                            DateKeyUtils.parseNumber(singleDispatchText) ?: -1.0
                         }
 
-                        val breakdown = ProductionPriceCalculator.calculate(batch, totalProduced, updatedItems)
+                        val breakdown = ProductionPriceCalculator.calculateDispatch(
+                            batch = batch,
+                            dispatchQty = totalDispatched,
+                            dispatchItems = parsedItems,
+                            alreadyDeliveredValue = priorDeliveredValue,
+                            orderRemainingDue = orderRemainingDue
+                        )
                         val cod = (if (codManualOverride) DateKeyUtils.parseNumber(codAmountText) else breakdown.payableCod) ?: 0.0
                         val condAmt = if (conditionEnabled) {
                             (if (conditionManualOverride) DateKeyUtils.parseNumber(conditionAmountText) else breakdown.payableCod) ?: -1.0
@@ -1347,22 +2131,36 @@ fun SubmitProductionToDeliverySheet(
                         }
                         val fee = DateKeyUtils.parseNumber(deliveryFeeText) ?: 0.0
 
+                        val normalizedCondReceivedDate = if (conditionEnabled && conditionReceived) {
+                            DateKeyUtils.normalizeDateKey(conditionReceivedDate)
+                        } else {
+                            ""
+                        }
+
                         when {
-                            totalProduced <= 0.0 || totalProduced > 1_000_000.0 ->
-                                validationError = "Produced quantity must be greater than 0."
+                            normalizedDispatchDate == null ->
+                                validationError = "Dispatch date must match YYYY-MM-DD."
+                            totalDispatched <= 0.0 || totalDispatched > 1_000_000.0 ->
+                                validationError = "Dispatch quantity must be greater than 0."
                             customerName.isBlank() ->
                                 validationError = "Customer / Recipient name is required for delivery."
-                            deliveryMedia == DeliveryMedia.COURIER && courierName.isBlank() ->
+                            (deliveryMedia == DeliveryMedia.COURIER || conditionEnabled) && courierName.isBlank() ->
                                 validationError = "Please enter Courier Name."
                             conditionEnabled && condAmt <= 0.0 ->
                                 validationError = "Please enter Condition Amount greater than 0."
+                            conditionEnabled && conditionReceived && normalizedCondReceivedDate == null ->
+                                validationError = "Condition received date must match YYYY-MM-DD."
                             cod < 0.0 || fee < 0.0 ->
                                 validationError = "Amounts cannot be negative."
                             else -> {
                                 validationError = null
                                 onSubmit(
-                                    totalProduced,
-                                    updatedItems,
+                                    normalizedDispatchDate,
+                                    totalDispatched,
+                                    parsedItems.filter { it.qty > 0.0 },
+                                    selectedTargetDeliveryId,
+                                    null,
+                                    null,
                                     customerName,
                                     customerPhone,
                                     deliveryAddress,
@@ -1374,6 +2172,8 @@ fun SubmitProductionToDeliverySheet(
                                     courierSlipNo,
                                     conditionEnabled,
                                     condAmt.coerceAtLeast(0.0),
+                                    conditionEnabled && conditionReceived,
+                                    normalizedCondReceivedDate.orEmpty(),
                                     breakdown.producedValue,
                                     cod,
                                     fee,
@@ -1395,9 +2195,43 @@ fun SubmitProductionToDeliverySheet(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                     }
-                    Text("Submit to Delivery")
+                    Text(
+                        if (selectedExistingDeliv != null) {
+                            "Update Dispatch #${selectedExistingDeliv.dispatchNumber}"
+                        } else {
+                            "Create Dispatch #$nextDispatchNumber"
+                        }
+                    )
                 }
             }
+        }
+    }
+
+    if (showDispatchDatePicker) {
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = DateKeyUtils.toUtcMillis(dispatchDateKey)
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDispatchDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pickerState.selectedDateMillis?.let { millis ->
+                            dispatchDateKey = DateKeyUtils.fromUtcMillis(millis)
+                        }
+                        showDispatchDatePicker = false
+                    }
+                ) {
+                    Text("Select")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDispatchDatePicker = false }) {
+                    Text("Cancel")
+                }
+            }
+        ) {
+            DatePicker(state = pickerState)
         }
     }
 }
@@ -1422,6 +2256,8 @@ fun DeliveryEditorSheet(
         courierSlipNo: String,
         conditionEnabled: Boolean,
         conditionAmount: Double,
+        conditionReceived: Boolean,
+        conditionReceivedDate: String,
         codAmount: Double,
         deliveryFee: Double,
         notes: String,
@@ -1443,6 +2279,12 @@ fun DeliveryEditorSheet(
     var conditionAmountText by remember(existingDelivery) {
         val initCond = if (existingDelivery.conditionAmount > 0.0) existingDelivery.conditionAmount else existingDelivery.codAmount
         mutableStateOf(DateKeyUtils.formatQty(initCond))
+    }
+    var conditionReceived by remember(existingDelivery) { mutableStateOf(existingDelivery.conditionReceived) }
+    var conditionReceivedDate by remember(existingDelivery) {
+        mutableStateOf(
+            existingDelivery.conditionReceivedDate.ifBlank { DateKeyUtils.todayKey() }
+        )
     }
     var codAmountText by remember(existingDelivery) {
         mutableStateOf(DateKeyUtils.formatQty(existingDelivery.codAmount))
@@ -1535,9 +2377,23 @@ fun DeliveryEditorSheet(
                 courierSlipNo = courierSlipNo,
                 onCourierSlipNoChange = { courierSlipNo = it.take(60) },
                 conditionEnabled = conditionEnabled,
-                onConditionEnabledChange = { conditionEnabled = it },
+                onConditionEnabledChange = { enabled ->
+                    conditionEnabled = enabled
+                    if (!enabled) {
+                        conditionReceived = false
+                    }
+                },
                 conditionAmountText = conditionAmountText,
                 onConditionAmountChange = { conditionAmountText = it },
+                conditionReceived = conditionReceived,
+                onConditionReceivedChange = { rec ->
+                    conditionReceived = rec
+                    if (rec && conditionReceivedDate.isBlank()) {
+                        conditionReceivedDate = DateKeyUtils.todayKey()
+                    }
+                },
+                conditionReceivedDate = conditionReceivedDate,
+                onConditionReceivedDateChange = { conditionReceivedDate = it.take(10) },
                 codAmountText = codAmountText,
                 onCodAmountChange = { codAmountText = it },
                 deliveryFeeText = deliveryFeeText,
@@ -1601,13 +2457,20 @@ fun DeliveryEditorSheet(
                         val cod = DateKeyUtils.parseNumber(codAmountText) ?: 0.0
                         val condAmt = if (conditionEnabled) (DateKeyUtils.parseNumber(conditionAmountText) ?: -1.0) else 0.0
                         val fee = DateKeyUtils.parseNumber(deliveryFeeText) ?: 0.0
+                        val normalizedCondReceivedDate = if (conditionEnabled && conditionReceived) {
+                            DateKeyUtils.normalizeDateKey(conditionReceivedDate)
+                        } else {
+                            ""
+                        }
                         when {
                             customerName.isBlank() -> validationError = "Please enter recipient name."
                             itemsSummary.isBlank() -> validationError = "Please enter items summary."
-                            deliveryMedia == DeliveryMedia.COURIER && courierName.isBlank() ->
+                            (deliveryMedia == DeliveryMedia.COURIER || conditionEnabled) && courierName.isBlank() ->
                                 validationError = "Please enter Courier Name."
                             conditionEnabled && condAmt <= 0.0 ->
                                 validationError = "Please enter Condition Amount greater than 0."
+                            conditionEnabled && conditionReceived && normalizedCondReceivedDate == null ->
+                                validationError = "Condition received date must match YYYY-MM-DD."
                             cod < 0.0 || fee < 0.0 -> validationError = "Amounts cannot be negative."
                             else -> {
                                 validationError = null
@@ -1624,6 +2487,8 @@ fun DeliveryEditorSheet(
                                     courierSlipNo,
                                     conditionEnabled,
                                     condAmt.coerceAtLeast(0.0),
+                                    conditionEnabled && conditionReceived,
+                                    normalizedCondReceivedDate.orEmpty(),
                                     cod,
                                     fee,
                                     notes,
@@ -1645,6 +2510,7 @@ fun DeliveryEditorSheet(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DeliveryMediaDetailsSection(
     deliveryMedia: DeliveryMedia,
@@ -1663,11 +2529,17 @@ private fun DeliveryMediaDetailsSection(
     onConditionEnabledChange: (Boolean) -> Unit,
     conditionAmountText: String,
     onConditionAmountChange: (String) -> Unit,
+    conditionReceived: Boolean,
+    onConditionReceivedChange: (Boolean) -> Unit,
+    conditionReceivedDate: String,
+    onConditionReceivedDateChange: (String) -> Unit,
     codAmountText: String,
     onCodAmountChange: (String) -> Unit,
     deliveryFeeText: String,
     onDeliveryFeeChange: (String) -> Unit
 ) {
+    var showCondReceivedDatePicker by remember { mutableStateOf(false) }
+
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Delivery Media", style = MaterialTheme.typography.labelLarge)
         Row(
@@ -1706,7 +2578,7 @@ private fun DeliveryMediaDetailsSection(
                     modifier = Modifier.weight(1f)
                 )
             }
-        } else {
+        } else if (!conditionEnabled) {
             Surface(
                 shape = MaterialTheme.shapes.medium,
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
@@ -1757,7 +2629,7 @@ private fun DeliveryMediaDetailsSection(
                         OutlinedTextField(
                             value = courierSlipNo,
                             onValueChange = onCourierSlipNoChange,
-                            label = { Text("Slip / CN No") },
+                            label = { Text("Challan / Invoice No") },
                             singleLine = true,
                             modifier = Modifier
                                 .weight(1f)
@@ -1766,6 +2638,12 @@ private fun DeliveryMediaDetailsSection(
                     }
                 }
             }
+        } else {
+            Text(
+                text = "Courier Name, Branch & Challan/Invoice No are managed in the Condition section below.",
+                style = MaterialTheme.typography.bodySmall,
+                color = NeonCyan
+            )
         }
 
         Row(
@@ -1783,7 +2661,7 @@ private fun DeliveryMediaDetailsSection(
             OutlinedTextField(
                 value = deliveryFeeText,
                 onValueChange = onDeliveryFeeChange,
-                label = { Text(if (deliveryMedia == DeliveryMedia.COURIER) "Courier Charge (৳)" else "Delivery Fee (৳)") },
+                label = { Text(if (deliveryMedia == DeliveryMedia.COURIER || conditionEnabled) "Courier Charge (৳)" else "Delivery Fee (৳)") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 modifier = Modifier.weight(1f)
@@ -1813,16 +2691,153 @@ private fun DeliveryMediaDetailsSection(
         }
 
         if (conditionEnabled) {
-            OutlinedTextField(
-                value = conditionAmountText,
-                onValueChange = onConditionAmountChange,
-                label = { Text("Condition Amount (৳) *") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("delivery_condition_amount_input")
-            )
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = PrestigeGold.copy(alpha = 0.08f),
+                border = BorderStroke(1.dp, PrestigeGold.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Condition Courier & Challan Details",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = PrestigeGold
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                    ) {
+                        COURIER_PRESETS.forEach { preset ->
+                            FilterChip(
+                                selected = courierName.equals(preset, ignoreCase = true),
+                                onClick = { onCourierNameChange(preset) },
+                                label = { Text(preset) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = courierName,
+                        onValueChange = onCourierNameChange,
+                        label = { Text("Condition Courier Name *") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("courier_name_input")
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedTextField(
+                            value = courierBranch,
+                            onValueChange = onCourierBranchChange,
+                            label = { Text("Courier Branch") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("courier_branch_input")
+                        )
+                        OutlinedTextField(
+                            value = courierSlipNo,
+                            onValueChange = onCourierSlipNoChange,
+                            label = { Text("Challan / Invoice No") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("courier_slip_input")
+                        )
+                    }
+                    OutlinedTextField(
+                        value = conditionAmountText,
+                        onValueChange = onConditionAmountChange,
+                        label = { Text("Condition Amount (৳) *") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("delivery_condition_amount_input")
+                    )
+                    Text(
+                        text = "Condition Money Status",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        FilterChip(
+                            selected = !conditionReceived,
+                            onClick = { onConditionReceivedChange(false) },
+                            label = { Text("Pending") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("condition_pending_chip")
+                        )
+                        FilterChip(
+                            selected = conditionReceived,
+                            onClick = { onConditionReceivedChange(true) },
+                            label = { Text("Money Received") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("condition_received_chip")
+                        )
+                    }
+                    if (conditionReceived) {
+                        OutlinedTextField(
+                            value = conditionReceivedDate,
+                            onValueChange = onConditionReceivedDateChange,
+                            label = { Text("Condition Received Date (YYYY-MM-DD) *") },
+                            singleLine = true,
+                            trailingIcon = {
+                                IconButton(onClick = { showCondReceivedDatePicker = true }) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.CalendarMonth,
+                                        contentDescription = "Pick condition received date"
+                                    )
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("condition_received_date_input")
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCondReceivedDatePicker) {
+        val initKey = DateKeyUtils.normalizeDateKey(conditionReceivedDate) ?: DateKeyUtils.todayKey()
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = DateKeyUtils.toUtcMillis(initKey)
+        )
+        DatePickerDialog(
+            onDismissRequest = { showCondReceivedDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pickerState.selectedDateMillis?.let { millis ->
+                            onConditionReceivedDateChange(DateKeyUtils.fromUtcMillis(millis))
+                        }
+                        showCondReceivedDatePicker = false
+                    }
+                ) {
+                    Text("Select")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCondReceivedDatePicker = false }) {
+                    Text("Cancel")
+                }
+            }
+        ) {
+            DatePicker(state = pickerState)
         }
     }
 }

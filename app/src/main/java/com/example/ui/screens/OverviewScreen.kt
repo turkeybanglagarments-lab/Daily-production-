@@ -478,7 +478,13 @@ fun OverviewScreen(
                                     Text("+1 ${batch.unit}", color = NeonCyan)
                                 }
                                 FuturisticGradientButton(
-                                    text = if (batch.isSubmittedToDelivery) "Update Delivery" else "To Delivery",
+                                    text = when {
+                                        batch.readyToDeliverQty > 0.0 && batch.isSubmittedToDelivery ->
+                                            "Dispatch (${DateKeyUtils.formatQty(batch.readyToDeliverQty)})"
+                                        batch.isSubmittedToDelivery ->
+                                            "New Dispatch (#${batch.deliveryCount + 1})"
+                                        else -> "To Delivery"
+                                    },
                                     icon = Icons.Outlined.LocalShipping,
                                     gradientColors = listOf(NeonBlue, CyberPurple),
                                     contentColor = Color.White,
@@ -538,9 +544,23 @@ fun OverviewScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                val mediaText = if (delivery.mediaType == DeliveryMedia.COURIER) {
-                                    "Courier: ${delivery.courierName.ifBlank { "Courier" }}" +
-                                        if (delivery.conditionEnabled) " • Cond ${DateKeyUtils.formatCurrency(delivery.conditionAmount)}" else ""
+                                val mediaText = if (delivery.hasCourierDetails) {
+                                    buildList {
+                                        add("Courier: ${delivery.courierName.ifBlank { "Courier" }}")
+                                        delivery.courierBranch.trim().takeIf { it.isNotBlank() }?.let { add("Branch: $it") }
+                                        delivery.courierSlipNo.trim().takeIf { it.isNotBlank() }?.let { add("Challan/Inv: $it") }
+                                        if (delivery.conditionEnabled) {
+                                            val condAmt = DateKeyUtils.formatCurrency(
+                                                if (delivery.conditionAmount > 0.0) delivery.conditionAmount else delivery.codAmount
+                                            )
+                                            val condStatus = if (delivery.conditionReceived) {
+                                                "Received: ${DateKeyUtils.formatDisplay(delivery.conditionReceivedDate)}"
+                                            } else {
+                                                "Pending"
+                                            }
+                                            add("Cond $condAmt ($condStatus)")
+                                        }
+                                    }.joinToString(" • ")
                                 } else {
                                     "Rider: ${delivery.driverName.ifBlank { "Unassigned" }}"
                                 }
@@ -548,7 +568,7 @@ fun OverviewScreen(
                                     text = "$mediaText • COD ${DateKeyUtils.formatCurrency(delivery.codAmount)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = PrestigeGold,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))

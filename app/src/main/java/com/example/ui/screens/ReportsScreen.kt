@@ -1043,13 +1043,13 @@ fun ReportsScreen(
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.Top
                         ) {
                             Text(
                                 text = "${idx + 1}. ${row.cells.firstOrNull().orEmpty()}",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = TextIcePrimary,
-                                maxLines = 1,
+                                maxLines = 4,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
@@ -1092,7 +1092,7 @@ fun ReportsScreen(
                                             style = MaterialTheme.typography.bodySmall,
                                             fontFamily = JetBrainsMonoFamily,
                                             color = TextIcePrimary,
-                                            maxLines = 4,
+                                            maxLines = 20,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
@@ -1112,7 +1112,7 @@ fun ReportsScreen(
                                                 } else {
                                                     NeonCyan
                                                 },
-                                                maxLines = 4,
+                                                maxLines = 20,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }

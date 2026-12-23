@@ -9,6 +9,7 @@ import com.example.data.model.CustomerItemPreset
 import com.example.data.model.CustomerOrder
 import com.example.data.model.CustomerProfile
 import com.example.data.model.DateKeyUtils
+import com.example.data.model.DeliveryLineItem
 import com.example.data.model.DeliveryMedia
 import com.example.data.model.DeliveryRecord
 import com.example.data.model.DeliveryStatus
@@ -19,6 +20,7 @@ import com.example.data.model.PaymentEntry
 import com.example.data.model.PaymentStatus
 import com.example.data.model.ProductionBatch
 import com.example.data.model.ProductionLineItem
+import com.example.data.model.ProductionRunEntry
 import com.example.data.model.ProductionStatus
 import com.example.data.model.RegularPriceItem
 import com.example.data.model.SavedItem
@@ -1013,6 +1015,7 @@ class DailyOpsRepository(
                         "brandType" to line.brandType,
                         "targetQty" to line.quantity,
                         "producedQty" to 0.0,
+                        "deliveredQty" to 0.0,
                         "unit" to line.unit,
                         "unitPrice" to line.unitPrice
                     )
@@ -1033,8 +1036,11 @@ class DailyOpsRepository(
                     "orderTotalAmount" to totalAmount,
                     "orderPaidAmount" to resolvedPaid,
                     "deliveryId" to "",
+                    "deliveryIds" to emptyList<String>(),
+                    "deliveredQty" to 0.0,
                     "productName" to summaryTitle,
                     "items" to prodItemsMap,
+                    "productionRuns" to emptyList<Map<String, Any>>(),
                     "batchCode" to prodBatchCode,
                     "targetQty" to totalQty,
                     "producedQty" to 0.0,
@@ -1168,13 +1174,16 @@ class DailyOpsRepository(
                         it.itemName.trim().lowercase()
                     }.orEmpty()
                     val syncedProdItems = sanitizedItems.map { line ->
-                        val prevProduced = existingProdByName[line.itemName.trim().lowercase()]?.producedQty ?: 0.0
+                        val prevItem = existingProdByName[line.itemName.trim().lowercase()]
+                        val prevProduced = prevItem?.producedQty ?: 0.0
+                        val prevDelivered = prevItem?.deliveredQty ?: 0.0
                         mapOf(
                             "itemName" to line.itemName,
                             "itemSize" to line.itemSize,
                             "brandType" to line.brandType,
                             "targetQty" to line.quantity,
                             "producedQty" to prevProduced.coerceAtLeast(0.0),
+                            "deliveredQty" to prevDelivered.coerceAtLeast(0.0),
                             "unit" to line.unit,
                             "unitPrice" to line.unitPrice
                         )
@@ -1207,14 +1216,16 @@ class DailyOpsRepository(
                 val linkedDelivsSnap = getQuerySafe(
                     userDoc.collection("deliveries").whereEqualTo("orderId", existingOrderId)
                 )
-                linkedDelivsSnap?.documents?.forEach { delivDoc ->
+                val delivDocs = linkedDelivsSnap?.documents.orEmpty()
+                delivDocs.forEach { delivDoc ->
                     val delivStatus = delivDoc.getString("status") ?: DeliveryStatus.PENDING.name
                     if (delivStatus != DeliveryStatus.DELIVERED.name) {
                         val delivAmt = (delivDoc.getDouble("deliveryAmount") ?: 0.0).coerceAtLeast(0.0)
-                        val updatedCod = if (delivAmt > 0.0) {
-                            (delivAmt - resolvedPaid).coerceAtLeast(0.0)
+                        val existingCod = (delivDoc.getDouble("codAmount") ?: 0.0).coerceAtLeast(0.0)
+                        val updatedCod = if (delivDocs.size <= 1 && delivAmt > 0.0) {
+                            (delivAmt - resolvedPaid).coerceAtLeast(0.0).coerceAtMost(dueAmount)
                         } else {
-                            dueAmount
+                            existingCod.coerceAtMost(dueAmount)
                         }
                         writeBatch.update(
                             delivDoc.reference,
@@ -1266,6 +1277,7 @@ class DailyOpsRepository(
         paymentMethod: String,
         collectedBy: String,
         referenceNote: String,
+        markConditionDeliveryIds: List<String> = emptyList(),
         onDelayedFailure: ((Throwable) -> Unit)? = null
     ): Result<Boolean> {
         var docPath = "users/$userId/orders/${order.id}"
@@ -1367,27 +1379,34 @@ class DailyOpsRepository(
                 )
             }
 
-            // Sync linked open DeliveryRecord COD balance
+            // Sync linked open DeliveryRecord COD balance & optional Condition Received status
+            val markCondSet = markConditionDeliveryIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
             val linkedDelivs = getQuerySafe(
                 userDoc.collection("deliveries").whereEqualTo("orderId", order.id)
             )
-            linkedDelivs?.documents?.forEach { delivDoc ->
+            val delivDocs = linkedDelivs?.documents.orEmpty()
+            delivDocs.forEach { delivDoc ->
                 val delivStatus = delivDoc.getString("status") ?: DeliveryStatus.PENDING.name
-                if (delivStatus != DeliveryStatus.DELIVERED.name) {
-                    val delivAmt = (delivDoc.getDouble("deliveryAmount") ?: 0.0).coerceAtLeast(0.0)
-                    val existingCod = (delivDoc.getDouble("codAmount") ?: 0.0).coerceAtLeast(0.0)
-                    val updatedCod = if (delivAmt > 0.0) {
-                        (delivAmt - finalPaid).coerceAtLeast(0.0)
+                val delivAmt = (delivDoc.getDouble("deliveryAmount") ?: 0.0).coerceAtLeast(0.0)
+                val existingCod = (delivDoc.getDouble("codAmount") ?: 0.0).coerceAtLeast(0.0)
+                val shouldMarkCond = delivDoc.id in markCondSet && (delivDoc.getBoolean("conditionEnabled") == true)
+                val delivUpdateMap = mutableMapOf<String, Any>(
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (delivStatus != DeliveryStatus.DELIVERED.name || shouldMarkCond) {
+                    val updatedCod = if (delivDocs.size <= 1 && delivAmt > 0.0) {
+                        (delivAmt - finalPaid).coerceAtLeast(0.0).coerceAtMost(finalDue)
                     } else {
-                        (existingCod - appliedNow).coerceAtLeast(0.0)
+                        (existingCod - appliedNow).coerceAtLeast(0.0).coerceAtMost(finalDue)
                     }
-                    writeBatch.update(
-                        delivDoc.reference,
-                        mapOf(
-                            "codAmount" to updatedCod,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
+                    delivUpdateMap["codAmount"] = updatedCod
+                }
+                if (shouldMarkCond) {
+                    delivUpdateMap["conditionReceived"] = true
+                    delivUpdateMap["conditionReceivedDate"] = normalizedPaidDate
+                }
+                if (delivUpdateMap.size > 1) {
+                    writeBatch.update(delivDoc.reference, delivUpdateMap)
                 }
             }
 
@@ -1544,7 +1563,54 @@ class DailyOpsRepository(
         }
     }
 
-    // --- Production Batches CRUD & Auto-Submit to Delivery ---
+    // --- Production Batches CRUD & Multi-Run / Multi-Dispatch Delivery ---
+
+    private fun productionLineItemsToMaps(items: List<ProductionLineItem>): List<Map<String, Any>> =
+        items.filter { it.itemName.trim().isNotEmpty() }.take(50).map { line ->
+            mapOf(
+                "itemName" to line.itemName.trim().take(100),
+                "itemSize" to ItemCatalogUtils.normalizeItemSize(line.itemSize),
+                "brandType" to ItemCatalogUtils.normalizeBrandType(line.brandType),
+                "targetQty" to line.targetQty.coerceIn(0.01, 1_000_000.0),
+                "producedQty" to line.producedQty.coerceIn(0.0, 1_000_000.0),
+                "deliveredQty" to line.deliveredQty.coerceIn(0.0, 1_000_000.0),
+                "unit" to line.unit.trim().ifBlank { "pcs" }.take(20),
+                "unitPrice" to line.unitPrice.coerceIn(0.0, 10_000_000.0)
+            )
+        }
+
+    private fun productionRunsToMaps(
+        runs: List<ProductionRunEntry>,
+        fallbackDateKey: String
+    ): List<Map<String, Any>> =
+        runs
+            .filter { it.itemName.trim().isNotEmpty() && it.qty > 0.0 }
+            .takeLast(100)
+            .map { run ->
+                mapOf(
+                    "runDate" to (DateKeyUtils.normalizeDateKey(run.runDate) ?: fallbackDateKey),
+                    "itemName" to run.itemName.trim().take(100),
+                    "itemSize" to ItemCatalogUtils.normalizeItemSize(run.itemSize),
+                    "brandType" to ItemCatalogUtils.normalizeBrandType(run.brandType),
+                    "qty" to run.qty.coerceIn(0.001, 1_000_000.0),
+                    "unit" to run.unit.trim().ifBlank { "pcs" }.take(20),
+                    "shiftOrLine" to run.shiftOrLine.trim().take(60),
+                    "supervisor" to run.supervisor.trim().take(60),
+                    "notes" to run.notes.trim().take(200)
+                )
+            }
+
+    private fun deliveryLineItemsToMaps(items: List<DeliveryLineItem>): List<Map<String, Any>> =
+        items.filter { it.itemName.trim().isNotEmpty() && it.qty >= 0.0 }.take(50).map { line ->
+            mapOf(
+                "itemName" to line.itemName.trim().take(100),
+                "itemSize" to ItemCatalogUtils.normalizeItemSize(line.itemSize),
+                "brandType" to ItemCatalogUtils.normalizeBrandType(line.brandType),
+                "qty" to line.qty.coerceIn(0.0, 1_000_000.0),
+                "unit" to line.unit.trim().ifBlank { "pcs" }.take(20),
+                "unitPrice" to line.unitPrice.coerceIn(0.0, 10_000_000.0)
+            )
+        }
 
     suspend fun saveProduction(
         userId: String,
@@ -1579,17 +1645,16 @@ class DailyOpsRepository(
             require(targetQty > 0.0 && targetQty <= 1_000_000.0) { "Target quantity must be greater than 0." }
             require(producedQty >= 0.0 && producedQty <= 1_000_000.0) { "Produced quantity must be 0 or more." }
 
-            val itemsMap = items.take(50).map { line ->
-                mapOf(
-                    "itemName" to line.itemName.trim().take(100),
-                    "itemSize" to ItemCatalogUtils.normalizeItemSize(line.itemSize),
-                    "brandType" to ItemCatalogUtils.normalizeBrandType(line.brandType),
-                    "targetQty" to line.targetQty.coerceIn(0.01, 1_000_000.0),
-                    "producedQty" to line.producedQty.coerceIn(0.0, 1_000_000.0),
-                    "unit" to line.unit.trim().ifBlank { "pcs" }.take(20),
-                    "unitPrice" to line.unitPrice.coerceIn(0.0, 10_000_000.0)
-                )
+            val preservedItems = if (existingBatch != null) {
+                val prevByName = existingBatch.items.associateBy { it.itemName.trim().lowercase() }
+                items.mapIndexed { idx, line ->
+                    val prev = prevByName[line.itemName.trim().lowercase()] ?: existingBatch.items.getOrNull(idx)
+                    line.copy(deliveredQty = prev?.deliveredQty ?: line.deliveredQty)
+                }
+            } else {
+                items
             }
+            val itemsMap = productionLineItemsToMaps(preservedItems)
 
             val userDoc = db.collection("users").document(uid)
             val col = userDoc.collection("productions")
@@ -1603,6 +1668,37 @@ class DailyOpsRepository(
                 }
             }
             if (existingBatch == null || existingBatch.id.isBlank()) {
+                val initialRuns = buildList {
+                    if (preservedItems.isNotEmpty()) {
+                        preservedItems.filter { it.producedQty > 0.0 }.forEach { line ->
+                            add(
+                                ProductionRunEntry(
+                                    runDate = normalizedDateKey,
+                                    itemName = line.itemName,
+                                    itemSize = line.itemSize,
+                                    brandType = line.brandType,
+                                    qty = line.producedQty,
+                                    unit = line.unit,
+                                    shiftOrLine = cleanShift,
+                                    supervisor = cleanSupervisor,
+                                    notes = "Initial run"
+                                )
+                            )
+                        }
+                    } else if (producedQty > 0.0) {
+                        add(
+                            ProductionRunEntry(
+                                runDate = normalizedDateKey,
+                                itemName = cleanProduct,
+                                qty = producedQty,
+                                unit = cleanUnit,
+                                shiftOrLine = cleanShift,
+                                supervisor = cleanSupervisor,
+                                notes = "Initial run"
+                            )
+                        )
+                    }
+                }
                 val docRef = col.document()
                 docPath = docRef.path
                 val payload = mapOf(
@@ -1620,8 +1716,11 @@ class DailyOpsRepository(
                     "orderTotalAmount" to (targetQty * cleanUnitPrice),
                     "orderPaidAmount" to 0.0,
                     "deliveryId" to "",
+                    "deliveryIds" to emptyList<String>(),
+                    "deliveredQty" to 0.0,
                     "productName" to cleanProduct,
                     "items" to itemsMap,
+                    "productionRuns" to productionRunsToMaps(initialRuns, normalizedDateKey),
                     "batchCode" to cleanBatch,
                     "targetQty" to targetQty,
                     "producedQty" to producedQty,
@@ -1641,6 +1740,77 @@ class DailyOpsRepository(
             } else {
                 val docRef = col.document(existingBatch.id)
                 docPath = docRef.path
+                val todayRunDate = DateKeyUtils.todayKey()
+                val baseRuns = existingBatch.productionRuns.toMutableList()
+                if (baseRuns.isEmpty() && existingBatch.producedQty > 0.0) {
+                    if (existingBatch.items.isNotEmpty()) {
+                        existingBatch.items.filter { it.producedQty > 0.0 }.forEach { prevLine ->
+                            baseRuns.add(
+                                ProductionRunEntry(
+                                    runDate = existingBatch.dateKey,
+                                    itemName = prevLine.itemName,
+                                    itemSize = prevLine.itemSize,
+                                    brandType = prevLine.brandType,
+                                    qty = prevLine.producedQty,
+                                    unit = prevLine.unit,
+                                    shiftOrLine = existingBatch.shiftOrLine,
+                                    supervisor = existingBatch.supervisor,
+                                    notes = "Prior run"
+                                )
+                            )
+                        }
+                    } else {
+                        baseRuns.add(
+                            ProductionRunEntry(
+                                runDate = existingBatch.dateKey,
+                                itemName = existingBatch.productName,
+                                qty = existingBatch.producedQty,
+                                unit = existingBatch.unit,
+                                shiftOrLine = existingBatch.shiftOrLine,
+                                supervisor = existingBatch.supervisor,
+                                notes = "Prior run"
+                            )
+                        )
+                    }
+                }
+                if (preservedItems.isNotEmpty()) {
+                    val prevByName = existingBatch.items.associateBy { it.itemName.trim().lowercase() }
+                    preservedItems.forEachIndexed { idx, line ->
+                        val prevProd = (prevByName[line.itemName.trim().lowercase()] ?: existingBatch.items.getOrNull(idx))?.producedQty ?: 0.0
+                        val delta = (line.producedQty - prevProd).coerceAtLeast(0.0)
+                        if (delta > 0.001) {
+                            baseRuns.add(
+                                ProductionRunEntry(
+                                    runDate = todayRunDate,
+                                    itemName = line.itemName,
+                                    itemSize = line.itemSize,
+                                    brandType = line.brandType,
+                                    qty = delta,
+                                    unit = line.unit,
+                                    shiftOrLine = cleanShift,
+                                    supervisor = cleanSupervisor,
+                                    notes = "Produced update"
+                                )
+                            )
+                        }
+                    }
+                } else {
+                    val delta = (producedQty - existingBatch.producedQty).coerceAtLeast(0.0)
+                    if (delta > 0.001) {
+                        baseRuns.add(
+                            ProductionRunEntry(
+                                runDate = todayRunDate,
+                                itemName = cleanProduct,
+                                qty = delta,
+                                unit = cleanUnit,
+                                shiftOrLine = cleanShift,
+                                supervisor = cleanSupervisor,
+                                notes = "Produced update"
+                            )
+                        )
+                    }
+                }
+                val runsMap = productionRunsToMaps(baseRuns, normalizedDateKey)
                 val writeBatch = db.batch()
                 writeBatch.update(
                     docRef,
@@ -1658,8 +1828,11 @@ class DailyOpsRepository(
                         "orderTotalAmount" to existingBatch.orderTotalAmount,
                         "orderPaidAmount" to existingBatch.orderPaidAmount,
                         "deliveryId" to existingBatch.deliveryId,
+                        "deliveryIds" to existingBatch.effectiveDeliveryIds,
+                        "deliveredQty" to existingBatch.deliveredQty.coerceIn(0.0, 1_000_000.0),
                         "productName" to cleanProduct,
                         "items" to itemsMap,
+                        "productionRuns" to runsMap,
                         "batchCode" to cleanBatch,
                         "targetQty" to targetQty,
                         "producedQty" to producedQty,
@@ -1687,6 +1860,128 @@ class DailyOpsRepository(
         }
     }
 
+    suspend fun addProductionRun(
+        userId: String,
+        batch: ProductionBatch,
+        runDate: String,
+        runLines: List<ProductionRunEntry>,
+        shiftOrLine: String = "",
+        supervisor: String = "",
+        notes: String = "",
+        onDelayedFailure: ((Throwable) -> Unit)? = null
+    ): Result<ProductionBatch> {
+        var docPath = "users/$userId/productions/${batch.id}"
+        return try {
+            val uid = requireMatchingUser(userId)
+            require(batch.id.isNotBlank()) { "Production ID is required." }
+            val normalizedRunDate = validateDateKey(runDate)
+            val validLines = runLines.filter { it.itemName.trim().isNotEmpty() && it.qty > 0.0 }
+            require(validLines.isNotEmpty()) { "Enter at least one produced quantity greater than 0." }
+
+            val userDoc = db.collection("users").document(uid)
+            val prodRef = userDoc.collection("productions").document(batch.id)
+            docPath = prodRef.path
+            val latestSnap = getDocumentSafe(prodRef)
+            val latestBatch = latestSnap?.toObject(ProductionBatch::class.java) ?: batch
+
+            val cleanShift = shiftOrLine.trim().take(60)
+            val cleanSupervisor = supervisor.trim().take(60)
+            val cleanNotes = notes.trim().take(200)
+
+            val addedEntries = validLines.map { entry ->
+                entry.copy(
+                    runDate = normalizedRunDate,
+                    itemName = entry.itemName.trim().take(100),
+                    itemSize = ItemCatalogUtils.normalizeItemSize(entry.itemSize),
+                    brandType = ItemCatalogUtils.normalizeBrandType(entry.brandType),
+                    qty = entry.qty.coerceIn(0.001, 1_000_000.0),
+                    unit = entry.unit.trim().ifBlank { latestBatch.unit.ifBlank { "pcs" } }.take(20),
+                    shiftOrLine = cleanShift.ifBlank { entry.shiftOrLine.trim().take(60) },
+                    supervisor = cleanSupervisor.ifBlank { entry.supervisor.trim().take(60) },
+                    notes = cleanNotes.ifBlank { entry.notes.trim().take(200) }
+                )
+            }
+
+            val updatedItems = latestBatch.items.map { item ->
+                val addedForItem = addedEntries
+                    .filter { it.itemName.equals(item.itemName.trim(), ignoreCase = true) }
+                    .sumOf { it.qty }
+                item.copy(producedQty = (item.producedQty + addedForItem).coerceIn(0.0, 1_000_000.0))
+            }
+            val addedTotal = addedEntries.sumOf { it.qty }
+            val newProducedQty = if (updatedItems.isNotEmpty()) {
+                updatedItems.sumOf { it.producedQty }.coerceIn(0.0, 1_000_000.0)
+            } else {
+                (latestBatch.producedQty + addedTotal).coerceIn(0.0, 1_000_000.0)
+            }
+            val allRuns = (latestBatch.productionRuns + addedEntries).takeLast(100)
+            val allItemsComplete = if (updatedItems.isNotEmpty()) {
+                updatedItems.all { it.producedQty >= it.targetQty - 0.001 }
+            } else {
+                newProducedQty >= latestBatch.targetQty - 0.001
+            }
+            val nextStatus = when {
+                allItemsComplete || newProducedQty >= latestBatch.targetQty - 0.001 -> ProductionStatus.COMPLETED
+                newProducedQty > 0.0 -> ProductionStatus.IN_PROGRESS
+                else -> ProductionStatus.PLANNED
+            }
+
+            val writeBatch = db.batch()
+            writeBatch.update(
+                prodRef,
+                mapOf(
+                    "producedQty" to newProducedQty,
+                    "deliveredQty" to latestBatch.deliveredQty.coerceIn(0.0, 1_000_000.0),
+                    "items" to productionLineItemsToMaps(updatedItems),
+                    "productionRuns" to productionRunsToMaps(allRuns, normalizedRunDate),
+                    "status" to nextStatus.name,
+                    "deliveryId" to latestBatch.deliveryId,
+                    "deliveryIds" to latestBatch.effectiveDeliveryIds,
+                    "customerName" to latestBatch.customerName,
+                    "customerPhone" to latestBatch.customerPhone,
+                    "deliveryAddress" to latestBatch.deliveryAddress,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+
+            if (latestBatch.orderId.isNotBlank()) {
+                val orderDoc = getDocumentSafe(userDoc.collection("orders").document(latestBatch.orderId))
+                if (orderDoc != null && orderDoc.exists()) {
+                    val curOrderStatus = orderDoc.getString("status") ?: OrderStatus.PENDING.name
+                    if (curOrderStatus != OrderStatus.CANCELLED.name && curOrderStatus != "DELIVERED") {
+                        val nextOrderStatus = if (nextStatus == ProductionStatus.COMPLETED) {
+                            OrderStatus.READY.name
+                        } else {
+                            OrderStatus.IN_PRODUCTION.name
+                        }
+                        writeBatch.update(
+                            orderDoc.reference,
+                            mapOf(
+                                "status" to nextOrderStatus,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
+            }
+
+            writeBatch.commit().awaitWrite(OperationType.UPDATE, docPath, onDelayedFailure)
+            Result.success(
+                latestBatch.copy(
+                    producedQty = newProducedQty,
+                    items = updatedItems,
+                    productionRuns = allRuns,
+                    status = nextStatus.name
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun updateProductionProgress(
         userId: String,
         batch: ProductionBatch,
@@ -1702,23 +1997,56 @@ class DailyOpsRepository(
             require(producedQty >= 0.0 && producedQty <= 1_000_000.0) { "Produced quantity must be 0 or more." }
             val docRef = db.collection("users").document(uid).collection("productions").document(batch.id)
             docPath = docRef.path
-            val itemsMap = updatedItems.take(50).map { line ->
-                mapOf(
-                    "itemName" to line.itemName.trim().take(100),
-                    "itemSize" to ItemCatalogUtils.normalizeItemSize(line.itemSize),
-                    "brandType" to ItemCatalogUtils.normalizeBrandType(line.brandType),
-                    "targetQty" to line.targetQty.coerceIn(0.01, 1_000_000.0),
-                    "producedQty" to line.producedQty.coerceIn(0.0, 1_000_000.0),
-                    "unit" to line.unit.trim().ifBlank { "pcs" }.take(20),
-                    "unitPrice" to line.unitPrice.coerceIn(0.0, 10_000_000.0)
+
+            val prevByName = batch.items.associateBy { it.itemName.trim().lowercase() }
+            val preservedItems = updatedItems.mapIndexed { idx, line ->
+                val prev = prevByName[line.itemName.trim().lowercase()] ?: batch.items.getOrNull(idx)
+                line.copy(deliveredQty = prev?.deliveredQty ?: line.deliveredQty)
+            }
+            val itemsMap = productionLineItemsToMaps(preservedItems)
+
+            val todayRunDate = DateKeyUtils.todayKey()
+            val updatedRuns = batch.productionRuns.toMutableList()
+            if (updatedRuns.isEmpty() && batch.producedQty > 0.0) {
+                updatedRuns.add(
+                    ProductionRunEntry(
+                        runDate = batch.dateKey,
+                        itemName = batch.items.firstOrNull()?.itemName ?: batch.productName,
+                        qty = batch.producedQty,
+                        unit = batch.unit,
+                        shiftOrLine = batch.shiftOrLine,
+                        supervisor = batch.supervisor,
+                        notes = "Prior run"
+                    )
                 )
             }
+            val stepDelta = (producedQty - batch.producedQty).coerceAtLeast(0.0)
+            if (stepDelta > 0.001) {
+                val targetLine = preservedItems.firstOrNull()
+                updatedRuns.add(
+                    ProductionRunEntry(
+                        runDate = todayRunDate,
+                        itemName = targetLine?.itemName ?: batch.productName,
+                        itemSize = targetLine?.itemSize.orEmpty(),
+                        brandType = targetLine?.brandType.orEmpty(),
+                        qty = stepDelta,
+                        unit = targetLine?.unit ?: batch.unit,
+                        shiftOrLine = batch.shiftOrLine,
+                        supervisor = batch.supervisor,
+                        notes = "Quick step"
+                    )
+                )
+            }
+
             val synced = docRef.update(
                 mapOf(
                     "producedQty" to producedQty,
+                    "deliveredQty" to batch.deliveredQty.coerceIn(0.0, 1_000_000.0),
                     "items" to itemsMap,
+                    "productionRuns" to productionRunsToMaps(updatedRuns, batch.dateKey),
                     "status" to status.name,
                     "deliveryId" to batch.deliveryId,
+                    "deliveryIds" to batch.effectiveDeliveryIds,
                     "customerName" to batch.customerName,
                     "customerPhone" to batch.customerPhone,
                     "deliveryAddress" to batch.deliveryAddress,
@@ -1737,8 +2065,12 @@ class DailyOpsRepository(
     suspend fun submitProductionToDelivery(
         userId: String,
         batch: ProductionBatch,
-        producedQty: Double,
-        updatedItems: List<ProductionLineItem>,
+        dispatchDateKey: String = DateKeyUtils.todayKey(),
+        dispatchedQty: Double,
+        dispatchedItems: List<DeliveryLineItem> = emptyList(),
+        targetDeliveryId: String? = null,
+        producedQtyOverride: Double? = null,
+        updatedProductionItems: List<ProductionLineItem>? = null,
         customerName: String,
         customerPhone: String,
         deliveryAddress: String,
@@ -1750,6 +2082,8 @@ class DailyOpsRepository(
         courierSlipNo: String = "",
         conditionEnabled: Boolean = false,
         conditionAmount: Double = 0.0,
+        conditionReceived: Boolean = false,
+        conditionReceivedDate: String = "",
         deliveryAmount: Double,
         codAmount: Double,
         deliveryFee: Double,
@@ -1760,10 +2094,111 @@ class DailyOpsRepository(
         return try {
             val uid = requireMatchingUser(userId)
             val normalizedBatchDateKey = validateDateKey(batch.dateKey)
+            val normalizedDispatchDateKey = validateDateKey(dispatchDateKey)
             require(batch.id.isNotBlank()) { "Production batch ID is required." }
-            require(producedQty > 0.0 && producedQty <= 1_000_000.0) {
-                "Produced quantity must be greater than 0 to send to delivery."
+
+            val userDoc = db.collection("users").document(uid)
+            val deliveriesCol = userDoc.collection("deliveries")
+            val prodRef = userDoc.collection("productions").document(batch.id)
+            val latestProdSnap = getDocumentSafe(prodRef)
+            val latestBatch = latestProdSnap?.toObject(ProductionBatch::class.java) ?: batch
+
+            val cleanTargetId = targetDeliveryId?.trim()?.takeIf { it.isNotBlank() }
+            val existingDeliveryDoc = if (cleanTargetId != null) {
+                getDocumentSafe(deliveriesCol.document(cleanTargetId))
+            } else {
+                null
             }
+            val existingDelivery = if (existingDeliveryDoc != null && existingDeliveryDoc.exists()) {
+                existingDeliveryDoc.toObject(DeliveryRecord::class.java)
+            } else {
+                null
+            }
+
+            val cleanDispatchedItems = dispatchedItems
+                .filter { it.itemName.trim().isNotEmpty() && it.qty > 0.0 }
+            val effectiveDispatchedQty = when {
+                cleanDispatchedItems.isNotEmpty() -> cleanDispatchedItems.sumOf { it.qty }
+                dispatchedQty > 0.0 -> dispatchedQty
+                else -> 0.0
+            }.coerceIn(0.0, 1_000_000.0)
+            require(effectiveDispatchedQty > 0.0) {
+                "Dispatch quantity must be greater than 0 to send to delivery."
+            }
+
+            val oldDelivTotal = existingDelivery?.let {
+                if (it.totalDispatchedQty > 0.0) it.totalDispatchedQty else it.items.sumOf { l -> l.qty }
+            } ?: 0.0
+            val oldByItemLower = existingDelivery?.items
+                ?.groupBy { it.itemName.trim().lowercase() }
+                ?.mapValues { (_, list) -> list.sumOf { it.qty } }
+                .orEmpty()
+            val newByItemLower = cleanDispatchedItems
+                .groupBy { it.itemName.trim().lowercase() }
+                .mapValues { (_, list) -> list.sumOf { it.qty } }
+
+            val baseProdItems = updatedProductionItems ?: latestBatch.items
+            val latestProdByName = latestBatch.items.associateBy { it.itemName.trim().lowercase() }
+
+            val extraRuns = mutableListOf<ProductionRunEntry>()
+            val mergedProdItems = baseProdItems.mapIndexed { idx, line ->
+                val itemKey = line.itemName.trim().lowercase()
+                val latestLine = latestProdByName[itemKey] ?: latestBatch.items.getOrNull(idx)
+                val baseDelivered = latestLine?.deliveredQty ?: line.deliveredQty
+                val deltaItemDeliv = (newByItemLower[itemKey] ?: 0.0) - (oldByItemLower[itemKey] ?: 0.0)
+                val nextItemDelivered = (baseDelivered + deltaItemDeliv).coerceIn(0.0, 1_000_000.0)
+                val requestedProduced = line.producedQty.coerceAtLeast(latestLine?.producedQty ?: 0.0)
+                val nextItemProduced = maxOf(requestedProduced, nextItemDelivered).coerceIn(0.0, 1_000_000.0)
+                val unloggedDelta = (nextItemProduced - (latestLine?.producedQty ?: 0.0)).coerceAtLeast(0.0)
+                if (unloggedDelta > 0.001) {
+                    extraRuns.add(
+                        ProductionRunEntry(
+                            runDate = normalizedDispatchDateKey,
+                            itemName = line.itemName,
+                            itemSize = line.itemSize,
+                            brandType = line.brandType,
+                            qty = unloggedDelta,
+                            unit = line.unit,
+                            shiftOrLine = batch.shiftOrLine,
+                            supervisor = batch.supervisor,
+                            notes = "Logged on Dispatch"
+                        )
+                    )
+                }
+                line.copy(
+                    producedQty = nextItemProduced,
+                    deliveredQty = nextItemDelivered
+                )
+            }
+
+            val nextTotalDelivered = (latestBatch.deliveredQty - oldDelivTotal + effectiveDispatchedQty)
+                .coerceIn(0.0, 1_000_000.0)
+            val baseProduced = maxOf(
+                producedQtyOverride ?: latestBatch.producedQty,
+                latestBatch.producedQty
+            )
+            val nextTotalProduced = if (mergedProdItems.isNotEmpty()) {
+                maxOf(mergedProdItems.sumOf { it.producedQty }, nextTotalDelivered).coerceIn(0.0, 1_000_000.0)
+            } else {
+                maxOf(baseProduced, nextTotalDelivered).coerceIn(0.0, 1_000_000.0)
+            }
+            if (mergedProdItems.isEmpty()) {
+                val unloggedBatchDelta = (nextTotalProduced - latestBatch.producedQty).coerceAtLeast(0.0)
+                if (unloggedBatchDelta > 0.001) {
+                    extraRuns.add(
+                        ProductionRunEntry(
+                            runDate = normalizedDispatchDateKey,
+                            itemName = batch.productName,
+                            qty = unloggedBatchDelta,
+                            unit = batch.unit,
+                            shiftOrLine = batch.shiftOrLine,
+                            supervisor = batch.supervisor,
+                            notes = "Logged on Dispatch"
+                        )
+                    )
+                }
+            }
+
             val cleanCustomer = customerName.trim().ifBlank { "Walk-in / Stock Dispatch" }.take(80)
             val cleanPhone = customerPhone.trim().take(30)
             val cleanAddress = deliveryAddress.trim().take(200)
@@ -1773,44 +2208,30 @@ class DailyOpsRepository(
             val cleanCourierBranch = courierBranch.trim().take(80)
             val cleanCourierSlipNo = courierSlipNo.trim().take(60)
             val cleanConditionAmt = if (conditionEnabled) conditionAmount.coerceIn(0.0, 100_000_000.0) else 0.0
+            val cleanConditionReceived = conditionEnabled && conditionReceived
+            val cleanConditionReceivedDate = if (cleanConditionReceived) {
+                validateDateKey(conditionReceivedDate.ifBlank { normalizedDispatchDateKey })
+            } else {
+                ""
+            }
             val cleanNotes = notes.trim().take(300)
             val cleanDeliveryAmt = deliveryAmount.coerceIn(0.0, 100_000_000.0)
             val cleanCod = codAmount.coerceIn(0.0, 100_000_000.0)
             val cleanFee = deliveryFee.coerceIn(0.0, 1_000_000.0)
 
-            val summaryItems = updatedItems.filter { it.producedQty > 0.0 }
-            val itemsSummary = if (summaryItems.isNotEmpty()) {
-                summaryItems.joinToString(", ") {
+            val itemsSummary = if (cleanDispatchedItems.isNotEmpty()) {
+                cleanDispatchedItems.joinToString(", ") {
                     val metaParts = listOfNotNull(
                         it.itemSize.takeIf { s -> s.isNotBlank() },
                         ItemCatalogUtils.normalizeBrandType(it.brandType).takeIf { b -> b.isNotBlank() }
                     )
                     val metaSuffix = if (metaParts.isNotEmpty()) " (${metaParts.joinToString(" • ")})" else ""
-                    "${DateKeyUtils.formatQty(it.producedQty)} ${it.unit} ${it.itemName}$metaSuffix"
+                    "${DateKeyUtils.formatQty(it.qty)} ${it.unit} ${it.itemName}$metaSuffix"
                 }.take(200)
             } else {
-                "${DateKeyUtils.formatQty(producedQty)} ${batch.unit} ${batch.productName}".take(200)
+                "${DateKeyUtils.formatQty(effectiveDispatchedQty)} ${batch.unit} ${batch.productName}".take(200)
             }
 
-            val itemsMap = updatedItems.take(50).map { line ->
-                mapOf(
-                    "itemName" to line.itemName.trim().take(100),
-                    "itemSize" to ItemCatalogUtils.normalizeItemSize(line.itemSize),
-                    "brandType" to ItemCatalogUtils.normalizeBrandType(line.brandType),
-                    "targetQty" to line.targetQty.coerceIn(0.01, 1_000_000.0),
-                    "producedQty" to line.producedQty.coerceIn(0.0, 1_000_000.0),
-                    "unit" to line.unit.trim().ifBlank { "pcs" }.take(20),
-                    "unitPrice" to line.unitPrice.coerceIn(0.0, 10_000_000.0)
-                )
-            }
-
-            val userDoc = db.collection("users").document(uid)
-            val deliveriesCol = userDoc.collection("deliveries")
-            val existingDeliveryDoc = if (batch.deliveryId.isNotBlank()) {
-                getDocumentSafe(deliveriesCol.document(batch.deliveryId))
-            } else {
-                null
-            }
             val delivRef = if (existingDeliveryDoc != null && existingDeliveryDoc.exists()) {
                 existingDeliveryDoc.reference
             } else {
@@ -1818,27 +2239,44 @@ class DailyOpsRepository(
             }
             docPath = delivRef.path
 
+            val existingIds = latestBatch.effectiveDeliveryIds
+            val dispatchNum = if (existingDelivery != null) {
+                existingDelivery.dispatchNumber.coerceIn(1, 1000)
+            } else {
+                (existingIds.size + 1).coerceIn(1, 1000)
+            }
+            val updatedDeliveryIds = (existingIds + delivRef.id).distinct().take(100)
+
             val orderDoc = if (batch.orderId.isNotBlank()) {
                 getDocumentSafe(userDoc.collection("orders").document(batch.orderId))
             } else {
                 null
             }
 
-            val newProdStatus = if (producedQty >= batch.targetQty) {
+            val allItemsComplete = if (mergedProdItems.isNotEmpty()) {
+                mergedProdItems.all { it.producedQty >= it.targetQty - 0.001 }
+            } else {
+                nextTotalProduced >= batch.targetQty - 0.001
+            }
+            val newProdStatus = if (allItemsComplete || nextTotalProduced >= batch.targetQty - 0.001) {
                 ProductionStatus.COMPLETED
             } else {
                 ProductionStatus.IN_PROGRESS
             }
 
             val writeBatch = db.batch()
+            val delivItemsMap = deliveryLineItemsToMaps(cleanDispatchedItems)
             if (existingDeliveryDoc != null && existingDeliveryDoc.exists()) {
                 val existingDelivStatus = existingDeliveryDoc.getString("status") ?: DeliveryStatus.PENDING.name
                 writeBatch.update(
                     delivRef,
                     mapOf(
-                        "dateKey" to normalizedBatchDateKey,
+                        "dateKey" to normalizedDispatchDateKey,
                         "orderId" to batch.orderId,
                         "productionId" to batch.id,
+                        "dispatchNumber" to dispatchNum,
+                        "totalDispatchedQty" to effectiveDispatchedQty,
+                        "items" to delivItemsMap,
                         "customerName" to cleanCustomer,
                         "customerPhone" to cleanPhone,
                         "deliveryAddress" to cleanAddress,
@@ -1851,6 +2289,8 @@ class DailyOpsRepository(
                         "courierSlipNo" to cleanCourierSlipNo,
                         "conditionEnabled" to conditionEnabled,
                         "conditionAmount" to cleanConditionAmt,
+                        "conditionReceived" to cleanConditionReceived,
+                        "conditionReceivedDate" to cleanConditionReceivedDate,
                         "deliveryAmount" to cleanDeliveryAmt,
                         "codAmount" to cleanCod,
                         "deliveryFee" to cleanFee,
@@ -1864,9 +2304,12 @@ class DailyOpsRepository(
                     delivRef,
                     mapOf(
                         "userId" to uid,
-                        "dateKey" to normalizedBatchDateKey,
+                        "dateKey" to normalizedDispatchDateKey,
                         "orderId" to batch.orderId,
                         "productionId" to batch.id,
+                        "dispatchNumber" to dispatchNum,
+                        "totalDispatchedQty" to effectiveDispatchedQty,
+                        "items" to delivItemsMap,
                         "customerName" to cleanCustomer,
                         "customerPhone" to cleanPhone,
                         "deliveryAddress" to cleanAddress,
@@ -1879,6 +2322,8 @@ class DailyOpsRepository(
                         "courierSlipNo" to cleanCourierSlipNo,
                         "conditionEnabled" to conditionEnabled,
                         "conditionAmount" to cleanConditionAmt,
+                        "conditionReceived" to cleanConditionReceived,
+                        "conditionReceivedDate" to cleanConditionReceivedDate,
                         "deliveryAmount" to cleanDeliveryAmt,
                         "codAmount" to cleanCod,
                         "deliveryFee" to cleanFee,
@@ -1890,7 +2335,7 @@ class DailyOpsRepository(
                 )
             }
 
-            val prodRef = userDoc.collection("productions").document(batch.id)
+            val allRuns = (latestBatch.productionRuns + extraRuns).takeLast(100)
             writeBatch.update(
                 prodRef,
                 mapOf(
@@ -1903,10 +2348,13 @@ class DailyOpsRepository(
                     "shiftOrLine" to batch.shiftOrLine.trim().take(60),
                     "supervisor" to batch.supervisor.trim().take(60),
                     "rawMaterialNotes" to batch.rawMaterialNotes.trim().take(300),
-                    "producedQty" to producedQty,
-                    "items" to itemsMap,
+                    "producedQty" to nextTotalProduced,
+                    "deliveredQty" to nextTotalDelivered,
+                    "items" to productionLineItemsToMaps(mergedProdItems),
+                    "productionRuns" to productionRunsToMaps(allRuns, normalizedBatchDateKey),
                     "status" to newProdStatus.name,
                     "deliveryId" to delivRef.id,
+                    "deliveryIds" to updatedDeliveryIds,
                     "customerName" to cleanCustomer,
                     "customerPhone" to cleanPhone,
                     "deliveryAddress" to cleanAddress,
@@ -1976,6 +2424,8 @@ class DailyOpsRepository(
         courierSlipNo: String,
         conditionEnabled: Boolean,
         conditionAmount: Double,
+        conditionReceived: Boolean = false,
+        conditionReceivedDate: String = "",
         codAmount: Double,
         deliveryFee: Double,
         notes: String,
@@ -1992,6 +2442,12 @@ class DailyOpsRepository(
             val cleanAddress = deliveryAddress.trim().take(200)
             val cleanItems = itemsSummary.trim().take(200)
             val cleanConditionAmt = if (conditionEnabled) conditionAmount.coerceIn(0.0, 100_000_000.0) else 0.0
+            val cleanConditionReceived = conditionEnabled && conditionReceived
+            val cleanConditionReceivedDate = if (cleanConditionReceived) {
+                validateDateKey(conditionReceivedDate.ifBlank { DateKeyUtils.todayKey() })
+            } else {
+                ""
+            }
             require(cleanCustomer.isNotEmpty()) { "Recipient name is required." }
             require(cleanItems.isNotEmpty()) { "Items summary is required." }
 
@@ -2014,6 +2470,8 @@ class DailyOpsRepository(
                     "courierSlipNo" to courierSlipNo.trim().take(60),
                     "conditionEnabled" to conditionEnabled,
                     "conditionAmount" to cleanConditionAmt,
+                    "conditionReceived" to cleanConditionReceived,
+                    "conditionReceivedDate" to cleanConditionReceivedDate,
                     "deliveryAmount" to delivery.deliveryAmount.coerceIn(0.0, 100_000_000.0),
                     "codAmount" to codAmount.coerceIn(0.0, 100_000_000.0),
                     "deliveryFee" to deliveryFee.coerceIn(0.0, 1_000_000.0),
@@ -2022,6 +2480,153 @@ class DailyOpsRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).awaitWrite(OperationType.UPDATE, docPath, onDelayedFailure)
+            Result.success(synced)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markConditionPaymentReceived(
+        userId: String,
+        delivery: DeliveryRecord,
+        receivedDate: String,
+        alsoRecordOrderPayment: Boolean,
+        collectedBy: String = "",
+        onDelayedFailure: ((Throwable) -> Unit)? = null
+    ): Result<Boolean> {
+        var docPath = "users/$userId/deliveries/${delivery.id}"
+        return try {
+            val uid = requireMatchingUser(userId)
+            require(delivery.id.isNotBlank()) { "Delivery ID is required." }
+            require(delivery.conditionEnabled) { "This delivery does not have a condition payment." }
+            val normalizedReceivedDate = validateDateKey(receivedDate)
+            val cleanCollector = collectedBy.trim().take(80)
+
+            val userDoc = db.collection("users").document(uid)
+            val delivRef = userDoc.collection("deliveries").document(delivery.id)
+            docPath = delivRef.path
+
+            val writeBatch = db.batch()
+            var nextCodForDelivery = delivery.codAmount.coerceIn(0.0, 100_000_000.0)
+
+            if (alsoRecordOrderPayment && delivery.orderId.isNotBlank()) {
+                val orderRef = userDoc.collection("orders").document(delivery.orderId)
+                val orderSnap = getDocumentSafe(orderRef)
+                val latestOrder = orderSnap?.toObject(CustomerOrder::class.java)
+                if (latestOrder != null &&
+                    latestOrder.orderStatus != OrderStatus.CANCELLED &&
+                    latestOrder.dueAmount > 0.009
+                ) {
+                    val targetConditionAmt = when {
+                        delivery.conditionAmount > 0.0 -> delivery.conditionAmount
+                        delivery.codAmount > 0.0 -> delivery.codAmount
+                        else -> latestOrder.dueAmount
+                    }
+                    val total = latestOrder.totalAmount.coerceAtLeast(0.0)
+                    val currentPaid = latestOrder.effectivePaidAmount
+                    val currentDue = (total - currentPaid).coerceAtLeast(0.0)
+                    val appliedNow = targetConditionAmt.coerceIn(0.0, currentDue)
+
+                    if (appliedNow > 0.009) {
+                        val rawNewPaid = (currentPaid + appliedNow).coerceIn(0.0, total)
+                        val remainingAfter = (total - rawNewPaid).coerceAtLeast(0.0)
+                        val nextPaymentStatus = when {
+                            remainingAfter <= 0.009 -> PaymentStatus.PAID
+                            rawNewPaid > 0.0 -> PaymentStatus.PARTIAL
+                            else -> PaymentStatus.UNPAID
+                        }
+                        val finalPaid = if (nextPaymentStatus == PaymentStatus.PAID) total else rawNewPaid
+                        val finalDue = (total - finalPaid).coerceAtLeast(0.0)
+
+                        val courierTag = delivery.courierName.trim().take(25)
+                        val methodStr = if (courierTag.isNotEmpty()) {
+                            "Condition ($courierTag)"
+                        } else {
+                            "Courier Condition"
+                        }.take(60)
+                        val challanRef = listOfNotNull(
+                            delivery.courierBranch.trim().takeIf { it.isNotBlank() }?.let { "Branch: $it" },
+                            delivery.courierSlipNo.trim().takeIf { it.isNotBlank() }?.let { "Challan/Inv: $it" }
+                        ).joinToString(" • ").take(150)
+
+                        val baseHistory = latestOrder.paymentHistory.toMutableList()
+                        if (baseHistory.isEmpty() && currentPaid > 0.0) {
+                            baseHistory.add(
+                                PaymentEntry(
+                                    amount = currentPaid,
+                                    paidDate = DateKeyUtils.normalizeDateKey(latestOrder.dateKey) ?: normalizedReceivedDate,
+                                    paymentMethod = latestOrder.lastPaymentMethod.ifBlank { "Previous Payment" },
+                                    collectedBy = latestOrder.lastCollectedBy.trim().take(80),
+                                    referenceNote = "Prior paid balance"
+                                )
+                            )
+                        }
+                        baseHistory.add(
+                            PaymentEntry(
+                                amount = appliedNow,
+                                paidDate = normalizedReceivedDate,
+                                paymentMethod = methodStr,
+                                collectedBy = cleanCollector,
+                                referenceNote = challanRef
+                            )
+                        )
+                        val boundedHistoryMaps = baseHistory.takeLast(50).map { entry ->
+                            mapOf(
+                                "amount" to entry.amount.coerceIn(0.01, 100_000_000.0),
+                                "paidDate" to (DateKeyUtils.normalizeDateKey(entry.paidDate) ?: normalizedReceivedDate),
+                                "paymentMethod" to entry.paymentMethod.trim().ifBlank { methodStr }.take(60),
+                                "collectedBy" to entry.collectedBy.trim().take(80),
+                                "referenceNote" to entry.referenceNote.trim().take(150)
+                            )
+                        }
+
+                        writeBatch.update(
+                            orderRef,
+                            mapOf(
+                                "paymentStatus" to nextPaymentStatus.name,
+                                "paidAmount" to finalPaid,
+                                "lastPaidDate" to normalizedReceivedDate,
+                                "lastPaymentMethod" to methodStr,
+                                "lastCollectedBy" to cleanCollector,
+                                "paymentHistory" to boundedHistoryMaps,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+
+                        val linkedProds = getQuerySafe(
+                            userDoc.collection("productions").whereEqualTo("orderId", latestOrder.id)
+                        )
+                        linkedProds?.documents?.forEach { prodDoc ->
+                            writeBatch.update(
+                                prodDoc.reference,
+                                mapOf(
+                                    "orderPaidAmount" to finalPaid,
+                                    "codAmount" to finalDue,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                        }
+                        nextCodForDelivery = (nextCodForDelivery - appliedNow)
+                            .coerceAtLeast(0.0)
+                            .coerceAtMost(finalDue)
+                    }
+                }
+            }
+
+            writeBatch.update(
+                delivRef,
+                mapOf(
+                    "conditionReceived" to true,
+                    "conditionReceivedDate" to normalizedReceivedDate,
+                    "codAmount" to nextCodForDelivery,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+
+            val synced = writeBatch.commit().awaitWrite(OperationType.UPDATE, docPath, onDelayedFailure)
             Result.success(synced)
         } catch (e: CancellationException) {
             throw e
@@ -2065,9 +2670,53 @@ class DailyOpsRepository(
         return try {
             val uid = requireMatchingUser(userId)
             require(deliveryId.isNotBlank()) { "Delivery ID is required." }
-            val docRef = db.collection("users").document(uid).collection("deliveries").document(deliveryId)
-            docPath = docRef.path
-            docRef.delete().await()
+            val userDoc = db.collection("users").document(uid)
+            val delivRef = userDoc.collection("deliveries").document(deliveryId)
+            docPath = delivRef.path
+
+            val delivSnap = getDocumentSafe(delivRef)
+            val deliv = delivSnap?.toObject(DeliveryRecord::class.java)
+            val writeBatch = db.batch()
+
+            if (deliv != null && deliv.productionId.isNotBlank()) {
+                val prodRef = userDoc.collection("productions").document(deliv.productionId)
+                val prodSnap = getDocumentSafe(prodRef)
+                val batch = prodSnap?.toObject(ProductionBatch::class.java)
+                if (batch != null) {
+                    val removedQty = if (deliv.totalDispatchedQty > 0.0) {
+                        deliv.totalDispatchedQty
+                    } else {
+                        deliv.items.sumOf { it.qty }
+                    }
+                    val removedByItem = deliv.items
+                        .groupBy { it.itemName.trim().lowercase() }
+                        .mapValues { (_, list) -> list.sumOf { it.qty } }
+
+                    val updatedItems = batch.items.map { item ->
+                        val dec = removedByItem[item.itemName.trim().lowercase()] ?: 0.0
+                        item.copy(deliveredQty = (item.deliveredQty - dec).coerceAtLeast(0.0))
+                    }
+                    val nextDeliveredQty = if (updatedItems.isNotEmpty() && removedByItem.isNotEmpty()) {
+                        updatedItems.sumOf { it.deliveredQty }.coerceAtLeast(0.0)
+                    } else {
+                        (batch.deliveredQty - removedQty).coerceAtLeast(0.0)
+                    }
+                    val remainingIds = batch.effectiveDeliveryIds.filter { it != deliveryId }
+                    writeBatch.update(
+                        prodRef,
+                        mapOf(
+                            "deliveredQty" to nextDeliveredQty,
+                            "items" to productionLineItemsToMaps(updatedItems),
+                            "deliveryId" to remainingIds.lastOrNull().orEmpty(),
+                            "deliveryIds" to remainingIds,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
+
+            writeBatch.delete(delivRef)
+            writeBatch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

@@ -17,19 +17,26 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DirectionsCar
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.LocalShipping
 import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.Payments
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -38,9 +45,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,10 +61,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.CustomerOrder
 import com.example.data.model.DateKeyUtils
 import com.example.data.model.DeliveryMedia
 import com.example.data.model.DeliveryRecord
 import com.example.data.model.DeliveryStatus
+import com.example.data.model.OrderStatus
 import com.example.ui.components.EmptyLedgerCard
 import com.example.ui.components.GlassNeonCard
 import com.example.ui.components.StatusBadge
@@ -75,15 +86,24 @@ import com.example.ui.theme.TextNebulaMuted
 @Composable
 fun DeliveryScreen(
     deliveries: List<DeliveryRecord>,
+    ordersById: Map<String, CustomerOrder> = emptyMap(),
+    collectorSuggestions: List<String> = emptyList(),
     showDateBadge: Boolean,
     onGoToProduction: () -> Unit,
     onEditDelivery: (DeliveryRecord) -> Unit,
     onUpdateStatus: (DeliveryRecord, DeliveryStatus) -> Unit,
+    onMarkConditionReceived: (
+        delivery: DeliveryRecord,
+        receivedDate: String,
+        alsoRecordOrderPayment: Boolean,
+        collectedBy: String
+    ) -> Unit = { _, _, _, _ -> },
     onDeleteDelivery: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var statusFilter by remember { mutableStateOf<DeliveryStatus?>(null) }
     var deliveryPendingDelete by remember { mutableStateOf<DeliveryRecord?>(null) }
+    var deliveryPendingConditionReceipt by remember { mutableStateOf<DeliveryRecord?>(null) }
 
     val filtered = remember(deliveries, statusFilter) {
         if (statusFilter == null) deliveries else deliveries.filter { it.deliveryStatus == statusFilter }
@@ -133,11 +153,26 @@ fun DeliveryScreen(
                         showDateBadge = showDateBadge,
                         onEdit = { onEditDelivery(delivery) },
                         onUpdateStatus = { newStatus -> onUpdateStatus(delivery, newStatus) },
+                        onMarkConditionReceivedClick = { deliveryPendingConditionReceipt = delivery },
                         onDeleteRequest = { deliveryPendingDelete = delivery }
                     )
                 }
             }
         }
+    }
+
+    deliveryPendingConditionReceipt?.let { target ->
+        val linkedOrder = target.orderId.takeIf { it.isNotBlank() }?.let { ordersById[it] }
+        MarkConditionReceivedDialog(
+            delivery = target,
+            linkedOrder = linkedOrder,
+            collectorSuggestions = collectorSuggestions,
+            onDismiss = { deliveryPendingConditionReceipt = null },
+            onConfirm = { receivedDate, alsoSyncOrder, collectedBy ->
+                onMarkConditionReceived(target, receivedDate, alsoSyncOrder, collectedBy)
+                deliveryPendingConditionReceipt = null
+            }
+        )
     }
 
     deliveryPendingDelete?.let { target ->
@@ -197,6 +232,7 @@ private fun DeliveryRecordCard(
     showDateBadge: Boolean,
     onEdit: () -> Unit,
     onUpdateStatus: (DeliveryStatus) -> Unit,
+    onMarkConditionReceivedClick: () -> Unit,
     onDeleteRequest: () -> Unit
 ) {
     val (bg, fg) = deliveryStatusColors(delivery.deliveryStatus)
@@ -233,7 +269,21 @@ private fun DeliveryRecordCard(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
-                        if (showDateBadge) {
+                        if (delivery.dispatchNumber > 0 && (delivery.dispatchNumber > 1 || delivery.totalDispatchedQty > 0.0)) {
+                            Surface(
+                                shape = MaterialTheme.shapes.extraSmall,
+                                color = PrestigeGold.copy(alpha = 0.2f),
+                                border = BorderStroke(0.8.dp, PrestigeGold.copy(alpha = 0.55f))
+                            ) {
+                                Text(
+                                    text = "Dispatch #${delivery.dispatchNumber}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = PrestigeGold,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        if (showDateBadge || delivery.dispatchNumber > 1) {
                             Surface(
                                 shape = MaterialTheme.shapes.extraSmall,
                                 color = GlassNavyElevated
@@ -346,48 +396,7 @@ private fun DeliveryRecordCard(
                 }
             }
 
-            if (delivery.mediaType == DeliveryMedia.COURIER) {
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = NeonBlue.copy(alpha = 0.12f),
-                    border = BorderStroke(0.8.dp, NeonCyan.copy(0.35f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.LocalShipping,
-                                contentDescription = null,
-                                tint = NeonCyan,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Text(
-                                text = "Courier: ${delivery.courierName.ifBlank { "Courier Service" }}",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = TextIcePrimary
-                            )
-                        }
-                        val branchSlipParts = buildList {
-                            if (delivery.courierBranch.isNotBlank()) add("Branch: ${delivery.courierBranch}")
-                            if (delivery.courierSlipNo.isNotBlank()) add("Slip: ${delivery.courierSlipNo}")
-                            if (delivery.deliveryFee > 0.0) add("Charge: ${DateKeyUtils.formatCurrency(delivery.deliveryFee)}")
-                        }
-                        if (branchSlipParts.isNotEmpty()) {
-                            Text(
-                                text = branchSlipParts.joinToString("  •  "),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextNebulaMuted
-                            )
-                        }
-                    }
-                }
-            } else if (delivery.driverName.isNotBlank() || delivery.vehicleNote.isNotBlank() || delivery.deliveryFee > 0.0) {
+            if (delivery.driverName.isNotBlank() || delivery.vehicleNote.isNotBlank() || (!delivery.hasCourierDetails && delivery.deliveryFee > 0.0)) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -424,7 +433,7 @@ private fun DeliveryRecordCard(
                             )
                         }
                     }
-                    if (delivery.deliveryFee > 0.0) {
+                    if (!delivery.hasCourierDetails && delivery.deliveryFee > 0.0) {
                         Text(
                             text = "Fee: ${DateKeyUtils.formatCurrency(delivery.deliveryFee)}",
                             style = MaterialTheme.typography.labelSmall,
@@ -435,32 +444,139 @@ private fun DeliveryRecordCard(
                 }
             }
 
-            if (delivery.conditionEnabled) {
+            if (delivery.hasCourierDetails) {
                 Surface(
                     shape = MaterialTheme.shapes.small,
-                    color = PrestigeGold.copy(alpha = 0.16f),
-                    border = BorderStroke(0.8.dp, PrestigeGold.copy(0.5f)),
+                    color = NeonBlue.copy(alpha = 0.12f),
+                    border = BorderStroke(0.8.dp, NeonCyan.copy(0.35f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.LocalShipping,
+                                contentDescription = null,
+                                tint = NeonCyan,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "Courier: ${delivery.courierName.ifBlank { "Courier Service" }}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = TextIcePrimary
+                            )
+                        }
+                        val branchSlipParts = buildList {
+                            if (delivery.courierBranch.isNotBlank()) add("Branch: ${delivery.courierBranch}")
+                            if (delivery.courierSlipNo.isNotBlank()) add("Challan / Invoice: ${delivery.courierSlipNo}")
+                            if (delivery.deliveryFee > 0.0) add("Charge: ${DateKeyUtils.formatCurrency(delivery.deliveryFee)}")
+                        }
+                        if (branchSlipParts.isNotEmpty()) {
+                            Text(
+                                text = branchSlipParts.joinToString("  •  "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextNebulaMuted
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (delivery.conditionEnabled) {
+                val condBorder = if (delivery.conditionReceived) NeonEmerald.copy(0.6f) else PrestigeGold.copy(0.55f)
+                val condBg = if (delivery.conditionReceived) NeonEmerald.copy(alpha = 0.12f) else PrestigeGold.copy(alpha = 0.14f)
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = condBg,
+                    border = BorderStroke(0.9.dp, condBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            text = "Condition Amount",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = PrestigeGold
-                        )
-                        Text(
-                            text = DateKeyUtils.formatCurrency(delivery.conditionAmount),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontFamily = JetBrainsMonoFamily,
-                            fontWeight = FontWeight.Bold,
-                            color = PrestigeGold
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Condition Amount",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (delivery.conditionReceived) NeonEmerald else PrestigeGold
+                            )
+                            Text(
+                                text = DateKeyUtils.formatCurrency(delivery.conditionAmount),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = if (delivery.conditionReceived) NeonEmerald else PrestigeGold
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (delivery.conditionReceived) {
+                                val dateStr = if (delivery.conditionReceivedDate.isNotBlank()) {
+                                    "${DateKeyUtils.formatDisplay(delivery.conditionReceivedDate)} (${delivery.conditionReceivedDate})"
+                                } else {
+                                    "Date Recorded"
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.CheckCircle,
+                                        contentDescription = null,
+                                        tint = NeonEmerald,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Received: $dateStr",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = NeonEmerald
+                                    )
+                                }
+                                TextButton(onClick = onEdit) {
+                                    Text("Edit Date", style = MaterialTheme.typography.labelSmall, color = NeonCyan)
+                                }
+                            } else {
+                                Text(
+                                    text = "Condition Pending",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = PrestigeGold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                FilledTonalButton(
+                                    onClick = onMarkConditionReceivedClick,
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = NeonEmerald.copy(alpha = 0.22f),
+                                        contentColor = NeonEmerald
+                                    ),
+                                    modifier = Modifier.testTag("mark_condition_received_${delivery.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Payments,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text("Mark Received", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -563,6 +679,158 @@ private fun DeliveryRecordCard(
                     }
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MarkConditionReceivedDialog(
+    delivery: DeliveryRecord,
+    linkedOrder: CustomerOrder?,
+    collectorSuggestions: List<String>,
+    onDismiss: () -> Unit,
+    onConfirm: (receivedDate: String, alsoRecordOrderPayment: Boolean, collectedBy: String) -> Unit
+) {
+    var receivedDate by remember(delivery.id) { mutableStateOf(DateKeyUtils.todayKey()) }
+    var showDatePicker by remember { mutableStateOf(false) }
+    val hasOrderDue = linkedOrder != null &&
+        linkedOrder.orderStatus != OrderStatus.CANCELLED &&
+        linkedOrder.dueAmount > 0.009
+    var alsoRecordOrderPayment by remember(delivery.id, hasOrderDue) { mutableStateOf(hasOrderDue) }
+    var collectedBy by remember(delivery.id) {
+        mutableStateOf(linkedOrder?.lastCollectedBy?.trim()?.take(80).orEmpty())
+    }
+    var validationError by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CosmicNavySurface,
+        title = { Text("Condition Money Received", color = TextIcePrimary) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "${delivery.customerName} • ${DateKeyUtils.formatCurrency(delivery.conditionAmount)}",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = PrestigeGold
+                )
+                if (delivery.conditionCourierSummary.isNotBlank()) {
+                    Text(
+                        text = delivery.conditionCourierSummary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NeonCyan
+                    )
+                }
+                OutlinedTextField(
+                    value = receivedDate,
+                    onValueChange = {
+                        receivedDate = it.take(10)
+                        validationError = null
+                    },
+                    label = { Text("Received Date (YYYY-MM-DD) *") },
+                    singleLine = true,
+                    trailingIcon = {
+                        IconButton(onClick = { showDatePicker = true }) {
+                            Icon(
+                                imageVector = Icons.Outlined.CalendarMonth,
+                                contentDescription = "Pick condition received date",
+                                tint = NeonCyan
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dialog_condition_received_date_input")
+                )
+                if (hasOrderDue && linkedOrder != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { alsoRecordOrderPayment = !alsoRecordOrderPayment }
+                    ) {
+                        Checkbox(
+                            checked = alsoRecordOrderPayment,
+                            onCheckedChange = { alsoRecordOrderPayment = it }
+                        )
+                        Text(
+                            text = "Also apply payment to Order (Due: ${DateKeyUtils.formatCurrency(linkedOrder.dueAmount)})",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextIcePrimary
+                        )
+                    }
+                    if (alsoRecordOrderPayment) {
+                        OutlinedTextField(
+                            value = collectedBy,
+                            onValueChange = { collectedBy = it.take(80) },
+                            label = { Text("Collected By (Optional)") },
+                            placeholder = {
+                                Text(collectorSuggestions.firstOrNull() ?: "e.g., Owner, Manager")
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+                if (!validationError.isNullOrBlank()) {
+                    Text(
+                        text = validationError.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NeonRose
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val normalized = DateKeyUtils.normalizeDateKey(receivedDate)
+                    if (normalized == null) {
+                        validationError = "Date must match YYYY-MM-DD."
+                    } else {
+                        onConfirm(normalized, alsoRecordOrderPayment && hasOrderDue, collectedBy.trim())
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = NeonEmerald),
+                modifier = Modifier.testTag("confirm_condition_received_button")
+            ) {
+                Text("Confirm Received")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+
+    if (showDatePicker) {
+        val initKey = DateKeyUtils.normalizeDateKey(receivedDate) ?: DateKeyUtils.todayKey()
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = DateKeyUtils.toUtcMillis(initKey)
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pickerState.selectedDateMillis?.let { millis ->
+                            receivedDate = DateKeyUtils.fromUtcMillis(millis)
+                            validationError = null
+                        }
+                        showDatePicker = false
+                    }
+                ) {
+                    Text("Select")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) {
+                    Text("Cancel")
+                }
+            }
+        ) {
+            DatePicker(state = pickerState)
         }
     }
 }

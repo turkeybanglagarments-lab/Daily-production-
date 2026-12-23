@@ -62,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.CustomerProductionDueSummary
 import com.example.data.model.DateKeyUtils
+import com.example.data.model.DeliveryRecord
 import com.example.data.model.ProductionBatch
 import com.example.data.model.ProductionPriceCalculator
 import com.example.data.model.ProductionStatus
@@ -91,9 +92,12 @@ import com.example.ui.theme.TextNebulaMuted
 fun ProductionScreen(
     batches: List<ProductionBatch>,
     customerPrevDueMap: Map<String, CustomerProductionDueSummary>,
+    deliveriesByBatchId: Map<String, List<DeliveryRecord>> = emptyMap(),
+    activeDateKey: String = DateKeyUtils.todayKey(),
     showDateBadge: Boolean,
     onAddBatch: () -> Unit,
     onEditBatch: (ProductionBatch) -> Unit,
+    onLogProductionRun: (ProductionBatch) -> Unit,
     onStepBatch: (ProductionBatch, Double) -> Unit,
     onSubmitToDelivery: (ProductionBatch) -> Unit,
     onDeleteBatch: (String) -> Unit,
@@ -261,10 +265,13 @@ fun ProductionScreen(
                 items(filtered, key = { it.id }) { batch ->
                     ProductionBatchCard(
                         batch = batch,
+                        linkedDeliveries = deliveriesByBatchId[batch.id].orEmpty(),
+                        activeDateKey = activeDateKey,
                         prevDue = customerPrevDueMap[batch.id],
                         showPrevDueOption = showPrevDueOption,
                         showDateBadge = showDateBadge,
                         onEdit = { onEditBatch(batch) },
+                        onLogRun = { onLogProductionRun(batch) },
                         onStep = { delta -> onStepBatch(batch, delta) },
                         onSubmitToDelivery = { onSubmitToDelivery(batch) },
                         onDeleteRequest = { batchPendingDelete = batch }
@@ -330,10 +337,13 @@ private val DeepSwitchThumb = Color(0xFF060B1E)
 @Composable
 private fun ProductionBatchCard(
     batch: ProductionBatch,
+    linkedDeliveries: List<DeliveryRecord>,
+    activeDateKey: String,
     prevDue: CustomerProductionDueSummary?,
     showPrevDueOption: Boolean,
     showDateBadge: Boolean,
     onEdit: () -> Unit,
+    onLogRun: () -> Unit,
     onStep: (Double) -> Unit,
     onSubmitToDelivery: () -> Unit,
     onDeleteRequest: () -> Unit
@@ -341,7 +351,18 @@ private fun ProductionBatchCard(
     val (bg, fg) = productionStatusColors(batch.productionStatus)
     val percent = (batch.progressFraction * 100).toInt()
     val producedPrice = ProductionPriceCalculator.calculate(batch, batch.producedQty, batch.items)
+    val sortedDeliveries = remember(linkedDeliveries) {
+        linkedDeliveries.sortedWith(
+            compareBy<DeliveryRecord> { it.dispatchNumber }
+                .thenBy { it.dateKey }
+                .thenBy { it.id }
+        )
+    }
+    val todayProducedQty = remember(batch, activeDateKey) {
+        batch.producedQtyOnDate(activeDateKey)
+    }
     var expandPrevDue by remember(batch.id) { mutableStateOf(false) }
+    var expandRunDispatchHistory by remember(batch.id) { mutableStateOf(false) }
 
     GlassNeonCard(
         cornerRadius = 20.dp,
@@ -426,8 +447,11 @@ private fun ProductionBatchCard(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Order: ${batch.customerName}" +
-                                    if (batch.customerPhone.isNotBlank()) " • ${batch.customerPhone}" else "",
+                                text = buildString {
+                                    append("Order: ${batch.customerName}")
+                                    if (batch.customerPhone.isNotBlank()) append(" • ${batch.customerPhone}")
+                                    if (batch.isLinkedToOrder) append(" • Inv #${batch.orderId.takeLast(5).uppercase()}")
+                                },
                                 style = MaterialTheme.typography.labelLarge,
                                 color = TextIcePrimary,
                                 maxLines = 1,
@@ -662,6 +686,112 @@ private fun ProductionBatchCard(
                 }
             }
 
+            // Order Invoice Progress Ledger: Total Order, Today Produced, Prev Delivered (+ dates), Order Due
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = CosmicNavySurface.copy(alpha = 0.82f),
+                border = BorderStroke(0.9.dp, NeonCyan.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("production_order_ledger_${batch.id}")
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Total Order",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextNebulaMuted
+                            )
+                            Text(
+                                text = "${DateKeyUtils.formatQty(batch.targetQty)} ${batch.unit}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = TextIcePrimary
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Today Prod (${DateKeyUtils.formatDisplay(activeDateKey)})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextNebulaMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${DateKeyUtils.formatQty(todayProducedQty)} ${batch.unit}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = NeonCyan
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Prev Delivered",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextNebulaMuted
+                            )
+                            Text(
+                                text = "${DateKeyUtils.formatQty(batch.deliveredQty)} ${batch.unit}" +
+                                    if (sortedDeliveries.isNotEmpty()) " (${sortedDeliveries.size}x)" else "",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = NeonEmerald
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Remaining Due",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextNebulaMuted
+                            )
+                            Text(
+                                text = if (batch.orderRemainingDueQty > 0.0) {
+                                    "${DateKeyUtils.formatQty(batch.orderRemainingDueQty)} ${batch.unit}"
+                                } else {
+                                    "0 ${batch.unit} (Done)"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = if (batch.orderRemainingDueQty > 0.0) PrestigeGold else NeonEmerald
+                            )
+                        }
+                    }
+                    if (sortedDeliveries.isNotEmpty()) {
+                        HorizontalDivider(color = GlassNavyElevated)
+                        val dispatchTimeline = sortedDeliveries.joinToString(" • ") { deliv ->
+                            val q = if (deliv.totalDispatchedQty > 0.0) {
+                                "${DateKeyUtils.formatQty(deliv.totalDispatchedQty)} ${batch.unit}"
+                            } else {
+                                "${deliv.items.sumOf { it.qty }.let { DateKeyUtils.formatQty(it) }} ${batch.unit}"
+                            }
+                            "${DateKeyUtils.formatDisplay(deliv.dateKey)}: $q"
+                        }
+                        Text(
+                            text = "Prev Deliveries: $dispatchTimeline",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFamily,
+                            color = NeonEmerald
+                        )
+                    }
+                }
+            }
+
             if (batch.items.isNotEmpty()) {
                 Surface(
                     shape = MaterialTheme.shapes.small,
@@ -671,34 +801,89 @@ private fun ProductionBatchCard(
                 ) {
                     Column(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         batch.items.forEachIndexed { idx, line ->
-                            Row(
+                            val itemMeta = listOfNotNull(
+                                line.itemSize.takeIf { it.isNotBlank() },
+                                line.brandType.takeIf { it.isNotBlank() }
+                            ).joinToString(" • ")
+                            val metaSuffix = if (itemMeta.isNotBlank()) " ($itemMeta)" else ""
+                            val itemTodayProd = batch.producedQtyForItemOnDate(line.itemName, activeDateKey)
+                            val itemDeliveryDates = sortedDeliveries.mapNotNull { deliv ->
+                                val matchedQty = deliv.items
+                                    .filter { it.itemName.trim().equals(line.itemName.trim(), ignoreCase = true) }
+                                    .sumOf { it.qty }
+                                val effectiveItemQty = when {
+                                    matchedQty > 0.0 -> matchedQty
+                                    deliv.items.isEmpty() && batch.items.size == 1 && deliv.totalDispatchedQty > 0.0 ->
+                                        deliv.totalDispatchedQty
+                                    else -> 0.0
+                                }
+                                if (effectiveItemQty > 0.0) {
+                                    "${DateKeyUtils.formatDisplay(deliv.dateKey)}: ${DateKeyUtils.formatQty(effectiveItemQty)}"
+                                } else null
+                            }
+
+                            Column(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                val itemMeta = listOfNotNull(
-                                    line.itemSize.takeIf { it.isNotBlank() },
-                                    line.brandType.takeIf { it.isNotBlank() }
-                                ).joinToString(" • ")
-                                val metaSuffix = if (itemMeta.isNotBlank()) " ($itemMeta)" else ""
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${idx + 1}. ${line.itemName}$metaSuffix",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = TextIcePrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (line.orderRemainingDueQty > 0.0) {
+                                            "Due: ${DateKeyUtils.formatQty(line.orderRemainingDueQty)} ${line.unit}"
+                                        } else {
+                                            "Delivered"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (line.orderRemainingDueQty > 0.0) PrestigeGold else NeonEmerald
+                                    )
+                                }
                                 Text(
-                                    text = "${idx + 1}. ${line.itemName}$metaSuffix",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Medium,
-                                    color = TextIcePrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    text = "${DateKeyUtils.formatQty(line.producedQty)} / ${DateKeyUtils.formatQty(line.targetQty)} ${line.unit}",
-                                    style = MaterialTheme.typography.labelMedium,
+                                    text = "Order: ${DateKeyUtils.formatQty(line.targetQty)} • Today Prod: ${DateKeyUtils.formatQty(itemTodayProd)} • Total Prod: ${DateKeyUtils.formatQty(line.producedQty)} ${line.unit}",
+                                    style = MaterialTheme.typography.labelSmall,
                                     fontFamily = JetBrainsMonoFamily,
                                     color = NeonCyan
                                 )
+                                if (line.deliveredQty > 0.0 || itemDeliveryDates.isNotEmpty()) {
+                                    val datesSuffix = if (itemDeliveryDates.isNotEmpty()) {
+                                        " (${itemDeliveryDates.joinToString(", ")})"
+                                    } else ""
+                                    Text(
+                                        text = "Prev Deliv: ${DateKeyUtils.formatQty(line.deliveredQty)} ${line.unit}$datesSuffix",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = NeonEmerald
+                                    )
+                                }
+                                if (line.readyToDeliverQty > 0.0) {
+                                    Text(
+                                        text = "Ready to Deliver: ${DateKeyUtils.formatQty(line.readyToDeliverQty)} ${line.unit}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = TextIcePrimary
+                                    )
+                                }
+                            }
+                            if (idx < batch.items.lastIndex) {
+                                HorizontalDivider(color = GlassNavyElevated.copy(alpha = 0.6f))
                             }
                         }
                     }
@@ -718,6 +903,15 @@ private fun ProductionBatchCard(
                         fontWeight = FontWeight.Bold,
                         color = NeonCyan
                     )
+                    if (batch.deliveredQty > 0.0 || linkedDeliveries.isNotEmpty() || batch.productionRuns.isNotEmpty()) {
+                        val dispatchCount = maxOf(linkedDeliveries.size, batch.deliveryCount)
+                        Text(
+                            text = "Runs: ${batch.productionRuns.size} • Dispatched: ${DateKeyUtils.formatQty(batch.deliveredQty)} ${batch.unit} (${dispatchCount}x) • Ready: ${DateKeyUtils.formatQty(batch.readyToDeliverQty)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFamily,
+                            color = NeonEmerald
+                        )
+                    }
                     if (producedPrice.producedValue > 0.0) {
                         Text(
                             text = "Produced Value: ${DateKeyUtils.formatCurrency(producedPrice.producedValue)}",
@@ -731,8 +925,13 @@ private fun ProductionBatchCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (batch.isSubmittedToDelivery) {
-                        StatusBadge("Sent to Delivery", StatusSuccessBg, StatusSuccessFg)
+                    val dispatchCount = maxOf(linkedDeliveries.size, batch.deliveryCount)
+                    if (dispatchCount > 0) {
+                        StatusBadge(
+                            label = if (dispatchCount > 1) "${dispatchCount}x Dispatched" else "Sent to Delivery",
+                            bgColor = StatusSuccessBg,
+                            fgColor = StatusSuccessFg
+                        )
                     }
                     Text(
                         text = "$percent%",
@@ -752,6 +951,87 @@ private fun ProductionBatchCard(
                 color = NeonCyan,
                 trackColor = GlassNavyElevated
             )
+
+            if (batch.productionRuns.isNotEmpty() || linkedDeliveries.isNotEmpty()) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = CosmicNavySurface.copy(alpha = 0.72f),
+                    border = BorderStroke(0.8.dp, NeonCyan.copy(0.28f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "History: ${batch.productionRuns.size} Run(s) • ${linkedDeliveries.size} Dispatch(es)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = NeonCyan,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = { expandRunDispatchHistory = !expandRunDispatchHistory },
+                                modifier = Modifier.testTag("toggle_prod_history_${batch.id}")
+                            ) {
+                                Icon(
+                                    imageVector = if (expandRunDispatchHistory) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                    contentDescription = if (expandRunDispatchHistory) "Hide runs and dispatches" else "Show runs and dispatches",
+                                    tint = NeonCyan,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        AnimatedVisibility(visible = expandRunDispatchHistory) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (batch.productionRuns.isNotEmpty()) {
+                                    HorizontalDivider(color = GlassNavyElevated)
+                                    Text(
+                                        text = "Production Runs",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = PrestigeGold
+                                    )
+                                    batch.productionRuns.reversed().take(10).forEachIndexed { rIdx, run ->
+                                        val runNo = batch.productionRuns.size - rIdx
+                                        Text(
+                                            text = "Run #$runNo • ${run.runDate} • +${DateKeyUtils.formatQty(run.qty)} ${run.unit} ${run.itemName}" +
+                                                if (run.shiftOrLine.isNotBlank()) " (${run.shiftOrLine})" else "",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextIcePrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                if (linkedDeliveries.isNotEmpty()) {
+                                    HorizontalDivider(color = GlassNavyElevated)
+                                    Text(
+                                        text = "Delivery Dispatches",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = NeonEmerald
+                                    )
+                                    linkedDeliveries.sortedBy { it.dispatchNumber }.forEach { deliv ->
+                                        val qtyPart = if (deliv.totalDispatchedQty > 0.0) {
+                                            "${DateKeyUtils.formatQty(deliv.totalDispatchedQty)} ${batch.unit} • "
+                                        } else ""
+                                        Text(
+                                            text = "Dispatch #${deliv.dispatchNumber} • ${deliv.dateKey} • $qtyPart${DateKeyUtils.formatCurrency(deliv.effectiveDeliveryAmount)} • ${deliv.deliveryStatus.label}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextIcePrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             if (batch.shiftOrLine.isNotBlank() || batch.supervisor.isNotBlank()) {
                 Row(
@@ -810,7 +1090,23 @@ private fun ProductionBatchCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    FilledTonalButton(
+                        onClick = onLogRun,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = NeonCyan.copy(0.20f),
+                            contentColor = NeonCyan
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("add_production_run_${batch.id}")
+                    ) {
+                        Text("+ Add Run")
+                    }
                     OutlinedButton(
                         onClick = { onStep(-1.0) },
                         enabled = batch.producedQty > 0.0,
@@ -858,14 +1154,20 @@ private fun ProductionBatchCard(
                 }
             }
 
-            FuturisticGradientButton(
-                text = if (batch.isSubmittedToDelivery) {
-                    "Update Delivery (${DateKeyUtils.formatQty(batch.producedQty)} ${batch.unit})"
-                } else {
+            val nextDispatchNum = maxOf(linkedDeliveries.size, batch.deliveryCount) + 1
+            val readyQty = batch.readyToDeliverQty
+            val dispatchBtnText = when {
+                readyQty > 0.0 && batch.isSubmittedToDelivery ->
+                    "Dispatch Ready (${DateKeyUtils.formatQty(readyQty)} ${batch.unit}) • #$nextDispatchNum"
+                batch.isSubmittedToDelivery ->
+                    "New Dispatch (#$nextDispatchNum) / Edit"
+                else ->
                     "Submit Produced Qty to Delivery"
-                },
-                icon = if (batch.isSubmittedToDelivery) Icons.Outlined.CheckCircle else Icons.Outlined.LocalShipping,
-                gradientColors = if (batch.isSubmittedToDelivery) {
+            }
+            FuturisticGradientButton(
+                text = dispatchBtnText,
+                icon = if (batch.isSubmittedToDelivery && readyQty <= 0.0) Icons.Outlined.CheckCircle else Icons.Outlined.LocalShipping,
+                gradientColors = if (batch.isSubmittedToDelivery && readyQty <= 0.0) {
                     listOf(NeonEmerald, NeonCyan)
                 } else {
                     listOf(NeonBlue, CyberPurple, NeonCyan)

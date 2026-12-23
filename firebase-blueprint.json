@@ -240,7 +240,15 @@
         },
         "deliveryId": {
           "type": "string",
-          "description": "Linked DeliveryRecord document ID created when submitted."
+          "description": "Latest linked DeliveryRecord document ID created when submitted."
+        },
+        "deliveryIds": {
+          "type": "array",
+          "description": "List of all DeliveryRecord document IDs dispatched from this production batch."
+        },
+        "deliveredQty": {
+          "type": "number",
+          "description": "Total cumulative quantity dispatched across all deliveries for this batch."
         },
         "productName": {
           "type": "string",
@@ -248,7 +256,11 @@
         },
         "items": {
           "type": "array",
-          "description": "Bounded list of item production targets, size, brandType, produced counts, and unit prices."
+          "description": "Bounded list of item production targets, size, brandType, produced counts, delivered counts, and unit prices."
+        },
+        "productionRuns": {
+          "type": "array",
+          "description": "Chronological production run entries (runDate, itemName, qty, shiftOrLine, supervisor, notes) when an item is produced in multiple runs."
         },
         "batchCode": {
           "type": "string",
@@ -338,6 +350,18 @@
           "type": "string",
           "description": "Linked ProductionBatch document ID."
         },
+        "dispatchNumber": {
+          "type": "integer",
+          "description": "1-based dispatch round number when a batch/item is delivered multiple times."
+        },
+        "totalDispatchedQty": {
+          "type": "number",
+          "description": "Total item quantity included in this delivery dispatch."
+        },
+        "items": {
+          "type": "array",
+          "description": "Line items and quantities dispatched in this delivery round."
+        },
         "customerName": {
           "type": "string",
           "description": "Recipient customer name."
@@ -377,7 +401,7 @@
         },
         "courierSlipNo": {
           "type": "string",
-          "description": "Courier receipt slip or tracking number."
+          "description": "Courier challan, invoice, or slip number."
         },
         "conditionEnabled": {
           "type": "boolean",
@@ -386,6 +410,14 @@
         "conditionAmount": {
           "type": "number",
           "description": "Condition amount when conditionEnabled is true."
+        },
+        "conditionReceived": {
+          "type": "boolean",
+          "description": "Whether the condition payment has been received."
+        },
+        "conditionReceivedDate": {
+          "type": "string",
+          "description": "Date (YYYY-MM-DD) when the condition payment was received."
         },
         "deliveryAmount": {
           "type": "number",

@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Payments
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -44,6 +45,7 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -55,6 +57,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.model.CustomerOrder
 import com.example.data.model.DateKeyUtils
+import com.example.data.model.DeliveryRecord
 import com.example.data.model.PaymentStatus
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.paymentStatusColors
@@ -71,6 +74,7 @@ import com.example.ui.theme.TextNebulaMuted
 
 val PAYMENT_METHODS = listOf(
     "Cash",
+    "Courier Condition",
     "bKash",
     "Nagad",
     "Rocket",
@@ -84,6 +88,7 @@ val PAYMENT_METHODS = listOf(
 @Composable
 fun CollectPaymentSheet(
     order: CustomerOrder,
+    pendingConditionDeliveries: List<DeliveryRecord> = emptyList(),
     collectorSuggestions: List<String> = emptyList(),
     isSaving: Boolean,
     saveError: String? = null,
@@ -93,7 +98,8 @@ fun CollectPaymentSheet(
         paidDate: String,
         paymentMethod: String,
         collectedBy: String,
-        referenceNote: String
+        referenceNote: String,
+        markConditionDeliveryIds: List<String>
     ) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -105,16 +111,35 @@ fun CollectPaymentSheet(
     var paidDateKey by remember(order.id) {
         mutableStateOf(DateKeyUtils.todayKey())
     }
-    var selectedMethod by remember(order.id) {
+    var selectedMethod by remember(order.id, pendingConditionDeliveries) {
         mutableStateOf(
-            order.lastPaymentMethod.takeIf { it in PAYMENT_METHODS } ?: "Cash"
+            when {
+                pendingConditionDeliveries.isNotEmpty() -> "Courier Condition"
+                order.lastPaymentMethod in PAYMENT_METHODS -> order.lastPaymentMethod
+                else -> "Cash"
+            }
         )
+    }
+    val selectedConditionIds = remember(order.id, pendingConditionDeliveries) {
+        mutableStateListOf<String>().apply {
+            if (pendingConditionDeliveries.isNotEmpty()) {
+                addAll(pendingConditionDeliveries.map { it.id })
+            }
+        }
     }
     var customMethodText by remember(order.id) { mutableStateOf("") }
     var collectedBy by remember(order.id) {
         mutableStateOf(order.lastCollectedBy.trim().take(80))
     }
-    var referenceNote by remember(order.id) { mutableStateOf("") }
+    var referenceNote by remember(order.id, pendingConditionDeliveries) {
+        val defaultChallan = pendingConditionDeliveries.firstOrNull()?.let { d ->
+            listOfNotNull(
+                d.courierName.takeIf { it.isNotBlank() },
+                d.courierSlipNo.takeIf { it.isNotBlank() }?.let { "Challan #$it" }
+            ).joinToString(" • ")
+        }.orEmpty()
+        mutableStateOf(defaultChallan)
+    }
     var showDatePicker by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
 
@@ -436,13 +461,69 @@ fun CollectPaymentSheet(
             OutlinedTextField(
                 value = referenceNote,
                 onValueChange = { referenceNote = it },
-                label = { Text("TrxID / Reference / Note (Optional)") },
-                placeholder = { Text("e.g., TrxID AB12CD34 or Cheque #1042") },
+                label = { Text("TrxID / Challan / Reference Note (Optional)") },
+                placeholder = { Text("e.g., TrxID AB12CD34 or Challan #CN-102") },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("payment_reference_note_input")
             )
+
+            if (pendingConditionDeliveries.isNotEmpty()) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = PrestigeGold.copy(alpha = 0.1f),
+                    border = BorderStroke(1.dp, PrestigeGold.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Mark Condition Money Received (${DateKeyUtils.formatDisplay(paidDateKey)})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = PrestigeGold
+                        )
+                        pendingConditionDeliveries.forEach { deliv ->
+                            val isChecked = deliv.id in selectedConditionIds
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        if (isChecked) selectedConditionIds.remove(deliv.id)
+                                        else selectedConditionIds.add(deliv.id)
+                                    },
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = isChecked,
+                                    onCheckedChange = { checked ->
+                                        if (checked && deliv.id !in selectedConditionIds) {
+                                            selectedConditionIds.add(deliv.id)
+                                        } else if (!checked) {
+                                            selectedConditionIds.remove(deliv.id)
+                                        }
+                                    }
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = deliv.conditionCourierSummary.ifBlank { "Condition Delivery #${deliv.dispatchNumber}" },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextIcePrimary
+                                    )
+                                    Text(
+                                        text = "Dispatch #${deliv.dispatchNumber} (${deliv.dateKey}) • Condition: ${DateKeyUtils.formatCurrency(deliv.conditionAmount)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = PrestigeGold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             // Live Result Preview
             Surface(
@@ -546,7 +627,8 @@ fun CollectPaymentSheet(
                                     paidDateKey,
                                     resolvedMethod,
                                     collectedBy.trim(),
-                                    referenceNote.trim()
+                                    referenceNote.trim(),
+                                    selectedConditionIds.toList()
                                 )
                             }
                         }

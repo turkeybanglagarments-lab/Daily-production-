@@ -154,6 +154,8 @@ service cloud.firestore {
              (!('orderTotalAmount' in data) || (data.orderTotalAmount is number && data.orderTotalAmount >= 0 && data.orderTotalAmount <= 100000000)) &&
              (!('orderPaidAmount' in data) || (data.orderPaidAmount is number && data.orderPaidAmount >= 0 && data.orderPaidAmount <= 100000000)) &&
              (!('deliveryId' in data) || (data.deliveryId is string && data.deliveryId.size() <= 128)) &&
+             (!('deliveryIds' in data) || (data.deliveryIds is list && data.deliveryIds.size() <= 100)) &&
+             (!('deliveredQty' in data) || (data.deliveredQty is number && data.deliveredQty >= 0 && data.deliveredQty <= 1000000)) &&
              data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 100 &&
              (!('items' in data) || (
                data.items is list &&
@@ -164,7 +166,22 @@ service cloud.firestore {
                  data.items[0].itemName.size() >= 1 &&
                  data.items[0].itemName.size() <= 100 &&
                  (!('itemSize' in data.items[0]) || (data.items[0].itemSize is string && data.items[0].itemSize.size() <= 60)) &&
-                 (!('brandType' in data.items[0]) || data.items[0].brandType in ['', 'Branded', 'Non Branded'])
+                 (!('brandType' in data.items[0]) || data.items[0].brandType in ['', 'Branded', 'Non Branded']) &&
+                 (!('deliveredQty' in data.items[0]) || (data.items[0].deliveredQty is number && data.items[0].deliveredQty >= 0 && data.items[0].deliveredQty <= 1000000))
+               ))
+             )) &&
+             (!('productionRuns' in data) || (
+               data.productionRuns is list &&
+               data.productionRuns.size() <= 100 &&
+               (data.productionRuns.size() == 0 || (
+                 data.productionRuns[0] is map &&
+                 isValidDateKey(data.productionRuns[0].runDate) &&
+                 data.productionRuns[0].itemName is string &&
+                 data.productionRuns[0].itemName.size() >= 1 &&
+                 data.productionRuns[0].itemName.size() <= 100 &&
+                 data.productionRuns[0].qty is number &&
+                 data.productionRuns[0].qty > 0 &&
+                 data.productionRuns[0].qty <= 1000000
                ))
              )) &&
              data.batchCode is string && data.batchCode.size() <= 40 &&
@@ -184,6 +201,21 @@ service cloud.firestore {
              isValidDateKey(data.dateKey) &&
              data.orderId is string && data.orderId.size() <= 128 &&
              (!('productionId' in data) || (data.productionId is string && data.productionId.size() <= 128)) &&
+             (!('dispatchNumber' in data) || (data.dispatchNumber is int && data.dispatchNumber >= 1 && data.dispatchNumber <= 1000)) &&
+             (!('totalDispatchedQty' in data) || (data.totalDispatchedQty is number && data.totalDispatchedQty >= 0 && data.totalDispatchedQty <= 1000000)) &&
+             (!('items' in data) || (
+               data.items is list &&
+               data.items.size() <= 50 &&
+               (data.items.size() == 0 || (
+                 data.items[0] is map &&
+                 data.items[0].itemName is string &&
+                 data.items[0].itemName.size() >= 1 &&
+                 data.items[0].itemName.size() <= 100 &&
+                 data.items[0].qty is number &&
+                 data.items[0].qty >= 0 &&
+                 data.items[0].qty <= 1000000
+               ))
+             )) &&
              data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 80 &&
              data.customerPhone is string && data.customerPhone.size() <= 30 &&
              data.deliveryAddress is string && data.deliveryAddress.size() <= 200 &&
@@ -196,6 +228,8 @@ service cloud.firestore {
              (!('courierSlipNo' in data) || (data.courierSlipNo is string && data.courierSlipNo.size() <= 60)) &&
              (!('conditionEnabled' in data) || data.conditionEnabled is bool) &&
              (!('conditionAmount' in data) || (data.conditionAmount is number && data.conditionAmount >= 0 && data.conditionAmount <= 100000000)) &&
+             (!('conditionReceived' in data) || data.conditionReceived is bool) &&
+             (!('conditionReceivedDate' in data) || data.conditionReceivedDate == '' || isValidDateKey(data.conditionReceivedDate)) &&
              (!('deliveryAmount' in data) || (data.deliveryAmount is number && data.deliveryAmount >= 0 && data.deliveryAmount <= 100000000)) &&
              data.codAmount is number && data.codAmount >= 0 && data.codAmount <= 100000000 &&
              data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 1000000 &&
@@ -395,7 +429,8 @@ service cloud.firestore {
                            'userId', 'dateKey', 'orderId', 'customerName', 'customerPhone',
                            'deliveryAddress', 'estimatedDeliveryDate', 'urgentDelivery', 'deliveryWithinDays',
                            'codAmount', 'unitPrice',
-                           'orderTotalAmount', 'orderPaidAmount', 'deliveryId', 'productName', 'items',
+                           'orderTotalAmount', 'orderPaidAmount', 'deliveryId', 'deliveryIds', 'deliveredQty',
+                           'productName', 'items', 'productionRuns',
                            'batchCode', 'targetQty', 'producedQty', 'unit', 'shiftOrLine',
                            'supervisor', 'rawMaterialNotes', 'status', 'createdAt', 'updatedAt'
                          ]) &&
@@ -407,9 +442,10 @@ service cloud.firestore {
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
                          (
-                           // Action: Update production progress / submit to delivery
+                           // Action: Update production progress / add run / submit to delivery
                            (incoming().diff(existing()).affectedKeys().hasOnly([
-                             'producedQty', 'items', 'status', 'deliveryId',
+                             'producedQty', 'deliveredQty', 'items', 'productionRuns',
+                             'status', 'deliveryId', 'deliveryIds',
                              'customerName', 'customerPhone', 'deliveryAddress', 'updatedAt'
                            ])) ||
                            // Action: Sync payment collection due & advance from order due collection
@@ -421,7 +457,8 @@ service cloud.firestore {
                              'dateKey', 'orderId', 'customerName', 'customerPhone',
                              'deliveryAddress', 'estimatedDeliveryDate', 'urgentDelivery', 'deliveryWithinDays',
                              'codAmount', 'unitPrice',
-                             'orderTotalAmount', 'orderPaidAmount', 'deliveryId', 'productName', 'items',
+                             'orderTotalAmount', 'orderPaidAmount', 'deliveryId', 'deliveryIds', 'deliveredQty',
+                             'productName', 'items', 'productionRuns',
                              'batchCode', 'targetQty', 'producedQty', 'unit', 'shiftOrLine',
                              'supervisor', 'rawMaterialNotes', 'status', 'updatedAt'
                            ]))
@@ -443,11 +480,13 @@ service cloud.firestore {
                            'notes', 'status', 'createdAt', 'updatedAt'
                          ]) &&
                          incoming().keys().hasOnly([
-                           'userId', 'dateKey', 'orderId', 'productionId', 'customerName',
-                           'customerPhone', 'deliveryAddress', 'itemsSummary',
+                           'userId', 'dateKey', 'orderId', 'productionId',
+                           'dispatchNumber', 'totalDispatchedQty', 'items',
+                           'customerName', 'customerPhone', 'deliveryAddress', 'itemsSummary',
                            'deliveryMedia', 'driverName', 'vehicleNote',
                            'courierName', 'courierBranch', 'courierSlipNo',
-                           'conditionEnabled', 'conditionAmount', 'deliveryAmount',
+                           'conditionEnabled', 'conditionAmount', 'conditionReceived', 'conditionReceivedDate',
+                           'deliveryAmount',
                            'codAmount', 'deliveryFee', 'notes', 'status',
                            'createdAt', 'updatedAt'
                          ]) &&
@@ -463,12 +502,19 @@ service cloud.firestore {
                            (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt'])) ||
                            // Action: Sync COD balance after due payment collection
                            (incoming().diff(existing()).affectedKeys().hasOnly(['codAmount', 'updatedAt'])) ||
+                           // Action: Mark condition money received date (and optional COD sync)
+                           (incoming().diff(existing()).affectedKeys().hasOnly([
+                             'conditionReceived', 'conditionReceivedDate', 'codAmount', 'updatedAt'
+                           ])) ||
                            // Action: Full delivery record edit or sync from production submit
                            (incoming().diff(existing()).affectedKeys().hasOnly([
-                             'dateKey', 'orderId', 'productionId', 'customerName', 'customerPhone',
+                             'dateKey', 'orderId', 'productionId',
+                             'dispatchNumber', 'totalDispatchedQty', 'items',
+                             'customerName', 'customerPhone',
                              'deliveryAddress', 'itemsSummary', 'deliveryMedia', 'driverName', 'vehicleNote',
                              'courierName', 'courierBranch', 'courierSlipNo',
-                             'conditionEnabled', 'conditionAmount', 'deliveryAmount',
+                             'conditionEnabled', 'conditionAmount', 'conditionReceived', 'conditionReceivedDate',
+                             'deliveryAmount',
                              'codAmount', 'deliveryFee', 'notes', 'status', 'updatedAt'
                            ]))
                          );

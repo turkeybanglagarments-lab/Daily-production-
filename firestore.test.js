@@ -213,6 +213,8 @@ function validDeliveryPayload(uid, overrides = {}) {
     courierSlipNo: "CN-99201",
     conditionEnabled: true,
     conditionAmount: 1400,
+    conditionReceived: false,
+    conditionReceivedDate: "",
     deliveryAmount: 2400,
     codAmount: 1400,
     deliveryFee: 150,
@@ -678,6 +680,22 @@ test("Owner production-to-delivery CRUD with Rider/Courier/Condition succeeds; i
   );
   await assertSucceeds(
     delivRef.update({
+      conditionReceived: true,
+      conditionReceivedDate: "2026-12-22",
+      codAmount: 0,
+      updatedAt: new Date(Date.now() - 505),
+    })
+  );
+  await assertFails(
+    delivRef.update({
+      conditionReceived: true,
+      conditionReceivedDate: "22-12-2026",
+      codAmount: 0,
+      updatedAt: new Date(Date.now() - 502),
+    })
+  );
+  await assertSucceeds(
+    delivRef.update({
       deliveryMedia: "RIDER",
       driverName: "Sajid",
       vehicleNote: "Van #03",
@@ -686,6 +704,8 @@ test("Owner production-to-delivery CRUD with Rider/Courier/Condition succeeds; i
       courierSlipNo: "",
       conditionEnabled: false,
       conditionAmount: 0,
+      conditionReceived: false,
+      conditionReceivedDate: "",
       status: "DELIVERED",
       notes: "Signed by manager",
       updatedAt: new Date(Date.now() - 500),
@@ -695,5 +715,184 @@ test("Owner production-to-delivery CRUD with Rider/Courier/Condition succeeds; i
     aliceDb.doc(`users/${ALICE_UID}/deliveries/deliv_bad`).set(
       validDeliveryPayload(ALICE_UID, { deliveryMedia: "DRONE" })
     )
+  );
+});
+
+test("Multiple production runs and multiple partial deliveries per item succeed and reject invalid bounds", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const prodRef = aliceDb.doc(`users/${ALICE_UID}/productions/prod_multi`);
+  const deliv1Ref = aliceDb.doc(`users/${ALICE_UID}/deliveries/deliv_round_1`);
+  const deliv2Ref = aliceDb.doc(`users/${ALICE_UID}/deliveries/deliv_round_2`);
+
+  await assertSucceeds(prodRef.set(validProductionPayload(ALICE_UID, {
+    targetQty: 100,
+    producedQty: 0,
+    deliveredQty: 0,
+    deliveryIds: [],
+    productionRuns: [],
+    items: [
+      {
+        itemName: "Artisan Bakery Box",
+        itemSize: "12x12",
+        brandType: "Branded",
+        targetQty: 100,
+        producedQty: 0,
+        deliveredQty: 0,
+        unit: "box",
+        unitPrice: 120,
+      },
+    ],
+  })));
+
+  // Log production run #1 (40 box) and dispatch #1 (40 box)
+  await assertSucceeds(
+    prodRef.update({
+      producedQty: 40,
+      deliveredQty: 40,
+      status: "IN_PROGRESS",
+      deliveryId: "deliv_round_1",
+      deliveryIds: ["deliv_round_1"],
+      items: [
+        {
+          itemName: "Artisan Bakery Box",
+          itemSize: "12x12",
+          brandType: "Branded",
+          targetQty: 100,
+          producedQty: 40,
+          deliveredQty: 40,
+          unit: "box",
+          unitPrice: 120,
+        },
+      ],
+      productionRuns: [
+        {
+          runDate: "2026-12-20",
+          itemName: "Artisan Bakery Box",
+          itemSize: "12x12",
+          brandType: "Branded",
+          qty: 40,
+          unit: "box",
+          shiftOrLine: "Morning",
+          supervisor: "Kamal",
+          notes: "Round 1",
+        },
+      ],
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  await assertSucceeds(
+    deliv1Ref.set(
+      validDeliveryPayload(ALICE_UID, {
+        dateKey: "2026-12-20",
+        productionId: "prod_multi",
+        dispatchNumber: 1,
+        totalDispatchedQty: 40,
+        items: [
+          {
+            itemName: "Artisan Bakery Box",
+            itemSize: "12x12",
+            brandType: "Branded",
+            qty: 40,
+            unit: "box",
+            unitPrice: 120,
+          },
+        ],
+        itemsSummary: "40 box Artisan Bakery Box",
+        deliveryAmount: 4800,
+        status: "DELIVERED",
+      })
+    )
+  );
+
+  // Log production run #2 (35 box) and dispatch #2 (35 box)
+  await assertSucceeds(
+    prodRef.update({
+      producedQty: 75,
+      deliveredQty: 75,
+      status: "IN_PROGRESS",
+      deliveryId: "deliv_round_2",
+      deliveryIds: ["deliv_round_1", "deliv_round_2"],
+      items: [
+        {
+          itemName: "Artisan Bakery Box",
+          itemSize: "12x12",
+          brandType: "Branded",
+          targetQty: 100,
+          producedQty: 75,
+          deliveredQty: 75,
+          unit: "box",
+          unitPrice: 120,
+        },
+      ],
+      productionRuns: [
+        {
+          runDate: "2026-12-20",
+          itemName: "Artisan Bakery Box",
+          itemSize: "12x12",
+          brandType: "Branded",
+          qty: 40,
+          unit: "box",
+          shiftOrLine: "Morning",
+          supervisor: "Kamal",
+          notes: "Round 1",
+        },
+        {
+          runDate: "2026-12-22",
+          itemName: "Artisan Bakery Box",
+          itemSize: "12x12",
+          brandType: "Branded",
+          qty: 35,
+          unit: "box",
+          shiftOrLine: "Evening",
+          supervisor: "Rahim",
+          notes: "Round 2",
+        },
+      ],
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  await assertSucceeds(
+    deliv2Ref.set(
+      validDeliveryPayload(ALICE_UID, {
+        dateKey: "2026-12-22",
+        productionId: "prod_multi",
+        dispatchNumber: 2,
+        totalDispatchedQty: 35,
+        items: [
+          {
+            itemName: "Artisan Bakery Box",
+            itemSize: "12x12",
+            brandType: "Branded",
+            qty: 35,
+            unit: "box",
+            unitPrice: 120,
+          },
+        ],
+        itemsSummary: "35 box Artisan Bakery Box",
+        deliveryAmount: 4200,
+        status: "OUT_FOR_DELIVERY",
+      })
+    )
+  );
+
+  // Invalid dispatchNumber (< 1) and invalid runDate format must fail
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/deliveries/deliv_bad_dispatch`).set(
+      validDeliveryPayload(ALICE_UID, { dispatchNumber: 0 })
+    )
+  );
+  await assertFails(
+    prodRef.update({
+      productionRuns: [
+        {
+          runDate: "22-12-2026",
+          itemName: "Artisan Bakery Box",
+          qty: 10,
+        },
+      ],
+      updatedAt: new Date(Date.now() - 100),
+    })
   );
 });
