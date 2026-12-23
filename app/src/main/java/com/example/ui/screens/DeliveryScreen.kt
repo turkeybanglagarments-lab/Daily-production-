@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -102,12 +103,29 @@ fun DeliveryScreen(
     modifier: Modifier = Modifier
 ) {
     var statusFilter by remember { mutableStateOf<DeliveryStatus?>(null) }
+    var filterNeedsDetails by remember { mutableStateOf(false) }
     var deliveryPendingDelete by remember { mutableStateOf<DeliveryRecord?>(null) }
     var deliveryPendingConditionReceipt by remember { mutableStateOf<DeliveryRecord?>(null) }
 
-    val filtered = remember(deliveries, statusFilter) {
-        if (statusFilter == null) deliveries else deliveries.filter { it.deliveryStatus == statusFilter }
+    fun needsFullDetails(d: DeliveryRecord): Boolean {
+        val missingCourier = (d.mediaType == DeliveryMedia.COURIER || d.conditionEnabled) &&
+            (d.courierName.isBlank() || (d.conditionEnabled && d.conditionAmount <= 0.0))
+        val missingRider = d.mediaType == DeliveryMedia.RIDER && d.driverName.isBlank()
+        return missingCourier || missingRider
     }
+
+    val needsDetailsCount = remember(deliveries) { deliveries.count(::needsFullDetails) }
+
+    val filtered = remember(deliveries, statusFilter, filterNeedsDetails) {
+        deliveries.filter { d ->
+            val statusOk = statusFilter == null || d.deliveryStatus == statusFilter
+            val detailsOk = !filterNeedsDetails || needsFullDetails(d)
+            statusOk && detailsOk
+        }
+    }
+
+    val companyFeeTotal = remember(deliveries) { deliveries.sumOf { it.companyCourierCharge } }
+    val customerFeeTotal = remember(deliveries) { deliveries.sumOf { it.customerCourierCharge } }
 
     Column(modifier = modifier.fillMaxSize()) {
         Row(
@@ -118,10 +136,20 @@ fun DeliveryScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             DelivFilterChip(
-                selected = statusFilter == null,
-                onClick = { statusFilter = null },
+                selected = statusFilter == null && !filterNeedsDetails,
+                onClick = {
+                    statusFilter = null
+                    filterNeedsDetails = false
+                },
                 label = "All (${deliveries.size})"
             )
+            if (needsDetailsCount > 0) {
+                DelivFilterChip(
+                    selected = filterNeedsDetails,
+                    onClick = { filterNeedsDetails = !filterNeedsDetails },
+                    label = "Needs Full Details ($needsDetailsCount)"
+                )
+            }
             DeliveryStatus.entries.forEach { st ->
                 val count = deliveries.count { it.deliveryStatus == st }
                 DelivFilterChip(
@@ -129,6 +157,45 @@ fun DeliveryScreen(
                     onClick = { statusFilter = if (statusFilter == st) null else st },
                     label = "${st.label} ($count)"
                 )
+            }
+        }
+
+        if (companyFeeTotal > 0.0 || customerFeeTotal > 0.0) {
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = CosmicNavySurface.copy(alpha = 0.78f),
+                border = BorderStroke(0.8.dp, NeonCyan.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .testTag("delivery_courier_charge_bar")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Courier/Fee: ${DateKeyUtils.formatCurrency(companyFeeTotal + customerFeeTotal)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontFamily = JetBrainsMonoFamily,
+                        color = TextIcePrimary
+                    )
+                    Text(
+                        text = "Own: -${DateKeyUtils.formatCurrency(companyFeeTotal)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = JetBrainsMonoFamily,
+                        color = NeonRose
+                    )
+                    Text(
+                        text = "Cust: ${DateKeyUtils.formatCurrency(customerFeeTotal)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = JetBrainsMonoFamily,
+                        color = NeonEmerald
+                    )
+                }
             }
         }
 
@@ -237,6 +304,10 @@ private fun DeliveryRecordCard(
 ) {
     val (bg, fg) = deliveryStatusColors(delivery.deliveryStatus)
     var statusMenuExpanded by remember { mutableStateOf(false) }
+    val missingCourierDetails = (delivery.mediaType == DeliveryMedia.COURIER || delivery.conditionEnabled) &&
+        (delivery.courierName.isBlank() || (delivery.conditionEnabled && delivery.conditionAmount <= 0.0))
+    val missingRiderDetails = delivery.mediaType == DeliveryMedia.RIDER && delivery.driverName.isBlank()
+    val needsFullDetails = missingCourierDetails || missingRiderDetails
 
     GlassNeonCard(
         cornerRadius = 20.dp,
@@ -435,10 +506,10 @@ private fun DeliveryRecordCard(
                     }
                     if (!delivery.hasCourierDetails && delivery.deliveryFee > 0.0) {
                         Text(
-                            text = "Fee: ${DateKeyUtils.formatCurrency(delivery.deliveryFee)}",
+                            text = "Fee: ${DateKeyUtils.formatCurrency(delivery.deliveryFee)} (${delivery.chargePayer.shortLabel})",
                             style = MaterialTheme.typography.labelSmall,
                             fontFamily = JetBrainsMonoFamily,
-                            color = TextNebulaMuted
+                            color = if (delivery.companyCourierCharge > 0.0) NeonRose else NeonEmerald
                         )
                     }
                 }
@@ -466,15 +537,17 @@ private fun DeliveryRecordCard(
                                 modifier = Modifier.size(15.dp)
                             )
                             Text(
-                                text = "Courier: ${delivery.courierName.ifBlank { "Courier Service" }}",
+                                text = "Courier: ${delivery.courierName.ifBlank { "Courier Selected (Add Courier Name & Challan)" }}",
                                 style = MaterialTheme.typography.labelLarge,
-                                color = TextIcePrimary
+                                color = if (delivery.courierName.isBlank()) PrestigeGold else TextIcePrimary
                             )
                         }
                         val branchSlipParts = buildList {
                             if (delivery.courierBranch.isNotBlank()) add("Branch: ${delivery.courierBranch}")
                             if (delivery.courierSlipNo.isNotBlank()) add("Challan / Invoice: ${delivery.courierSlipNo}")
-                            if (delivery.deliveryFee > 0.0) add("Charge: ${DateKeyUtils.formatCurrency(delivery.deliveryFee)}")
+                            if (delivery.deliveryFee > 0.0) {
+                                add("Charge: ${DateKeyUtils.formatCurrency(delivery.deliveryFee)} (${delivery.chargePayer.shortLabel})")
+                            }
                         }
                         if (branchSlipParts.isNotEmpty()) {
                             Text(
@@ -484,6 +557,37 @@ private fun DeliveryRecordCard(
                             )
                         }
                     }
+                }
+            }
+
+            if (needsFullDetails) {
+                FilledTonalButton(
+                    onClick = onEdit,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = PrestigeGold.copy(alpha = 0.2f),
+                        contentColor = PrestigeGold
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("add_full_delivery_details_${delivery.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Edit,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (delivery.mediaType == DeliveryMedia.COURIER || delivery.conditionEnabled) {
+                            "Add Full Details (Courier, Branch, Challan & Charge)"
+                        } else {
+                            "Add Full Details (Rider, Vehicle & Charge)"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 

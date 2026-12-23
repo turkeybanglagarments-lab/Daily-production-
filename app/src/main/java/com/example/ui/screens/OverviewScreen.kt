@@ -564,8 +564,11 @@ fun OverviewScreen(
                                 } else {
                                     "Rider: ${delivery.driverName.ifBlank { "Unassigned" }}"
                                 }
+                                val feeNote = if (delivery.deliveryFee > 0.0) {
+                                    " • Fee ${DateKeyUtils.formatCurrency(delivery.deliveryFee)} (${delivery.chargePayer.shortLabel})"
+                                } else ""
                                 Text(
-                                    text = "$mediaText • COD ${DateKeyUtils.formatCurrency(delivery.codAmount)}",
+                                    text = "$mediaText$feeNote • COD ${DateKeyUtils.formatCurrency(delivery.codAmount)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = PrestigeGold,
                                     maxLines = 2,

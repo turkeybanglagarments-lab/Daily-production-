@@ -1,5 +1,6 @@
 package com.example.reports
 
+import com.example.data.model.CourierChargePayer
 import com.example.data.model.CustomerIdentityUtils
 import com.example.data.model.CustomerOrder
 import com.example.data.model.CustomerProfile
@@ -7,6 +8,7 @@ import com.example.data.model.DateKeyUtils
 import com.example.data.model.DeliveryMedia
 import com.example.data.model.DeliveryRecord
 import com.example.data.model.DeliveryStatus
+import com.example.data.model.ItemCatalogUtils
 import com.example.data.model.OrderStatus
 import com.example.data.model.ProductionBatch
 import java.text.SimpleDateFormat
@@ -45,7 +47,8 @@ data class ReportMetricKpi(
 data class ReportTableRow(
     val cells: List<String>,
     val statusBadge: String = "",
-    val highlightWarning: Boolean = false
+    val highlightWarning: Boolean = false,
+    val drillItemKey: String? = null
 )
 
 data class ReportDocument(
@@ -73,7 +76,288 @@ data class ReportCustomerOption(
     val dueAmount: Double
 )
 
+data class ReportItemOption(
+    val key: String,
+    val itemName: String,
+    val unit: String,
+    val ordersCount: Int,
+    val batchesCount: Int,
+    val totalOrderedQty: Double,
+    val totalProducedQty: Double,
+    val totalDeliveredQty: Double,
+    val totalBilledAmount: Double,
+    val estCollectedAmount: Double,
+    val companyCourierCharge: Double,
+    val customerCourierCharge: Double,
+    val customersCount: Int = 0,
+    val brandTypes: List<String> = emptyList(),
+    val sizes: List<String> = emptyList()
+) {
+    val netAccountBalance: Double get() = estCollectedAmount - companyCourierCharge
+    val dueAmount: Double get() = (totalBilledAmount - estCollectedAmount).coerceAtLeast(0.0)
+    val productionRemainingQty: Double get() = (totalOrderedQty - totalProducedQty).coerceAtLeast(0.0)
+    val deliveryRemainingQty: Double get() = (totalOrderedQty - totalDeliveredQty).coerceAtLeast(0.0)
+    val productionProgressFraction: Float
+        get() = if (totalOrderedQty > 0.0) (totalProducedQty / totalOrderedQty).toFloat().coerceIn(0f, 1f) else 0f
+    val deliveryProgressFraction: Float
+        get() = if (totalOrderedQty > 0.0) (totalDeliveredQty / totalOrderedQty).toFloat().coerceIn(0f, 1f) else 0f
+}
+
 object ReportDataBuilder {
+
+    fun normalizeItemKey(itemName: String, unit: String): String {
+        val cleanName = ItemCatalogUtils.normalizeItemName(itemName).lowercase()
+        val cleanUnit = unit.trim().lowercase().ifBlank { "pcs" }
+        return if (cleanName.isBlank()) "" else "$cleanName|$cleanUnit"
+    }
+
+    private data class DeliveryItemAllocation(
+        val itemKey: String,
+        val qty: Double,
+        val companyFeeShare: Double,
+        val customerFeeShare: Double
+    )
+
+    private fun allocateDeliveryByItems(
+        deliv: DeliveryRecord,
+        ordersById: Map<String, CustomerOrder>,
+        prodsById: Map<String, ProductionBatch>
+    ): List<DeliveryItemAllocation> {
+        data class RawLine(val key: String, val qty: Double, val value: Double)
+        val rawLines = mutableListOf<RawLine>()
+
+        if (deliv.items.isNotEmpty()) {
+            deliv.items.forEach { dLine ->
+                val k = normalizeItemKey(dLine.itemName, dLine.unit)
+                if (k.isNotBlank()) {
+                    val q = dLine.qty.coerceAtLeast(0.0)
+                    val v = q * dLine.unitPrice.coerceAtLeast(0.0)
+                    rawLines.add(RawLine(k, q, v))
+                }
+            }
+        } else {
+            val batch = deliv.productionId.takeIf { it.isNotBlank() }?.let { prodsById[it] }
+            val order = deliv.orderId.takeIf { it.isNotBlank() }?.let { ordersById[it] }
+            when {
+                batch != null && batch.items.isNotEmpty() -> {
+                    val sumTarget = batch.items.sumOf { it.targetQty.coerceAtLeast(0.0) }
+                    val dispTotal = deliv.totalDispatchedQty.coerceAtLeast(0.0)
+                    batch.items.forEach { bLine ->
+                        val k = normalizeItemKey(bLine.itemName, bLine.unit)
+                        if (k.isNotBlank()) {
+                            val q = when {
+                                dispTotal > 0.0 && sumTarget > 0.0 -> dispTotal * (bLine.targetQty / sumTarget)
+                                bLine.deliveredQty > 0.0 -> bLine.deliveredQty
+                                else -> bLine.targetQty.coerceAtLeast(0.0)
+                            }
+                            rawLines.add(RawLine(k, q, q * bLine.unitPrice.coerceAtLeast(0.0)))
+                        }
+                    }
+                }
+                batch != null && batch.productName.isNotBlank() -> {
+                    val k = normalizeItemKey(batch.productName, batch.unit)
+                    if (k.isNotBlank()) {
+                        val q = deliv.totalDispatchedQty.takeIf { it > 0.0 }
+                            ?: batch.deliveredQty.takeIf { it > 0.0 }
+                            ?: batch.targetQty.coerceAtLeast(0.0)
+                        rawLines.add(RawLine(k, q, q * batch.unitPrice.coerceAtLeast(0.0)))
+                    }
+                }
+                order != null && order.effectiveItems.isNotEmpty() -> {
+                    val sumOrderQty = order.effectiveItems.sumOf { it.quantity.coerceAtLeast(0.0) }
+                    val dispTotal = deliv.totalDispatchedQty.coerceAtLeast(0.0)
+                    order.effectiveItems.forEach { oLine ->
+                        val k = normalizeItemKey(oLine.itemName, oLine.unit)
+                        if (k.isNotBlank()) {
+                            val q = if (dispTotal > 0.0 && sumOrderQty > 0.0) {
+                                dispTotal * (oLine.quantity / sumOrderQty)
+                            } else {
+                                oLine.quantity.coerceAtLeast(0.0)
+                            }
+                            val v = if (oLine.lineTotal > 0.0 && sumOrderQty > 0.0) {
+                                oLine.lineTotal * (q / oLine.quantity.coerceAtLeast(1.0))
+                            } else {
+                                q * oLine.unitPrice.coerceAtLeast(0.0)
+                            }
+                            rawLines.add(RawLine(k, q, v))
+                        }
+                    }
+                }
+            }
+        }
+
+        if (rawLines.isEmpty()) return emptyList()
+
+        val totalVal = rawLines.sumOf { it.value }
+        val totalQty = rawLines.sumOf { it.qty }
+        val ownFee = deliv.companyCourierCharge
+        val custFee = deliv.customerCourierCharge
+
+        return rawLines.map { line ->
+            val ratio = when {
+                totalVal > 0.0 -> (line.value / totalVal).coerceIn(0.0, 1.0)
+                totalQty > 0.0 -> (line.qty / totalQty).coerceIn(0.0, 1.0)
+                else -> 1.0 / rawLines.size
+            }
+            DeliveryItemAllocation(
+                itemKey = line.key,
+                qty = line.qty,
+                companyFeeShare = ownFee * ratio,
+                customerFeeShare = custFee * ratio
+            )
+        }
+    }
+
+    fun collectItemOptions(
+        allOrders: List<CustomerOrder>,
+        allProductions: List<ProductionBatch>,
+        allDeliveries: List<DeliveryRecord>
+    ): List<ReportItemOption> {
+        val activeOrders = allOrders.filter { it.orderStatus != OrderStatus.CANCELLED }
+        val cancelledOrderIds = allOrders.filter { it.orderStatus == OrderStatus.CANCELLED }.map { it.id }.toSet()
+        val ordersById = activeOrders.associateBy { it.id }
+        val prodsById = allProductions.associateBy { it.id }
+
+        data class MutableItemOpt(
+            val key: String,
+            var itemName: String,
+            var unit: String,
+            val orderIds: MutableSet<String> = mutableSetOf(),
+            val batchIds: MutableSet<String> = mutableSetOf(),
+            val customerKeys: MutableSet<String> = mutableSetOf(),
+            val brandTypes: MutableSet<String> = mutableSetOf(),
+            val sizes: MutableSet<String> = mutableSetOf(),
+            var orderedQty: Double = 0.0,
+            var linkedTargetProdQty: Double = 0.0,
+            var standaloneTargetProdQty: Double = 0.0,
+            var producedQty: Double = 0.0,
+            var deliveredQty: Double = 0.0,
+            var billedAmount: Double = 0.0,
+            var estCollectedAmount: Double = 0.0,
+            var companyCourierCharge: Double = 0.0,
+            var customerCourierCharge: Double = 0.0
+        )
+
+        val map = linkedMapOf<String, MutableItemOpt>()
+
+        activeOrders.forEach { order ->
+            val items = order.effectiveItems
+            val lineSum = items.sumOf {
+                if (it.lineTotal > 0.0) it.lineTotal else it.quantity * it.unitPrice
+            }.takeIf { it > 0.0 } ?: order.totalAmount
+            val custKey = CustomerIdentityUtils.normalizeKey(order.customerName, order.customerPhone)
+
+            items.forEach { line ->
+                val cleanName = ItemCatalogUtils.normalizeItemName(line.itemName).ifBlank { "Unnamed Item" }
+                val cleanUnit = line.unit.trim().ifBlank { "pcs" }
+                val key = normalizeItemKey(cleanName, cleanUnit)
+                if (key.isBlank()) return@forEach
+                val opt = map.getOrPut(key) {
+                    MutableItemOpt(key = key, itemName = cleanName, unit = cleanUnit)
+                }
+                val rawAmt = if (line.lineTotal > 0.0) line.lineTotal else line.quantity * line.unitPrice
+                val ratio = if (lineSum > 0.0) (rawAmt / lineSum).coerceIn(0.0, 1.0) else (1.0 / items.size.coerceAtLeast(1))
+                val itemBilled = if (order.totalAmount > 0.0) order.totalAmount * ratio else rawAmt
+                val itemPaid = order.effectivePaidAmount * ratio
+
+                opt.orderIds.add(order.id)
+                if (custKey.isNotBlank()) opt.customerKeys.add(custKey)
+                line.brandType.trim().takeIf { it.isNotBlank() }?.let { opt.brandTypes.add(it) }
+                line.itemSize.trim().takeIf { it.isNotBlank() }?.let { opt.sizes.add(it) }
+                opt.orderedQty += line.quantity.coerceAtLeast(0.0)
+                opt.billedAmount += itemBilled
+                opt.estCollectedAmount += itemPaid
+            }
+        }
+
+        allProductions.forEach { batch ->
+            if (batch.orderId in cancelledOrderIds) return@forEach
+            val isLinkedToActiveOrder = batch.orderId.isNotBlank() && batch.orderId in ordersById
+            val custKey = CustomerIdentityUtils.normalizeKey(batch.customerName, batch.customerPhone)
+            if (batch.items.isNotEmpty()) {
+                batch.items.forEach { line ->
+                    val cleanName = ItemCatalogUtils.normalizeItemName(line.itemName.ifBlank { batch.productName })
+                        .ifBlank { "Unnamed Item" }
+                    val cleanUnit = line.unit.trim().ifBlank { "pcs" }
+                    val key = normalizeItemKey(cleanName, cleanUnit)
+                    if (key.isBlank()) return@forEach
+                    val opt = map.getOrPut(key) {
+                        MutableItemOpt(key = key, itemName = cleanName, unit = cleanUnit)
+                    }
+                    opt.batchIds.add(batch.id)
+                    if (custKey.isNotBlank()) opt.customerKeys.add(custKey)
+                    line.brandType.trim().takeIf { it.isNotBlank() }?.let { opt.brandTypes.add(it) }
+                    line.itemSize.trim().takeIf { it.isNotBlank() }?.let { opt.sizes.add(it) }
+                    val tQty = line.targetQty.coerceAtLeast(0.0)
+                    if (isLinkedToActiveOrder) {
+                        opt.linkedTargetProdQty += tQty
+                    } else {
+                        opt.standaloneTargetProdQty += tQty
+                        opt.billedAmount += (tQty * line.unitPrice.coerceAtLeast(0.0))
+                    }
+                    opt.producedQty += line.producedQty.coerceAtLeast(0.0)
+                    opt.deliveredQty += line.deliveredQty.coerceAtLeast(0.0)
+                }
+            } else if (batch.productName.isNotBlank()) {
+                val cleanName = ItemCatalogUtils.normalizeItemName(batch.productName)
+                val cleanUnit = batch.unit.trim().ifBlank { "pcs" }
+                val key = normalizeItemKey(cleanName, cleanUnit)
+                if (key.isBlank()) return@forEach
+                val opt = map.getOrPut(key) {
+                    MutableItemOpt(key = key, itemName = cleanName, unit = cleanUnit)
+                }
+                opt.batchIds.add(batch.id)
+                if (custKey.isNotBlank()) opt.customerKeys.add(custKey)
+                val tQty = batch.targetQty.coerceAtLeast(0.0)
+                if (isLinkedToActiveOrder) {
+                    opt.linkedTargetProdQty += tQty
+                } else {
+                    opt.standaloneTargetProdQty += tQty
+                    val estVal = (batch.targetQty * batch.unitPrice).takeIf { it > 0.0 } ?: batch.codAmount
+                    opt.billedAmount += estVal.coerceAtLeast(0.0)
+                }
+                opt.producedQty += batch.producedQty.coerceAtLeast(0.0)
+                opt.deliveredQty += batch.deliveredQty.coerceAtLeast(0.0)
+            }
+        }
+
+        allDeliveries.forEach { deliv ->
+            if (deliv.orderId in cancelledOrderIds) return@forEach
+            val allocations = allocateDeliveryByItems(deliv, ordersById, prodsById)
+            allocations.forEach { alloc ->
+                map[alloc.itemKey]?.let { opt ->
+                    opt.companyCourierCharge += alloc.companyFeeShare
+                    opt.customerCourierCharge += alloc.customerFeeShare
+                }
+            }
+        }
+
+        return map.values
+            .map { opt ->
+                ReportItemOption(
+                    key = opt.key,
+                    itemName = opt.itemName,
+                    unit = opt.unit,
+                    ordersCount = opt.orderIds.size,
+                    batchesCount = opt.batchIds.size,
+                    totalOrderedQty = maxOf(opt.orderedQty, opt.linkedTargetProdQty) + opt.standaloneTargetProdQty,
+                    totalProducedQty = opt.producedQty,
+                    totalDeliveredQty = opt.deliveredQty,
+                    totalBilledAmount = opt.billedAmount,
+                    estCollectedAmount = opt.estCollectedAmount,
+                    companyCourierCharge = opt.companyCourierCharge,
+                    customerCourierCharge = opt.customerCourierCharge,
+                    customersCount = opt.customerKeys.size,
+                    brandTypes = opt.brandTypes.sorted(),
+                    sizes = opt.sizes.sorted()
+                )
+            }
+            .sortedWith(
+                compareByDescending<ReportItemOption> { it.totalBilledAmount }
+                    .thenByDescending { it.totalOrderedQty }
+                    .thenBy { it.itemName.lowercase() }
+            )
+    }
 
     fun collectCustomerOptions(
         allCustomers: List<CustomerProfile>,
@@ -265,10 +549,13 @@ object ReportDataBuilder {
                 val qtyStr = if (q > 0.0) "${DateKeyUtils.formatQty(q)} $unit" else d.deliveryStatus.label
                 append("\n• #${d.dispatchNumber} (${DateKeyUtils.formatDisplay(d.dateKey)}): $qtyStr → Due ${DateKeyUtils.formatQty(stepDue)} [${d.deliveryStatus.label}]")
                 val stepMeta = buildList {
-                    if (d.hasCourierDetails || d.conditionEnabled) {
-                        add(d.courierName.ifBlank { "Courier" })
+                    if (d.hasCourierDetails || d.conditionEnabled || d.deliveryFee > 0.0) {
+                        add(d.courierName.ifBlank { if (d.mediaType == DeliveryMedia.RIDER) "Rider" else "Courier" })
                         d.courierBranch.trim().takeIf { it.isNotBlank() }?.let { add("Branch: $it") }
                         d.courierSlipNo.trim().takeIf { it.isNotBlank() }?.let { add("Challan/Inv: $it") }
+                        if (d.deliveryFee > 0.0) {
+                            add("Fee: ${DateKeyUtils.formatCurrency(d.deliveryFee)} (${d.chargePayer.shortLabel})")
+                        }
                         if (d.conditionEnabled) {
                             val condAmt = if (d.conditionAmount > 0.0) d.conditionAmount else d.codAmount
                             val condState = if (d.conditionReceived) {
@@ -313,14 +600,18 @@ object ReportDataBuilder {
         allDeliveries: List<DeliveryRecord>,
         selectedCustomerKey: String? = null,
         selectedCustomerOption: ReportCustomerOption? = null,
-        customerUseDateRange: Boolean = false
+        customerUseDateRange: Boolean = false,
+        selectedItemKey: String? = null,
+        selectedItemOption: ReportItemOption? = null,
+        itemUseDateRange: Boolean = false
     ): ReportDocument {
         val generatedAt = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.US).format(Date())
         val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
         val cleanQuery = filterQuery.trim().lowercase()
         val cleanCustomerKey = selectedCustomerKey?.trim()?.takeIf { it.isNotBlank() }
+        val cleanItemKey = selectedItemKey?.trim()?.takeIf { it.isNotBlank() }
 
-        val (scopedOrders, scopedProds, scopedDelivs) = if (cleanCustomerKey == null) {
+        val (custOrders, custProds, custDelivs) = if (cleanCustomerKey == null) {
             Triple(allOrders, allProductions, allDeliveries)
         } else {
             val matchedOrders = allOrders.filter {
@@ -335,6 +626,27 @@ object ReportDataBuilder {
             val matchedDelivs = allDeliveries.filter { deliv ->
                 val delivKey = CustomerIdentityUtils.normalizeKey(deliv.customerName, deliv.customerPhone)
                 delivKey == cleanCustomerKey ||
+                    (deliv.orderId.isNotBlank() && deliv.orderId in matchedOrderIds) ||
+                    (deliv.productionId.isNotBlank() && deliv.productionId in matchedProdIds)
+            }
+            Triple(matchedOrders, matchedProds, matchedDelivs)
+        }
+
+        val (scopedOrders, scopedProds, scopedDelivs) = if (cleanItemKey == null) {
+            Triple(custOrders, custProds, custDelivs)
+        } else {
+            val matchedOrders = custOrders.filter { order ->
+                order.effectiveItems.any { normalizeItemKey(it.itemName, it.unit) == cleanItemKey }
+            }
+            val matchedOrderIds = matchedOrders.map { it.id }.toSet()
+            val matchedProds = custProds.filter { batch ->
+                (batch.orderId.isNotBlank() && batch.orderId in matchedOrderIds) ||
+                    (batch.items.isNotEmpty() && batch.items.any { normalizeItemKey(it.itemName, it.unit) == cleanItemKey }) ||
+                    (batch.items.isEmpty() && normalizeItemKey(batch.productName, batch.unit) == cleanItemKey)
+            }
+            val matchedProdIds = matchedProds.map { it.id }.toSet()
+            val matchedDelivs = custDelivs.filter { deliv ->
+                deliv.items.any { normalizeItemKey(it.itemName, it.unit) == cleanItemKey } ||
                     (deliv.orderId.isNotBlank() && deliv.orderId in matchedOrderIds) ||
                     (deliv.productionId.isNotBlank() && deliv.productionId in matchedProdIds)
             }
@@ -386,32 +698,62 @@ object ReportDataBuilder {
                 )
             }
 
-            ReportMode.PRODUCT_WISE -> buildProductWise(
-                generatedAt = generatedAt,
-                stamp = stamp,
-                filterQuery = cleanQuery,
-                allOrders = scopedOrders,
-                allProductions = scopedProds
-            )
+            ReportMode.PRODUCT_WISE -> if (cleanItemKey != null && selectedItemOption != null) {
+                buildSingleItemReport(
+                    item = selectedItemOption,
+                    useDateRange = itemUseDateRange,
+                    rawStart = startDateKey,
+                    rawEnd = endDateKey,
+                    generatedAt = generatedAt,
+                    stamp = stamp,
+                    filterQuery = cleanQuery,
+                    itemOrders = scopedOrders,
+                    itemProds = scopedProds,
+                    itemDelivs = scopedDelivs
+                )
+            } else {
+                buildProductWise(
+                    generatedAt = generatedAt,
+                    stamp = stamp,
+                    filterQuery = cleanQuery,
+                    allOrders = scopedOrders,
+                    allProductions = scopedProds,
+                    allDeliveries = scopedDelivs
+                )
+            }
         }
 
+        var updatedDoc = doc
         if (cleanCustomerKey != null && selectedCustomerOption != null && mode != ReportMode.CUSTOMER_WISE) {
             val safeFilePart = selectedCustomerOption.name
                 .replace(Regex("[^a-zA-Z0-9]+"), "_")
                 .trim('_')
                 .ifBlank { "Client" }
                 .take(24)
-            return doc.copy(
-                title = "${selectedCustomerOption.name} • ${doc.title}",
-                scopeLabel = "Customer: ${selectedCustomerOption.name} • ${doc.scopeLabel}",
+            updatedDoc = updatedDoc.copy(
+                title = "${selectedCustomerOption.name} • ${updatedDoc.title}",
+                scopeLabel = "Customer: ${selectedCustomerOption.name} • ${updatedDoc.scopeLabel}",
                 textSummary = "Customer: ${selectedCustomerOption.name}" +
                     (if (selectedCustomerOption.phone.isNotBlank()) " (${selectedCustomerOption.phone})" else "") +
-                    "\n" + doc.textSummary,
-                fileBaseName = "${doc.fileBaseName}_$safeFilePart"
+                    "\n" + updatedDoc.textSummary,
+                fileBaseName = "${updatedDoc.fileBaseName}_$safeFilePart"
+            )
+        }
+        if (cleanItemKey != null && selectedItemOption != null && mode != ReportMode.PRODUCT_WISE) {
+            val safeItemPart = selectedItemOption.itemName
+                .replace(Regex("[^a-zA-Z0-9]+"), "_")
+                .trim('_')
+                .ifBlank { "Item" }
+                .take(24)
+            updatedDoc = updatedDoc.copy(
+                title = "${selectedItemOption.itemName} • ${updatedDoc.title}",
+                scopeLabel = "Item: ${selectedItemOption.itemName} (${selectedItemOption.unit}) • ${updatedDoc.scopeLabel}",
+                textSummary = "Item: ${selectedItemOption.itemName} (${selectedItemOption.unit})\n" + updatedDoc.textSummary,
+                fileBaseName = "${updatedDoc.fileBaseName}_$safeItemPart"
             )
         }
 
-        return doc
+        return updatedDoc
     }
 
     private fun buildDailyWise(
@@ -729,6 +1071,9 @@ object ReportDataBuilder {
         val conditionReceivedAmtOnDate = dayConditionReceipts.sumOf {
             if (it.conditionAmount > 0.0) it.conditionAmount else it.codAmount
         }
+        val dayCompanyCourier = dayDelivs.sumOf { it.companyCourierCharge }
+        val dayCustomerCourier = dayDelivs.sumOf { it.customerCourierCharge }
+        val netDayAccountBalance = collectedOnDate - dayCompanyCourier
 
         val summaryText = buildString {
             appendLine("*DailyOps - Daily Report*")
@@ -736,6 +1081,8 @@ object ReportDataBuilder {
             appendLine("Orders: ${dayOrders.size} | Total: ${DateKeyUtils.formatCurrency(totalOrderAmt)}")
             appendLine("Order Paid: ${DateKeyUtils.formatCurrency(totalPaid)} | Due: ${DateKeyUtils.formatCurrency(totalDue)}")
             appendLine("Cash Collected ($dateKey): ${DateKeyUtils.formatCurrency(collectedOnDate)}")
+            appendLine("Courier Charge — Own Paid: ${DateKeyUtils.formatCurrency(dayCompanyCourier)} | Customer Pays: ${DateKeyUtils.formatCurrency(dayCustomerCourier)}")
+            appendLine("Net Account Balance ($dateKey): ${DateKeyUtils.formatCurrency(netDayAccountBalance)}")
             if (dayConditionReceipts.isNotEmpty()) {
                 appendLine("Condition Received ($dateKey): ${dayConditionReceipts.size} dispatch(es) • ${DateKeyUtils.formatCurrency(conditionReceivedAmtOnDate)}")
             }
@@ -761,6 +1108,9 @@ object ReportDataBuilder {
                 ReportMetricKpi("Orders", "${dayOrders.size}"),
                 ReportMetricKpi("Order Value", DateKeyUtils.formatCurrency(totalOrderAmt)),
                 ReportMetricKpi("Collected ($dateKey)", DateKeyUtils.formatCurrency(collectedOnDate)),
+                ReportMetricKpi("Courier (Own)", DateKeyUtils.formatCurrency(dayCompanyCourier)),
+                ReportMetricKpi("Net Acc. Bal.", DateKeyUtils.formatCurrency(netDayAccountBalance)),
+                ReportMetricKpi("Courier (Cust)", DateKeyUtils.formatCurrency(dayCustomerCourier)),
                 ReportMetricKpi("Order Due", DateKeyUtils.formatCurrency(totalDue)),
                 ReportMetricKpi("Today Prod", DateKeyUtils.formatQty(totalProducedToday)),
                 ReportMetricKpi("Delivered", "$deliveredCount / ${dayDelivs.size}")
@@ -775,7 +1125,7 @@ object ReportDataBuilder {
                 DateKeyUtils.formatCurrency(totalOrderAmt),
                 DateKeyUtils.formatCurrency(totalPaid),
                 DateKeyUtils.formatCurrency(totalDue),
-                "$deliveredCount Done"
+                "Net ${DateKeyUtils.formatCurrency(netDayAccountBalance)} • $deliveredCount Done"
             ),
             textSummary = summaryText,
             fileBaseName = "DailyOps_Daily_${dateKey}_$stamp"
@@ -880,12 +1230,17 @@ object ReportDataBuilder {
         val grandDue = rangeOrders.sumOf { it.dueAmount }
         val grandTarget = rangeProds.sumOf { it.targetQty }
         val grandDelivDone = rangeDelivs.count { it.deliveryStatus == DeliveryStatus.DELIVERED }
+        val grandCompanyCourier = rangeDelivs.sumOf { it.companyCourierCharge }
+        val grandCustomerCourier = rangeDelivs.sumOf { it.customerCourierCharge }
+        val grandNetBalance = grandCollected - grandCompanyCourier
 
         val summaryText = buildString {
             appendLine("*DailyOps - Date Wise Report*")
             appendLine("Period: $fromDate to $toDate (${dateKeys.size} active day(s))")
             appendLine("Orders: ${rangeOrders.size} | Total: ${DateKeyUtils.formatCurrency(grandAmt)}")
             appendLine("Collected: ${DateKeyUtils.formatCurrency(grandCollected)} | Order Due: ${DateKeyUtils.formatCurrency(grandDue)}")
+            appendLine("Courier Charge — Own Paid: ${DateKeyUtils.formatCurrency(grandCompanyCourier)} | Customer Pays: ${DateKeyUtils.formatCurrency(grandCustomerCourier)}")
+            appendLine("Net Account Balance: ${DateKeyUtils.formatCurrency(grandNetBalance)}")
             appendLine("Production: ${DateKeyUtils.formatQty(grandProduced)} / ${DateKeyUtils.formatQty(grandTarget)}")
             appendLine("Delivered: $grandDelivDone / ${rangeDelivs.size}")
             if (rows.isNotEmpty()) {
@@ -906,6 +1261,9 @@ object ReportDataBuilder {
                 ReportMetricKpi("Orders", "${rangeOrders.size}"),
                 ReportMetricKpi("Sales Total", DateKeyUtils.formatCurrency(grandAmt)),
                 ReportMetricKpi("Collected", DateKeyUtils.formatCurrency(grandCollected)),
+                ReportMetricKpi("Courier (Own)", DateKeyUtils.formatCurrency(grandCompanyCourier)),
+                ReportMetricKpi("Net Acc. Bal.", DateKeyUtils.formatCurrency(grandNetBalance)),
+                ReportMetricKpi("Courier (Cust)", DateKeyUtils.formatCurrency(grandCustomerCourier)),
                 ReportMetricKpi("Remaining Due", DateKeyUtils.formatCurrency(grandDue)),
                 ReportMetricKpi("Produced", "${DateKeyUtils.formatQty(grandProduced)} / ${DateKeyUtils.formatQty(grandTarget)}")
             ),
@@ -1190,11 +1548,17 @@ object ReportDataBuilder {
             }
         }
 
+        val totalCompanyCourier = allDeliveries.sumOf { it.companyCourierCharge }
+        val totalCustomerCourier = allDeliveries.sumOf { it.customerCourierCharge }
+        val netAllCustomersBalance = totalPaid - totalCompanyCourier
+
         val summaryText = buildString {
             appendLine("*DailyOps - Customer Wise Report*")
             appendLine("Customers: ${sortedBuckets.size} | Total Orders: $totalOrders")
             appendLine("Total Billing: ${DateKeyUtils.formatCurrency(totalAmt)}")
             appendLine("Paid: ${DateKeyUtils.formatCurrency(totalPaid)} | Payment Due: ${DateKeyUtils.formatCurrency(totalDue)}")
+            appendLine("Courier Charge — Own Paid: ${DateKeyUtils.formatCurrency(totalCompanyCourier)} | Customer Pays: ${DateKeyUtils.formatCurrency(totalCustomerCourier)}")
+            appendLine("Net Account Balance: ${DateKeyUtils.formatCurrency(netAllCustomersBalance)}")
             appendLine("Pending Prod Qty: ${DateKeyUtils.formatQty(totalProdRem)} ($totalUndelivered open batches)")
             if (rows.isNotEmpty()) {
                 appendLine()
@@ -1214,6 +1578,9 @@ object ReportDataBuilder {
             kpis = listOf(
                 ReportMetricKpi("Customers", "${sortedBuckets.size}"),
                 ReportMetricKpi("Total Billing", DateKeyUtils.formatCurrency(totalAmt)),
+                ReportMetricKpi("Collected", DateKeyUtils.formatCurrency(totalPaid)),
+                ReportMetricKpi("Courier (Own)", DateKeyUtils.formatCurrency(totalCompanyCourier)),
+                ReportMetricKpi("Net Acc. Bal.", DateKeyUtils.formatCurrency(netAllCustomersBalance)),
                 ReportMetricKpi("Payment Due", DateKeyUtils.formatCurrency(totalDue)),
                 ReportMetricKpi("Prod Qty Due", DateKeyUtils.formatQty(totalProdRem)),
                 ReportMetricKpi("Open Batches", "$totalUndelivered")
@@ -1228,7 +1595,7 @@ object ReportDataBuilder {
                 DateKeyUtils.formatCurrency(totalAmt),
                 DateKeyUtils.formatCurrency(totalPaid),
                 DateKeyUtils.formatCurrency(totalDue),
-                "${DateKeyUtils.formatQty(totalProdRem)} qty ($totalUndelivered)"
+                "Net ${DateKeyUtils.formatCurrency(netAllCustomersBalance)} • ${DateKeyUtils.formatQty(totalProdRem)} qty ($totalUndelivered)"
             ),
             textSummary = summaryText,
             fileBaseName = "DailyOps_CustomerWise_$stamp"
@@ -1240,60 +1607,106 @@ object ReportDataBuilder {
         stamp: String,
         filterQuery: String,
         allOrders: List<CustomerOrder>,
-        allProductions: List<ProductionBatch>
+        allProductions: List<ProductionBatch>,
+        allDeliveries: List<DeliveryRecord>
     ): ReportDocument {
         val activeOrders = allOrders.filter { it.orderStatus != OrderStatus.CANCELLED }
         val cancelledOrderIds = allOrders.filter { it.orderStatus == OrderStatus.CANCELLED }.map { it.id }.toSet()
+        val ordersById = activeOrders.associateBy { it.id }
+        val prodsById = allProductions.associateBy { it.id }
 
         data class ProductBucket(
+            val key: String,
             var displayName: String,
             var unit: String,
             var orderedQty: Double = 0.0,
             var salesAmount: Double = 0.0,
+            var estCollectedAmount: Double = 0.0,
             var producedQty: Double = 0.0,
             var deliveredQty: Double = 0.0,
-            var targetProdQty: Double = 0.0,
+            var linkedTargetProdQty: Double = 0.0,
+            var standaloneTargetProdQty: Double = 0.0,
+            var companyCourierCharge: Double = 0.0,
+            var customerCourierCharge: Double = 0.0,
             val orderIds: MutableSet<String> = mutableSetOf()
         )
 
         val buckets = linkedMapOf<String, ProductBucket>()
 
         activeOrders.forEach { order ->
-            order.effectiveItems.forEach { line ->
-                val cleanName = line.itemName.trim().ifBlank { "Unnamed Item" }
-                val key = "${cleanName.lowercase()}|${line.unit.trim().lowercase()}"
+            val items = order.effectiveItems
+            val orderLineSum = items.sumOf {
+                if (it.lineTotal > 0.0) it.lineTotal else it.quantity * it.unitPrice
+            }.takeIf { it > 0.0 } ?: order.totalAmount
+
+            items.forEach { line ->
+                val cleanName = ItemCatalogUtils.normalizeItemName(line.itemName).ifBlank { "Unnamed Item" }
+                val cleanUnit = line.unit.trim().ifBlank { "pcs" }
+                val key = normalizeItemKey(cleanName, cleanUnit).ifBlank { "${cleanName.lowercase()}|${cleanUnit.lowercase()}" }
                 val bucket = buckets.getOrPut(key) {
-                    ProductBucket(displayName = cleanName, unit = line.unit.ifBlank { "pcs" })
+                    ProductBucket(key = key, displayName = cleanName, unit = cleanUnit)
                 }
-                bucket.orderedQty += line.quantity
                 val lineAmt = if (line.lineTotal > 0.0) line.lineTotal else line.quantity * line.unitPrice
-                bucket.salesAmount += lineAmt
+                val ratio = if (orderLineSum > 0.0) (lineAmt / orderLineSum).coerceIn(0.0, 1.0) else (1.0 / items.size.coerceAtLeast(1))
+                val itemBilled = if (order.totalAmount > 0.0) order.totalAmount * ratio else lineAmt
+                val itemPaid = order.effectivePaidAmount * ratio
+
+                bucket.orderedQty += line.quantity.coerceAtLeast(0.0)
+                bucket.salesAmount += itemBilled
+                bucket.estCollectedAmount += itemPaid
                 bucket.orderIds.add(order.id)
             }
         }
 
         allProductions.forEach { batch ->
             if (batch.orderId in cancelledOrderIds) return@forEach
+            val isLinkedToActiveOrder = batch.orderId.isNotBlank() && batch.orderId in ordersById
             if (batch.items.isNotEmpty()) {
                 batch.items.forEach { line ->
-                    val cleanName = line.itemName.trim().ifBlank { batch.productName.ifBlank { "Unnamed Item" } }
-                    val key = "${cleanName.lowercase()}|${line.unit.trim().lowercase()}"
+                    val cleanName = ItemCatalogUtils.normalizeItemName(line.itemName.ifBlank { batch.productName })
+                        .ifBlank { "Unnamed Item" }
+                    val cleanUnit = line.unit.trim().ifBlank { "pcs" }
+                    val key = normalizeItemKey(cleanName, cleanUnit).ifBlank { "${cleanName.lowercase()}|${cleanUnit.lowercase()}" }
                     val bucket = buckets.getOrPut(key) {
-                        ProductBucket(displayName = cleanName, unit = line.unit.ifBlank { "pcs" })
+                        ProductBucket(key = key, displayName = cleanName, unit = cleanUnit)
                     }
-                    bucket.targetProdQty += line.targetQty
+                    val tQty = line.targetQty.coerceAtLeast(0.0)
+                    if (isLinkedToActiveOrder) {
+                        bucket.linkedTargetProdQty += tQty
+                    } else {
+                        bucket.standaloneTargetProdQty += tQty
+                        bucket.salesAmount += tQty * line.unitPrice.coerceAtLeast(0.0)
+                    }
                     bucket.producedQty += line.producedQty
                     bucket.deliveredQty += line.deliveredQty
                 }
             } else if (batch.productName.isNotBlank()) {
-                val cleanName = batch.productName.trim()
-                val key = "${cleanName.lowercase()}|${batch.unit.trim().lowercase()}"
+                val cleanName = ItemCatalogUtils.normalizeItemName(batch.productName)
+                val cleanUnit = batch.unit.trim().ifBlank { "pcs" }
+                val key = normalizeItemKey(cleanName, cleanUnit).ifBlank { "${cleanName.lowercase()}|${cleanUnit.lowercase()}" }
                 val bucket = buckets.getOrPut(key) {
-                    ProductBucket(displayName = cleanName, unit = batch.unit.ifBlank { "pcs" })
+                    ProductBucket(key = key, displayName = cleanName, unit = cleanUnit)
                 }
-                bucket.targetProdQty += batch.targetQty
+                val tQty = batch.targetQty.coerceAtLeast(0.0)
+                if (isLinkedToActiveOrder) {
+                    bucket.linkedTargetProdQty += tQty
+                } else {
+                    bucket.standaloneTargetProdQty += tQty
+                    bucket.salesAmount += ((batch.targetQty * batch.unitPrice).takeIf { it > 0.0 } ?: batch.codAmount).coerceAtLeast(0.0)
+                }
                 bucket.producedQty += batch.producedQty
                 bucket.deliveredQty += batch.deliveredQty
+            }
+        }
+
+        allDeliveries.forEach { deliv ->
+            if (deliv.orderId in cancelledOrderIds) return@forEach
+            val allocations = allocateDeliveryByItems(deliv, ordersById, prodsById)
+            allocations.forEach { alloc ->
+                buckets[alloc.itemKey]?.let { b ->
+                    b.companyCourierCharge += alloc.companyFeeShare
+                    b.customerCourierCharge += alloc.customerFeeShare
+                }
             }
         }
 
@@ -1301,78 +1714,422 @@ object ReportDataBuilder {
             .filter { p ->
                 filterQuery.isEmpty() || p.displayName.lowercase().contains(filterQuery)
             }
-            .sortedByDescending { maxOf(it.orderedQty, it.targetProdQty) }
+            .sortedByDescending { maxOf(it.orderedQty, it.linkedTargetProdQty) + it.standaloneTargetProdQty }
 
         var totalOrdered = 0.0
         var totalProduced = 0.0
         var totalDelivered = 0.0
         var totalDueQty = 0.0
         var totalSales = 0.0
+        var totalCollected = 0.0
+        var totalCompanyCourier = 0.0
+        var totalCustomerCourier = 0.0
 
         val rows = sortedBuckets.map { p ->
-            val effectiveTarget = maxOf(p.orderedQty, p.targetProdQty)
+            val effectiveTarget = maxOf(p.orderedQty, p.linkedTargetProdQty) + p.standaloneTargetProdQty
             val orderDueQty = (effectiveTarget - p.deliveredQty).coerceAtLeast(0.0)
+            val payDue = (p.salesAmount - p.estCollectedAmount).coerceAtLeast(0.0)
+            val itemNetBalance = p.estCollectedAmount - p.companyCourierCharge
+
             totalOrdered += effectiveTarget
             totalProduced += p.producedQty
             totalDelivered += p.deliveredQty
             totalDueQty += orderDueQty
             totalSales += p.salesAmount
+            totalCollected += p.estCollectedAmount
+            totalCompanyCourier += p.companyCourierCharge
+            totalCustomerCourier += p.customerCourierCharge
 
             ReportTableRow(
                 cells = listOf(
-                    p.displayName,
-                    p.unit,
-                    DateKeyUtils.formatQty(effectiveTarget),
-                    DateKeyUtils.formatQty(p.producedQty),
-                    DateKeyUtils.formatQty(p.deliveredQty),
-                    DateKeyUtils.formatQty(orderDueQty),
-                    DateKeyUtils.formatCurrency(p.salesAmount)
+                    "${p.displayName} (${p.unit})\n${p.orderIds.size} order(s) • Tap for Item Ledger",
+                    "Ord: ${DateKeyUtils.formatQty(effectiveTarget)}\nProd: ${DateKeyUtils.formatQty(p.producedQty)} • Deliv: ${DateKeyUtils.formatQty(p.deliveredQty)}",
+                    "${DateKeyUtils.formatQty(orderDueQty)} ${p.unit}",
+                    "Bill: ${DateKeyUtils.formatCurrency(p.salesAmount)}\nColl: ${DateKeyUtils.formatCurrency(p.estCollectedAmount)}",
+                    DateKeyUtils.formatCurrency(payDue),
+                    "Own: ${DateKeyUtils.formatCurrency(p.companyCourierCharge)}\nCust: ${DateKeyUtils.formatCurrency(p.customerCourierCharge)}",
+                    DateKeyUtils.formatCurrency(itemNetBalance)
                 ),
-                statusBadge = if (orderDueQty > 0.0) "Due" else "Clear",
-                highlightWarning = orderDueQty > 0.0
+                statusBadge = if (orderDueQty > 0.0 || payDue > 0.01) "Due" else "Clear",
+                highlightWarning = orderDueQty > 0.0 || payDue > 0.01,
+                drillItemKey = p.key
             )
         }
 
+        val totalPayDue = (totalSales - totalCollected).coerceAtLeast(0.0)
+        val totalNetBalance = totalCollected - totalCompanyCourier
+
         val summaryText = buildString {
-            appendLine("*DailyOps - Product Wise Report*")
-            appendLine("Products: ${sortedBuckets.size}")
-            appendLine("Ordered: ${DateKeyUtils.formatQty(totalOrdered)} | Produced: ${DateKeyUtils.formatQty(totalProduced)}")
-            appendLine("Delivered: ${DateKeyUtils.formatQty(totalDelivered)} | Order Due Qty: ${DateKeyUtils.formatQty(totalDueQty)} | Total Value: ${DateKeyUtils.formatCurrency(totalSales)}")
+            appendLine("*DailyOps - Product & Item-Wise Accounting*")
+            appendLine("Items: ${sortedBuckets.size}")
+            appendLine("Ordered: ${DateKeyUtils.formatQty(totalOrdered)} | Produced: ${DateKeyUtils.formatQty(totalProduced)} | Delivered: ${DateKeyUtils.formatQty(totalDelivered)} | Qty Due: ${DateKeyUtils.formatQty(totalDueQty)}")
+            appendLine("Total Billed: ${DateKeyUtils.formatCurrency(totalSales)} | Collected: ${DateKeyUtils.formatCurrency(totalCollected)} | Pay Due: ${DateKeyUtils.formatCurrency(totalPayDue)}")
+            appendLine("Courier Charge — Own Paid: ${DateKeyUtils.formatCurrency(totalCompanyCourier)} | Customer Pays: ${DateKeyUtils.formatCurrency(totalCustomerCourier)}")
+            appendLine("Net Account Balance: ${DateKeyUtils.formatCurrency(totalNetBalance)}")
             if (rows.isNotEmpty()) {
                 appendLine()
-                rows.take(15).forEachIndexed { i, r ->
-                    appendLine("${i + 1}. ${r.cells[0]} (${r.cells[1]}) | Ord ${r.cells[2]} | Prod ${r.cells[3]} | Deliv ${r.cells[4]} | Due ${r.cells[5]} | ${r.cells[6]}")
+                rows.take(25).forEachIndexed { i, r ->
+                    appendLine("${i + 1}. ${r.cells[0].replace("\n", " | ")} | ${r.cells[1].replace("\n", " ")} | Due ${r.cells[2]}")
+                    appendLine("   ${r.cells[3].replace("\n", " | ")} | PayDue ${r.cells[4]} | Courier(${r.cells[5].replace("\n", ", ")}) | Net ${r.cells[6]}")
                 }
             }
         }.trim()
 
         return ReportDocument(
             mode = ReportMode.PRODUCT_WISE,
-            title = "Product-Wise Summary Report",
-            scopeLabel = if (filterQuery.isBlank()) "All Products (${sortedBuckets.size})" else "Filter: \"$filterQuery\" (${sortedBuckets.size})",
+            title = "Item-Wise Accounting Summary",
+            scopeLabel = if (filterQuery.isBlank()) "All Items (${sortedBuckets.size})" else "Filter: \"$filterQuery\" (${sortedBuckets.size})",
             generatedAtLabel = "Generated $generatedAt",
             kpis = listOf(
-                ReportMetricKpi("Products", "${sortedBuckets.size}"),
+                ReportMetricKpi("Items", "${sortedBuckets.size}"),
                 ReportMetricKpi("Ordered Qty", DateKeyUtils.formatQty(totalOrdered)),
-                ReportMetricKpi("Produced Qty", DateKeyUtils.formatQty(totalProduced)),
-                ReportMetricKpi("Delivered Qty", DateKeyUtils.formatQty(totalDelivered)),
-                ReportMetricKpi("Order Due Qty", DateKeyUtils.formatQty(totalDueQty)),
-                ReportMetricKpi("Sales Value", DateKeyUtils.formatCurrency(totalSales))
+                ReportMetricKpi("Delivered / Due", "${DateKeyUtils.formatQty(totalDelivered)} / ${DateKeyUtils.formatQty(totalDueQty)}"),
+                ReportMetricKpi("Total Billed", DateKeyUtils.formatCurrency(totalSales)),
+                ReportMetricKpi("Collected", DateKeyUtils.formatCurrency(totalCollected)),
+                ReportMetricKpi("Courier (Own)", DateKeyUtils.formatCurrency(totalCompanyCourier)),
+                ReportMetricKpi("Net Acc. Bal.", DateKeyUtils.formatCurrency(totalNetBalance)),
+                ReportMetricKpi("Courier (Cust)", DateKeyUtils.formatCurrency(totalCustomerCourier))
             ),
-            columnHeaders = listOf("Product", "Unit", "Ordered", "Produced", "Delivered", "Order Due", "Sales Value"),
-            columnWeights = listOf(1.75f, 0.65f, 0.9f, 0.9f, 0.9f, 0.9f, 1.15f),
+            columnHeaders = listOf("Item", "Qty (Ord/Prod/Deliv)", "Qty Due", "Billed / Coll", "Pay Due", "Courier (Own/Cust)", "Net Acc. Bal."),
+            columnWeights = listOf(1.6f, 1.3f, 0.8f, 1.2f, 0.85f, 1.1f, 1.0f),
             rows = rows,
             totalsRow = listOf(
                 "TOTAL (${sortedBuckets.size})",
-                "-",
-                DateKeyUtils.formatQty(totalOrdered),
-                DateKeyUtils.formatQty(totalProduced),
-                DateKeyUtils.formatQty(totalDelivered),
+                "Ord ${DateKeyUtils.formatQty(totalOrdered)} / Del ${DateKeyUtils.formatQty(totalDelivered)}",
                 DateKeyUtils.formatQty(totalDueQty),
-                DateKeyUtils.formatCurrency(totalSales)
+                "Bill ${DateKeyUtils.formatCurrency(totalSales)} / Coll ${DateKeyUtils.formatCurrency(totalCollected)}",
+                DateKeyUtils.formatCurrency(totalPayDue),
+                "Own ${DateKeyUtils.formatCurrency(totalCompanyCourier)} / Cust ${DateKeyUtils.formatCurrency(totalCustomerCourier)}",
+                DateKeyUtils.formatCurrency(totalNetBalance)
             ),
             textSummary = summaryText,
             fileBaseName = "DailyOps_ProductWise_$stamp"
+        )
+    }
+
+    private fun buildSingleItemReport(
+        item: ReportItemOption,
+        useDateRange: Boolean,
+        rawStart: String,
+        rawEnd: String,
+        generatedAt: String,
+        stamp: String,
+        filterQuery: String,
+        itemOrders: List<CustomerOrder>,
+        itemProds: List<ProductionBatch>,
+        itemDelivs: List<DeliveryRecord>
+    ): ReportDocument {
+        val (fromDate, toDate) = if (rawStart <= rawEnd) rawStart to rawEnd else rawEnd to rawStart
+
+        val activeOrders = itemOrders
+            .filter { it.orderStatus != OrderStatus.CANCELLED }
+            .let { list -> if (useDateRange) list.filter { it.dateKey in fromDate..toDate } else list }
+            .sortedByDescending { it.dateKey }
+
+        val activeOrderIds = activeOrders.map { it.id }.toSet()
+        val cancelledOrderIds = itemOrders.filter { it.orderStatus == OrderStatus.CANCELLED }.map { it.id }.toSet()
+
+        val activeProds = itemProds
+            .filter { it.orderId !in cancelledOrderIds }
+            .let { list ->
+                if (useDateRange) {
+                    list.filter {
+                        it.dateKey in fromDate..toDate ||
+                            it.orderId in activeOrderIds ||
+                            it.productionRuns.any { r -> (DateKeyUtils.normalizeDateKey(r.runDate) ?: r.runDate) in fromDate..toDate }
+                    }
+                } else {
+                    list
+                }
+            }
+
+        val activeDelivs = itemDelivs
+            .filter { it.orderId !in cancelledOrderIds }
+            .let { list ->
+                if (useDateRange) {
+                    list.filter { d ->
+                        val condDate = DateKeyUtils.normalizeDateKey(d.conditionReceivedDate) ?: d.conditionReceivedDate
+                        d.dateKey in fromDate..toDate ||
+                            d.orderId in activeOrderIds ||
+                            (d.conditionEnabled && d.conditionReceived && condDate in fromDate..toDate)
+                    }
+                } else {
+                    list
+                }
+            }
+
+        val ordersById = activeOrders.associateBy { it.id }
+        val prodsById = activeProds.associateBy { it.id }
+        val batchesByOrderId = activeProds.filter { it.orderId.isNotBlank() }.associateBy { it.orderId }
+        val delivsById = activeDelivs.associateBy { it.id }
+        val delivsByOrderId = activeDelivs.filter { it.orderId.isNotBlank() }.groupBy { it.orderId }
+        val delivsByProdId = activeDelivs.filter { it.productionId.isNotBlank() }.groupBy { it.productionId }
+
+        fun resolveBatchDelivs(batch: ProductionBatch?, orderId: String): List<DeliveryRecord> {
+            val fromIds = batch?.effectiveDeliveryIds?.mapNotNull { delivsById[it] }.orEmpty()
+            val fromProd = batch?.let { delivsByProdId[it.id] }.orEmpty()
+            val fromOrder = orderId.takeIf { it.isNotBlank() }?.let { delivsByOrderId[it] }.orEmpty()
+            return (fromIds + fromProd + fromOrder).distinctBy { it.id }
+        }
+
+        fun itemCourierSharesForDelivs(delivs: List<DeliveryRecord>): Pair<Double, Double> {
+            var ownSum = 0.0
+            var custSum = 0.0
+            delivs.forEach { d ->
+                val allocs = allocateDeliveryByItems(d, ordersById, prodsById)
+                val matching = allocs.filter { it.itemKey == item.key }
+                if (matching.isNotEmpty()) {
+                    ownSum += matching.sumOf { it.companyFeeShare }
+                    custSum += matching.sumOf { it.customerFeeShare }
+                } else if (allocs.isEmpty() && d.deliveryFee > 0.0) {
+                    ownSum += d.companyCourierCharge
+                    custSum += d.customerCourierCharge
+                }
+            }
+            return ownSum to custSum
+        }
+
+        val rows = mutableListOf<ReportTableRow>()
+        val linkedBatchIds = mutableSetOf<String>()
+        var totalOrderedQty = 0.0
+        var totalProducedQty = 0.0
+        var totalDeliveredQty = 0.0
+        var totalBilled = 0.0
+        var totalCollected = 0.0
+        var totalOwnCourier = 0.0
+        var totalCustCourier = 0.0
+
+        activeOrders.forEach { order ->
+            val batch = batchesByOrderId[order.id]
+            if (batch != null) linkedBatchIds.add(batch.id)
+            val delivs = resolveBatchDelivs(batch, order.id)
+            val items = order.effectiveItems
+            val orderLineSum = items.sumOf {
+                if (it.lineTotal > 0.0) it.lineTotal else it.quantity * it.unitPrice
+            }.takeIf { it > 0.0 } ?: order.totalAmount
+
+            val matchedLines = items.withIndex().filter { (_, line) ->
+                normalizeItemKey(line.itemName, line.unit) == item.key
+            }
+            if (matchedLines.isEmpty()) return@forEach
+
+            val (orderOwnFee, orderCustFee) = itemCourierSharesForDelivs(delivs)
+            val feeSplitOwn = orderOwnFee / matchedLines.size
+            val feeSplitCust = orderCustFee / matchedLines.size
+
+            val byPart = if (order.lastCollectedBy.isNotBlank()) " • by ${order.lastCollectedBy}" else ""
+            val payInfo = if (order.lastPaymentMethod.isNotBlank() || order.lastPaidDate.isNotBlank()) {
+                "\n${listOfNotNull(order.lastPaidDate.takeIf { it.isNotBlank() }, order.lastPaymentMethod.takeIf { it.isNotBlank() }).joinToString(" • ")}$byPart"
+            } else ""
+
+            matchedLines.forEach { (idx, line) ->
+                val matchedProdLine = batch?.items?.let { pItems ->
+                    pItems.firstOrNull {
+                        it.itemName.trim().equals(line.itemName.trim(), ignoreCase = true)
+                    } ?: pItems.getOrNull(idx)
+                }
+                val itemProd = when {
+                    matchedProdLine != null -> matchedProdLine.producedQty
+                    items.size == 1 && batch != null -> batch.producedQty
+                    else -> 0.0
+                }
+                val itemDeliv = when {
+                    matchedProdLine != null && matchedProdLine.deliveredQty > 0.0 -> matchedProdLine.deliveredQty
+                    items.size == 1 && batch != null && batch.deliveredQty > 0.0 -> batch.deliveredQty
+                    else -> 0.0
+                }
+                val prodSteps = buildItemRunStepsText(batch, line.itemName, line.quantity, itemProd, line.unit)
+                val delivSteps = buildItemDeliveryStepsText(delivs, line.itemName, items.size, line.quantity, itemDeliv, line.unit, includeMediaForSingle = true)
+
+                val matchesFilter = filterQuery.isEmpty() ||
+                    order.customerName.lowercase().contains(filterQuery) ||
+                    order.customerPhone.lowercase().contains(filterQuery) ||
+                    order.dateKey.contains(filterQuery) ||
+                    line.itemSize.lowercase().contains(filterQuery) ||
+                    line.brandType.lowercase().contains(filterQuery) ||
+                    delivSteps.lowercase().contains(filterQuery)
+                if (!matchesFilter) return@forEach
+
+                val lineAmt = if (line.lineTotal > 0.0) line.lineTotal else line.quantity * line.unitPrice
+                val ratio = if (orderLineSum > 0.0) (lineAmt / orderLineSum).coerceIn(0.0, 1.0) else (1.0 / items.size.coerceAtLeast(1))
+                val itemBilled = if (order.totalAmount > 0.0) order.totalAmount * ratio else lineAmt
+                val itemPaid = order.effectivePaidAmount * ratio
+                val itemPayDue = (itemBilled - itemPaid).coerceAtLeast(0.0)
+                val itemNetBal = itemPaid - feeSplitOwn
+                val qtyDue = (line.quantity - itemDeliv).coerceAtLeast(0.0)
+
+                totalOrderedQty += line.quantity
+                totalProducedQty += itemProd
+                totalDeliveredQty += itemDeliv
+                totalBilled += itemBilled
+                totalCollected += itemPaid
+                totalOwnCourier += feeSplitOwn
+                totalCustCourier += feeSplitCust
+
+                val metaParts = listOfNotNull(
+                    line.itemSize.takeIf { it.isNotBlank() },
+                    line.brandType.takeIf { it.isNotBlank() },
+                    order.customerPhone.takeIf { it.isNotBlank() }
+                )
+                val metaLine = if (metaParts.isNotEmpty()) "\n${metaParts.joinToString(" • ")}" else ""
+                val hasPending = itemPayDue > 0.009 || qtyDue > 0.001
+
+                rows.add(
+                    ReportTableRow(
+                        cells = listOf(
+                            "${order.dateKey} • ${order.customerName.ifBlank { "Walk-in" }}$metaLine",
+                            "Ord: ${DateKeyUtils.formatQty(line.quantity)} ${line.unit}\n$prodSteps",
+                            delivSteps,
+                            DateKeyUtils.formatCurrency(itemBilled),
+                            "${DateKeyUtils.formatCurrency(itemPaid)}$payInfo",
+                            "Own: ${DateKeyUtils.formatCurrency(feeSplitOwn)}\nCust: ${DateKeyUtils.formatCurrency(feeSplitCust)}",
+                            "Net: ${DateKeyUtils.formatCurrency(itemNetBal)}\nDue: ${DateKeyUtils.formatCurrency(itemPayDue)}"
+                        ),
+                        statusBadge = if (hasPending) "Due" else "Clear",
+                        highlightWarning = hasPending
+                    )
+                )
+            }
+        }
+
+        // Standalone batches containing this item
+        activeProds.filter { it.id !in linkedBatchIds }.forEach { batch ->
+            val delivs = resolveBatchDelivs(batch, batch.orderId)
+            val (batchOwnFee, batchCustFee) = itemCourierSharesForDelivs(delivs)
+            if (batch.items.isNotEmpty()) {
+                val matched = batch.items.filter { normalizeItemKey(it.itemName, it.unit) == item.key }
+                if (matched.isEmpty()) return@forEach
+                val feeOwn = batchOwnFee / matched.size
+                val feeCust = batchCustFee / matched.size
+                matched.forEach { pLine ->
+                    val prodSteps = buildItemRunStepsText(batch, pLine.itemName, pLine.targetQty, pLine.producedQty, pLine.unit)
+                    val delivSteps = buildItemDeliveryStepsText(delivs, pLine.itemName, batch.items.size, pLine.targetQty, pLine.deliveredQty, pLine.unit, includeMediaForSingle = true)
+                    val matchesFilter = filterQuery.isEmpty() ||
+                        batch.customerName.lowercase().contains(filterQuery) ||
+                        batch.dateKey.contains(filterQuery) ||
+                        delivSteps.lowercase().contains(filterQuery)
+                    if (!matchesFilter) return@forEach
+                    val billed = pLine.targetQty * pLine.unitPrice
+                    val qtyDue = (pLine.targetQty - pLine.deliveredQty).coerceAtLeast(0.0)
+                    totalOrderedQty += pLine.targetQty
+                    totalProducedQty += pLine.producedQty
+                    totalDeliveredQty += pLine.deliveredQty
+                    totalBilled += billed
+                    totalOwnCourier += feeOwn
+                    totalCustCourier += feeCust
+
+                    rows.add(
+                        ReportTableRow(
+                            cells = listOf(
+                                "${batch.dateKey} • ${batch.customerName.ifBlank { "Stock Batch" }} (Batch)",
+                                "Ord: ${DateKeyUtils.formatQty(pLine.targetQty)} ${pLine.unit}\n$prodSteps",
+                                delivSteps,
+                                DateKeyUtils.formatCurrency(billed),
+                                "৳0",
+                                "Own: ${DateKeyUtils.formatCurrency(feeOwn)}\nCust: ${DateKeyUtils.formatCurrency(feeCust)}",
+                                "Net: ${DateKeyUtils.formatCurrency(-feeOwn)}\nDue: ${DateKeyUtils.formatCurrency(billed)}"
+                            ),
+                            statusBadge = if (qtyDue > 0.001) "Due" else "Clear",
+                            highlightWarning = qtyDue > 0.001 || billed > 0.0
+                        )
+                    )
+                }
+            } else if (normalizeItemKey(batch.productName, batch.unit) == item.key) {
+                val prodSteps = buildItemRunStepsText(batch, batch.productName, batch.targetQty, batch.producedQty, batch.unit)
+                val delivSteps = buildItemDeliveryStepsText(delivs, batch.productName, 1, batch.targetQty, batch.deliveredQty, batch.unit, includeMediaForSingle = true)
+                val matchesFilter = filterQuery.isEmpty() ||
+                    batch.customerName.lowercase().contains(filterQuery) ||
+                    batch.dateKey.contains(filterQuery) ||
+                    delivSteps.lowercase().contains(filterQuery)
+                if (matchesFilter) {
+                    val billed = (batch.targetQty * batch.unitPrice).takeIf { it > 0.0 } ?: batch.codAmount
+                    val qtyDue = (batch.targetQty - batch.deliveredQty).coerceAtLeast(0.0)
+                    totalOrderedQty += batch.targetQty
+                    totalProducedQty += batch.producedQty
+                    totalDeliveredQty += batch.deliveredQty
+                    totalBilled += billed
+                    totalOwnCourier += batchOwnFee
+                    totalCustCourier += batchCustFee
+
+                    rows.add(
+                        ReportTableRow(
+                            cells = listOf(
+                                "${batch.dateKey} • ${batch.customerName.ifBlank { "Stock Batch" }} (Batch)",
+                                "Ord: ${DateKeyUtils.formatQty(batch.targetQty)} ${batch.unit}\n$prodSteps",
+                                delivSteps,
+                                DateKeyUtils.formatCurrency(billed),
+                                "৳0",
+                                "Own: ${DateKeyUtils.formatCurrency(batchOwnFee)}\nCust: ${DateKeyUtils.formatCurrency(batchCustFee)}",
+                                "Net: ${DateKeyUtils.formatCurrency(-batchOwnFee)}\nDue: ${DateKeyUtils.formatCurrency(billed)}"
+                            ),
+                            statusBadge = if (qtyDue > 0.001) "Due" else "Clear",
+                            highlightWarning = qtyDue > 0.001 || billed > 0.0
+                        )
+                    )
+                }
+            }
+        }
+
+        val totalPayDue = (totalBilled - totalCollected).coerceAtLeast(0.0)
+        val totalQtyDue = (totalOrderedQty - totalDeliveredQty).coerceAtLeast(0.0)
+        val netAccountBalance = totalCollected - totalOwnCourier
+        val periodLabel = if (useDateRange) "$fromDate to $toDate" else "All Time"
+
+        val summaryText = buildString {
+            appendLine("*DailyOps - Item Accounting Statement*")
+            appendLine("Item: ${item.itemName} (${item.unit}) | Period: $periodLabel")
+            appendLine("Orders: ${activeOrders.size} | Ordered: ${DateKeyUtils.formatQty(totalOrderedQty)} ${item.unit} | Produced: ${DateKeyUtils.formatQty(totalProducedQty)} | Delivered: ${DateKeyUtils.formatQty(totalDeliveredQty)} | Qty Due: ${DateKeyUtils.formatQty(totalQtyDue)}")
+            appendLine("Total Billed: ${DateKeyUtils.formatCurrency(totalBilled)} | Collected: ${DateKeyUtils.formatCurrency(totalCollected)} | Pay Due: ${DateKeyUtils.formatCurrency(totalPayDue)}")
+            appendLine("Courier Charge — Own Paid: ${DateKeyUtils.formatCurrency(totalOwnCourier)} | Customer Pays: ${DateKeyUtils.formatCurrency(totalCustCourier)}")
+            appendLine("Net Item Account Balance (Collected - Own Courier): ${DateKeyUtils.formatCurrency(netAccountBalance)}")
+            if (rows.isNotEmpty()) {
+                appendLine()
+                appendLine("Step-by-Step Item Ledger (${rows.size}):")
+                rows.take(40).forEachIndexed { i, r ->
+                    appendLine("${i + 1}. ${r.cells[0].replace("\n", " | ")}")
+                    appendLine("   ${r.cells[1].replace("\n", " | ")}")
+                    appendLine("   Deliv: ${r.cells[2].replace("\n", " | ")}")
+                    appendLine("   Bill ${r.cells[3]} | Coll ${r.cells[4].replace("\n", " ")} | Courier(${r.cells[5].replace("\n", ", ")}) | ${r.cells[6].replace("\n", " | ")}")
+                }
+            }
+        }.trim()
+
+        val safeItemFile = item.itemName
+            .replace(Regex("[^a-zA-Z0-9]+"), "_")
+            .trim('_')
+            .ifBlank { "Item" }
+            .take(28)
+
+        return ReportDocument(
+            mode = ReportMode.PRODUCT_WISE,
+            title = "Item Ledger — ${item.itemName} (${item.unit})",
+            scopeLabel = "Item: ${item.itemName} (${item.unit}) • $periodLabel",
+            generatedAtLabel = "Generated $generatedAt",
+            kpis = listOf(
+                ReportMetricKpi("Orders", "${activeOrders.size}"),
+                ReportMetricKpi("Ord / Deliv", "${DateKeyUtils.formatQty(totalOrderedQty)} / ${DateKeyUtils.formatQty(totalDeliveredQty)}"),
+                ReportMetricKpi("Qty Due", "${DateKeyUtils.formatQty(totalQtyDue)} ${item.unit}"),
+                ReportMetricKpi("Total Billed", DateKeyUtils.formatCurrency(totalBilled)),
+                ReportMetricKpi("Collected", DateKeyUtils.formatCurrency(totalCollected)),
+                ReportMetricKpi("Pay Due", DateKeyUtils.formatCurrency(totalPayDue)),
+                ReportMetricKpi("Courier (Own)", DateKeyUtils.formatCurrency(totalOwnCourier)),
+                ReportMetricKpi("Courier (Cust)", DateKeyUtils.formatCurrency(totalCustCourier)),
+                ReportMetricKpi("Net Item Bal.", DateKeyUtils.formatCurrency(netAccountBalance))
+            ),
+            columnHeaders = listOf("Date / Customer", "Order & Prod Steps", "Delivery & Courier", "Billed", "Est. Paid", "Courier (Own/Cust)", "Net Bal / Due"),
+            columnWeights = listOf(1.35f, 1.35f, 1.65f, 0.85f, 0.95f, 1.05f, 1.05f),
+            rows = rows,
+            totalsRow = listOf(
+                "TOTAL (${rows.size} entries)",
+                "Ord ${DateKeyUtils.formatQty(totalOrderedQty)} / Prod ${DateKeyUtils.formatQty(totalProducedQty)}",
+                "Deliv ${DateKeyUtils.formatQty(totalDeliveredQty)} / Due ${DateKeyUtils.formatQty(totalQtyDue)}",
+                DateKeyUtils.formatCurrency(totalBilled),
+                DateKeyUtils.formatCurrency(totalCollected),
+                "Own ${DateKeyUtils.formatCurrency(totalOwnCourier)} / Cust ${DateKeyUtils.formatCurrency(totalCustCourier)}",
+                "Net ${DateKeyUtils.formatCurrency(netAccountBalance)} | Due ${DateKeyUtils.formatCurrency(totalPayDue)}"
+            ),
+            textSummary = summaryText,
+            fileBaseName = "DailyOps_Item_${safeItemFile}_$stamp"
         )
     }
 
@@ -1672,6 +2429,9 @@ object ReportDataBuilder {
 
         val deliveredCount = activeDelivs.count { it.deliveryStatus == DeliveryStatus.DELIVERED }
         val remainingOrderQtyDue = (totalTargetQty - totalDeliveredQty).coerceAtLeast(0.0)
+        val custCompanyCourier = activeDelivs.sumOf { it.companyCourierCharge }
+        val custCustomerCourier = activeDelivs.sumOf { it.customerCourierCharge }
+        val custNetBalance = totalPaid - custCompanyCourier
 
         val paymentHistoryEntries = activeOrders
             .flatMap { o ->
@@ -1698,6 +2458,8 @@ object ReportDataBuilder {
             appendLine("Period: ${if (useDateRange) "$fromDate to $toDate" else "All Time"}")
             appendLine("Orders: ${activeOrders.size} | Total Billed: ${DateKeyUtils.formatCurrency(totalBilled)}")
             appendLine("Collected: ${DateKeyUtils.formatCurrency(totalPaid)} | Pay Due: ${DateKeyUtils.formatCurrency(totalDue)}")
+            appendLine("Courier Charge — Own Paid: ${DateKeyUtils.formatCurrency(custCompanyCourier)} | Customer Pays: ${DateKeyUtils.formatCurrency(custCustomerCourier)}")
+            appendLine("Net Account Balance: ${DateKeyUtils.formatCurrency(custNetBalance)}")
             appendLine("Order Qty: ${DateKeyUtils.formatQty(totalTargetQty)} | Produced: ${DateKeyUtils.formatQty(totalProducedQty)} | Delivered: ${DateKeyUtils.formatQty(totalDeliveredQty)} | Order Due Qty: ${DateKeyUtils.formatQty(remainingOrderQtyDue)}")
             appendLine("Dispatches: $deliveredCount / ${activeDelivs.size} Delivered")
             if (paymentHistoryEntries.isNotEmpty()) {
@@ -1734,6 +2496,9 @@ object ReportDataBuilder {
                 ReportMetricKpi("Orders", "${activeOrders.size}"),
                 ReportMetricKpi("Total Billed", DateKeyUtils.formatCurrency(totalBilled)),
                 ReportMetricKpi("Collected", DateKeyUtils.formatCurrency(totalPaid)),
+                ReportMetricKpi("Courier (Own)", DateKeyUtils.formatCurrency(custCompanyCourier)),
+                ReportMetricKpi("Net Acc. Bal.", DateKeyUtils.formatCurrency(custNetBalance)),
+                ReportMetricKpi("Courier (Cust)", DateKeyUtils.formatCurrency(custCustomerCourier)),
                 ReportMetricKpi("Pay Due", DateKeyUtils.formatCurrency(totalDue)),
                 ReportMetricKpi("Produced", "${DateKeyUtils.formatQty(totalProducedQty)} / ${DateKeyUtils.formatQty(totalTargetQty)}"),
                 ReportMetricKpi("Deliv / Due Qty", "${DateKeyUtils.formatQty(totalDeliveredQty)} / ${DateKeyUtils.formatQty(remainingOrderQtyDue)}")
@@ -1748,7 +2513,7 @@ object ReportDataBuilder {
                 DateKeyUtils.formatCurrency(totalBilled),
                 DateKeyUtils.formatCurrency(totalPaid),
                 DateKeyUtils.formatCurrency(totalDue),
-                "Deliv ${DateKeyUtils.formatQty(totalDeliveredQty)} • Due ${DateKeyUtils.formatQty(remainingOrderQtyDue)}"
+                "Net ${DateKeyUtils.formatCurrency(custNetBalance)} • Deliv ${DateKeyUtils.formatQty(totalDeliveredQty)}"
             ),
             textSummary = summaryText,
             fileBaseName = "DailyOps_Customer_${safeCustomerFile}_$stamp"

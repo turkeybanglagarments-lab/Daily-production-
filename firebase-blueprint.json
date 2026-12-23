@@ -431,6 +431,11 @@
           "type": "number",
           "description": "Delivery charge."
         },
+        "courierChargePayer": {
+          "type": "string",
+          "enum": ["COMPANY", "CUSTOMER"],
+          "description": "Who bears the delivery/courier charge (COMPANY or CUSTOMER)."
+        },
         "notes": {
           "type": "string",
           "description": "Delivery instructions or outcome notes."

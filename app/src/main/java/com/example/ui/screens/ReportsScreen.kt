@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.PictureAsPdf
@@ -79,6 +80,7 @@ import com.example.data.model.DateKeyUtils
 import com.example.reports.ReportCustomerOption
 import com.example.reports.ReportDataBuilder
 import com.example.reports.ReportExportFormat
+import com.example.reports.ReportItemOption
 import com.example.reports.ReportMode
 import com.example.reports.ReportShareAndSaveHelper
 import com.example.ui.components.BackSubheaderButton
@@ -119,6 +121,7 @@ fun ReportsScreen(
     onShowMessage: (String) -> Unit,
     onBackToHome: () -> Unit,
     initialCustomerKey: String? = null,
+    initialItemKey: String? = null,
     initialMode: ReportMode? = null,
     modifier: Modifier = Modifier
 ) {
@@ -132,14 +135,21 @@ fun ReportsScreen(
     var rangeEndKey by rememberSaveable { mutableStateOf(DateKeyUtils.todayKey()) }
     var filterQuery by rememberSaveable { mutableStateOf("") }
     var selectedCustomerKey by rememberSaveable { mutableStateOf(initialCustomerKey) }
+    var selectedItemKey by rememberSaveable { mutableStateOf(initialItemKey) }
     var customerUseDateRange by rememberSaveable { mutableStateOf(false) }
+    var itemUseDateRange by rememberSaveable { mutableStateOf(false) }
     var showCustomerPickerSheet by remember { mutableStateOf(false) }
+    var showItemPickerSheet by remember { mutableStateOf(false) }
     var isExporting by remember { mutableStateOf(false) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(initialCustomerKey, initialMode) {
+    LaunchedEffect(initialCustomerKey, initialItemKey, initialMode) {
         if (initialCustomerKey != null) {
             selectedCustomerKey = initialCustomerKey
+            filterQuery = ""
+        }
+        if (initialItemKey != null) {
+            selectedItemKey = initialItemKey
             filterQuery = ""
         }
         if (initialMode != null) {
@@ -190,6 +200,22 @@ fun ReportsScreen(
         selectedCustomerKey?.let { key -> customerOptions.firstOrNull { it.key == key } }
     }
 
+    val itemOptions = remember(
+        dashboard.allOrders,
+        dashboard.allProductions,
+        dashboard.allDeliveries
+    ) {
+        ReportDataBuilder.collectItemOptions(
+            allOrders = dashboard.allOrders,
+            allProductions = dashboard.allProductions,
+            allDeliveries = dashboard.allDeliveries
+        )
+    }
+
+    val selectedItemOption = remember(selectedItemKey, itemOptions) {
+        selectedItemKey?.let { key -> itemOptions.firstOrNull { it.key == key } }
+    }
+
     val reportDoc = remember(
         selectedMode,
         dailyDateKey,
@@ -199,6 +225,9 @@ fun ReportsScreen(
         selectedCustomerKey,
         selectedCustomerOption,
         customerUseDateRange,
+        selectedItemKey,
+        selectedItemOption,
+        itemUseDateRange,
         dashboard.allOrders,
         dashboard.allProductions,
         dashboard.allDeliveries
@@ -214,7 +243,10 @@ fun ReportsScreen(
             allDeliveries = dashboard.allDeliveries,
             selectedCustomerKey = selectedCustomerKey,
             selectedCustomerOption = selectedCustomerOption,
-            customerUseDateRange = customerUseDateRange
+            customerUseDateRange = customerUseDateRange,
+            selectedItemKey = selectedItemKey,
+            selectedItemOption = selectedItemOption,
+            itemUseDateRange = itemUseDateRange
         )
     }
 
@@ -451,10 +483,10 @@ fun ReportsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (selectedCustomerOption != null) {
-                                "${selectedMode.label} • ${selectedCustomerOption.name}"
-                            } else {
-                                selectedMode.shortSubtitle
+                            text = buildString {
+                                append(selectedMode.shortSubtitle)
+                                selectedCustomerOption?.let { append(" • ${it.name}") }
+                                selectedItemOption?.let { append(" • Item: ${it.itemName}") }
                             },
                             style = MaterialTheme.typography.labelLarge,
                             color = NeonCyan,
@@ -581,6 +613,119 @@ fun ReportsScreen(
                                         onClick = {
                                             selectedCustomerKey = if (selectedCustomerKey == cust.key) null else cust.key
                                             filterQuery = ""
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Individual Item Scope Selector ("Every Item Hishab" across all modes & Product Wise Ledger)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Item-Wise Accounting Filter",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TextNebulaMuted
+                            )
+                            if (selectedItemOption != null) {
+                                TextButton(
+                                    onClick = { selectedItemKey = null },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("report_item_clear")
+                                ) {
+                                    Text("Show All Items", color = NeonCyan, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+
+                        Surface(
+                            onClick = { showItemPickerSheet = true },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (selectedItemOption != null) {
+                                NeonCyan.copy(alpha = 0.14f)
+                            } else {
+                                CosmicNavySurface.copy(alpha = 0.85f)
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (selectedItemOption != null) NeonCyan.copy(0.75f) else CyberPurple.copy(0.45f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .testTag("report_item_picker_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Inventory2,
+                                    contentDescription = null,
+                                    tint = if (selectedItemOption != null) NeonCyan else CyberPurple,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = selectedItemOption?.let { "${it.itemName} (${it.unit})" }
+                                            ?: "All Items (Select Individual Item Ledger)",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = TextIcePrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val subText = if (selectedItemOption != null) {
+                                        "${selectedItemOption.ordersCount} order(s) • Net Bal ${DateKeyUtils.formatCurrency(selectedItemOption.netAccountBalance)} • Own Courier ${DateKeyUtils.formatCurrency(selectedItemOption.companyCourierCharge)}"
+                                    } else {
+                                        "Tap to view separate accounting for any individual item"
+                                    }
+                                    Text(
+                                        text = subText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (selectedItemOption != null) NeonCyan else TextNebulaMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Outlined.ExpandMore,
+                                    contentDescription = "Choose item",
+                                    tint = if (selectedItemOption != null) NeonCyan else CyberPurple
+                                )
+                            }
+                        }
+
+                        if (itemOptions.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                QuickSelectableChip(
+                                    label = "All Items",
+                                    selected = selectedItemKey == null,
+                                    onClick = { selectedItemKey = null }
+                                )
+                                itemOptions.take(12).forEach { opt ->
+                                    QuickSelectableChip(
+                                        label = "${opt.itemName} (${opt.unit})",
+                                        selected = selectedItemKey == opt.key,
+                                        onClick = {
+                                            if (selectedItemKey == opt.key) {
+                                                selectedItemKey = null
+                                            } else {
+                                                selectedItemKey = opt.key
+                                                selectedMode = ReportMode.PRODUCT_WISE
+                                                filterQuery = ""
+                                            }
                                         }
                                     )
                                 }
@@ -762,11 +907,73 @@ fun ReportsScreen(
                         }
 
                         ReportMode.PRODUCT_WISE -> {
-                            ReportFilterBox(
-                                query = filterQuery,
-                                placeholder = "Filter by product / item name...",
-                                onQueryChange = { filterQuery = it }
-                            )
+                            if (selectedItemOption != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    QuickSelectableChip(
+                                        label = "All Time",
+                                        selected = !itemUseDateRange,
+                                        onClick = { itemUseDateRange = false }
+                                    )
+                                    QuickSelectableChip(
+                                        label = "Date Range",
+                                        selected = itemUseDateRange,
+                                        onClick = { itemUseDateRange = true }
+                                    )
+                                }
+                                if (itemUseDateRange) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        DateRangeChipButton(
+                                            label = "From",
+                                            dateKey = rangeStartKey,
+                                            onClick = { activeDateField = DateTargetField.RANGE_START },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        DateRangeChipButton(
+                                            label = "To",
+                                            dateKey = rangeEndKey,
+                                            onClick = { activeDateField = DateTargetField.RANGE_END },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        val today = DateKeyUtils.todayKey()
+                                        QuickRangeChip("Today") {
+                                            rangeStartKey = today
+                                            rangeEndKey = today
+                                        }
+                                        QuickRangeChip("Last 7 Days") {
+                                            rangeStartKey = DateKeyUtils.shiftDays(today, -6)
+                                            rangeEndKey = today
+                                        }
+                                        QuickRangeChip("Last 30 Days") {
+                                            rangeStartKey = DateKeyUtils.shiftDays(today, -29)
+                                            rangeEndKey = today
+                                        }
+                                    }
+                                }
+                                ReportFilterBox(
+                                    query = filterQuery,
+                                    placeholder = "Filter customer, courier or challan inside ${selectedItemOption.itemName}...",
+                                    onQueryChange = { filterQuery = it }
+                                )
+                            } else {
+                                ReportFilterBox(
+                                    query = filterQuery,
+                                    placeholder = "Filter by product / item name...",
+                                    onQueryChange = { filterQuery = it }
+                                )
+                            }
                         }
                     }
                 }
@@ -1033,10 +1240,18 @@ fun ReportsScreen(
             }
         } else {
             itemsIndexed(reportDoc.rows) { idx, row ->
+                val drillKey = row.drillItemKey
                 GlassNeonCard(
                     cornerRadius = 16.dp,
                     borderStart = if (row.highlightWarning) PrestigeGold.copy(0.65f) else NeonCyan.copy(0.42f),
                     borderEnd = if (row.highlightWarning) CyberPurple.copy(0.55f) else NeonBlue.copy(0.42f),
+                    onClick = if (drillKey != null) {
+                        {
+                            selectedItemKey = drillKey
+                            selectedMode = ReportMode.PRODUCT_WISE
+                            filterQuery = ""
+                        }
+                    } else null,
                     contentPadding = PaddingValues(12.dp)
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1186,6 +1401,232 @@ fun ReportsScreen(
             },
             onDismiss = { showCustomerPickerSheet = false }
         )
+    }
+
+    if (showItemPickerSheet) {
+        ReportItemPickerSheet(
+            items = itemOptions,
+            selectedItemKey = selectedItemKey,
+            onSelectAll = {
+                selectedItemKey = null
+                filterQuery = ""
+                showItemPickerSheet = false
+            },
+            onSelectItem = { option ->
+                selectedItemKey = option.key
+                selectedMode = ReportMode.PRODUCT_WISE
+                filterQuery = ""
+                showItemPickerSheet = false
+            },
+            onDismiss = { showItemPickerSheet = false }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ReportItemPickerSheet(
+    items: List<ReportItemOption>,
+    selectedItemKey: String?,
+    onSelectAll: () -> Unit,
+    onSelectItem: (ReportItemOption) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var search by remember { mutableStateOf("") }
+    val filtered = remember(items, search) {
+        val q = search.trim().lowercase()
+        if (q.isBlank()) {
+            items
+        } else {
+            items.filter {
+                it.itemName.lowercase().contains(q) || it.unit.lowercase().contains(q)
+            }
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = DeepNavyBg
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Select Individual Item Ledger",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextIcePrimary
+                    )
+                    Text(
+                        text = "${items.size} item(s) tracked across orders & production",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = NeonCyan
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Close item picker",
+                        tint = TextNebulaMuted
+                    )
+                }
+            }
+
+            ReportFilterBox(
+                query = search,
+                placeholder = "Search item name...",
+                onQueryChange = { search = it }
+            )
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                item {
+                    val isAllSelected = selectedItemKey == null
+                    Surface(
+                        onClick = onSelectAll,
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (isAllSelected) NeonCyan.copy(alpha = 0.16f) else CosmicNavySurface.copy(alpha = 0.88f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isAllSelected) NeonCyan else GlassNavyElevated
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .testTag("report_item_option_all")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Inventory2,
+                                contentDescription = null,
+                                tint = NeonCyan
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "All Items (Combined Summary)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = TextIcePrimary
+                                )
+                                Text(
+                                    text = "View accounting summary across every item",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextNebulaMuted
+                                )
+                            }
+                            if (isAllSelected) {
+                                Icon(
+                                    imageVector = Icons.Outlined.CheckCircle,
+                                    contentDescription = "Selected",
+                                    tint = NeonCyan
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (filtered.isEmpty()) {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 20.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "No items matched \"$search\"",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextNebulaMuted
+                            )
+                        }
+                    }
+                } else {
+                    items(filtered, key = { it.key }) { item ->
+                        val isSelected = selectedItemKey == item.key
+                        val qtyDue = (item.totalOrderedQty - item.totalDeliveredQty).coerceAtLeast(0.0)
+                        Surface(
+                            onClick = { onSelectItem(item) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isSelected) NeonCyan.copy(alpha = 0.16f) else GlassNavySurface.copy(alpha = 0.78f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSelected) NeonCyan else GlassNavyElevated
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .testTag("report_item_option_${item.key}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Inventory2,
+                                    contentDescription = null,
+                                    tint = if (isSelected) NeonCyan else CyberPurple
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${item.itemName} (${item.unit})",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = TextIcePrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val meta = buildString {
+                                        append("${item.ordersCount} ord • Ord ${DateKeyUtils.formatQty(item.totalOrderedQty)} / Deliv ${DateKeyUtils.formatQty(item.totalDeliveredQty)}")
+                                        if (qtyDue > 0.0) append(" • Due ${DateKeyUtils.formatQty(qtyDue)}")
+                                    }
+                                    Text(
+                                        text = meta,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextNebulaMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        text = "Net ${DateKeyUtils.formatCurrency(item.netAccountBalance)}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = NeonEmerald
+                                    )
+                                    if (item.companyCourierCharge > 0.0 || item.customerCourierCharge > 0.0) {
+                                        Text(
+                                            text = "Cour: ${DateKeyUtils.formatCurrency(item.companyCourierCharge)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            color = PrestigeGold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -3,6 +3,7 @@ package com.example.ui.viewmodel
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.model.CourierChargePayer
 import com.example.data.model.CustomerIdentityUtils
 import com.example.data.model.CustomerItemPreset
 import com.example.data.model.CustomerOrder
@@ -30,6 +31,7 @@ import com.example.data.model.SavedItem
 import com.example.data.repository.DailyOpsRepository
 import com.example.notifications.DeliveryReminderCalculator
 import com.example.notifications.DeliveryReminderItem
+import com.example.ui.sheets.ProductionDeliveryDraft
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -394,6 +396,10 @@ class DailyOpsViewModel(
             } else {
                 allNonCancelledOrders.sumOf { it.collectedAmountOnDate(dateKey) }
             }
+            val companyCourierCost = dateDelivs.sumOf { it.companyCourierCharge }
+            val customerCourierCost = dateDelivs.sumOf { it.customerCourierCharge }
+            val totalCourierCost = companyCourierCost + customerCourierCost
+            val netAccountBalance = collectedForSelectedPeriod - companyCourierCost
             val summary = DailySummary(
                 totalOrders = dateOrders.size,
                 activeOrders = dateOrders.count {
@@ -417,6 +423,10 @@ class DailyOpsViewModel(
                 pendingCodAmount = dateDelivs
                     .filter { it.deliveryStatus == DeliveryStatus.PENDING || it.deliveryStatus == DeliveryStatus.OUT_FOR_DELIVERY }
                     .sumOf { it.codAmount },
+                totalCourierCharge = totalCourierCost,
+                companyCourierCharge = companyCourierCost,
+                customerCourierCharge = customerCourierCost,
+                netAccountBalance = netAccountBalance,
                 totalCustomers = allCustomers.size
             )
 
@@ -954,6 +964,8 @@ class DailyOpsViewModel(
         supervisor: String,
         rawMaterialNotes: String,
         items: List<ProductionLineItem>,
+        deliveryDraft: ProductionDeliveryDraft? = null,
+        onPreparedForDelivery: ((ProductionBatch) -> Unit)? = null,
         onSubmitted: () -> Unit
     ) {
         viewModelScope.launch {
@@ -979,62 +991,75 @@ class DailyOpsViewModel(
                 rawMaterialNotes = rawMaterialNotes,
                 items = preservedItems
             )
-            val dispatchLines = preservedItems
-                .filter { it.readyToDeliverQty > 0.0 }
-                .map {
-                    DeliveryLineItem(
-                        itemName = it.itemName,
-                        itemSize = it.itemSize,
-                        brandType = it.brandType,
-                        qty = it.readyToDeliverQty,
-                        unit = it.unit,
-                        unitPrice = it.unitPrice
-                    )
-                }
-            val readyBatchQty = if (dispatchLines.isNotEmpty()) {
-                dispatchLines.sumOf { it.qty }
-            } else {
-                (producedQty - existingBatch.deliveredQty).coerceAtLeast(0.0)
-            }
-            val isNewDispatch = readyBatchQty > 0.0 || !existingBatch.isSubmittedToDelivery
-            val effectiveQty = if (isNewDispatch) readyBatchQty else producedQty
-            val targetId = if (isNewDispatch) null else existingBatch.deliveryId.takeIf { it.isNotBlank() }
 
-            val allDelivs = (dashboardState.value as? UiState.Success)?.data?.allDeliveries.orEmpty()
-            val priorDispatchedValue = allDelivs
-                .filter { it.productionId == existingBatch.id && it.id != targetId }
-                .sumOf { it.effectiveDeliveryAmount }
-            val pricing = ProductionPriceCalculator.calculateDispatch(
-                batch = updatedBatch,
-                dispatchQty = effectiveQty,
-                dispatchItems = dispatchLines,
-                alreadyDeliveredValue = priorDispatchedValue
-            )
+            if (deliveryDraft == null) {
+                val autoStatus = when {
+                    producedQty >= targetQty && targetQty > 0.0 -> ProductionStatus.COMPLETED
+                    producedQty > 0.0 -> ProductionStatus.IN_PROGRESS
+                    else -> existingBatch.productionStatus
+                }
+                val saveRes = repository.saveProduction(
+                    userId = currentUserId,
+                    existingBatch = existingBatch,
+                    dateKey = normalizedDate,
+                    productName = productName,
+                    batchCode = batchCode,
+                    targetQty = targetQty,
+                    producedQty = producedQty,
+                    unit = unit,
+                    shiftOrLine = shiftOrLine,
+                    supervisor = supervisor,
+                    rawMaterialNotes = rawMaterialNotes,
+                    status = autoStatus,
+                    items = preservedItems,
+                    unitPrice = unitPrice,
+                    onDelayedFailure = handleDelayedWriteError("saving production")
+                )
+                _isSaving.value = false
+                saveRes.onSuccess {
+                    _saveError.value = null
+                    if (onPreparedForDelivery != null) {
+                        onPreparedForDelivery(updatedBatch)
+                    } else {
+                        onSubmitted()
+                    }
+                }.onFailure { err ->
+                    val msg = formatSaveError(err, "Failed to save production details")
+                    _saveError.value = msg
+                    _messages.tryEmit(msg)
+                }
+                return@launch
+            }
+
+            val isNewDispatch = deliveryDraft.targetDeliveryId.isNullOrBlank()
             val nextDispatchNum = existingBatch.deliveryCount + 1
             val result = repository.submitProductionToDelivery(
                 userId = currentUserId,
                 batch = updatedBatch,
-                dispatchDateKey = DateKeyUtils.todayKey(),
-                dispatchedQty = effectiveQty,
-                dispatchedItems = dispatchLines,
-                targetDeliveryId = targetId,
+                dispatchDateKey = deliveryDraft.dispatchDateKey,
+                dispatchedQty = deliveryDraft.dispatchedQty,
+                dispatchedItems = deliveryDraft.dispatchedItems,
+                targetDeliveryId = deliveryDraft.targetDeliveryId,
                 producedQtyOverride = producedQty,
                 updatedProductionItems = preservedItems,
-                customerName = updatedBatch.customerName,
-                customerPhone = updatedBatch.customerPhone,
-                deliveryAddress = updatedBatch.deliveryAddress,
-                deliveryMedia = DeliveryMedia.RIDER,
-                driverName = "",
-                vehicleNote = "",
-                courierName = "",
-                courierBranch = "",
-                courierSlipNo = "",
-                conditionEnabled = false,
-                conditionAmount = 0.0,
-                deliveryAmount = pricing.producedValue,
-                codAmount = pricing.payableCod,
-                deliveryFee = 0.0,
-                notes = rawMaterialNotes,
+                customerName = deliveryDraft.customerName,
+                customerPhone = deliveryDraft.customerPhone,
+                deliveryAddress = deliveryDraft.deliveryAddress,
+                deliveryMedia = deliveryDraft.deliveryMedia,
+                driverName = deliveryDraft.driverName,
+                vehicleNote = deliveryDraft.vehicleNote,
+                courierName = deliveryDraft.courierName,
+                courierBranch = deliveryDraft.courierBranch,
+                courierSlipNo = deliveryDraft.courierSlipNo,
+                conditionEnabled = deliveryDraft.conditionEnabled,
+                conditionAmount = deliveryDraft.conditionAmount,
+                conditionReceived = deliveryDraft.conditionReceived,
+                conditionReceivedDate = deliveryDraft.conditionReceivedDate,
+                deliveryAmount = deliveryDraft.deliveryAmount,
+                codAmount = deliveryDraft.codAmount,
+                deliveryFee = deliveryDraft.deliveryFee,
+                courierChargePayer = deliveryDraft.courierChargePayer,
+                notes = deliveryDraft.notes,
                 onDelayedFailure = handleDelayedWriteError("submitting production to delivery")
             )
             _isSaving.value = false
@@ -1046,8 +1071,8 @@ class DailyOpsViewModel(
                 _messages.tryEmit(
                     when {
                         !synced -> "Submitted locally — will sync to cloud when online"
-                        isNewDispatch -> "Dispatch #$nextDispatchNum created (${DateKeyUtils.formatCurrency(pricing.producedValue)})"
-                        else -> "Production & Delivery updated (${DateKeyUtils.formatCurrency(pricing.producedValue)})"
+                        isNewDispatch -> "Dispatch #$nextDispatchNum created (${DateKeyUtils.formatCurrency(deliveryDraft.deliveryAmount)})"
+                        else -> "Production & Delivery updated (${DateKeyUtils.formatCurrency(deliveryDraft.deliveryAmount)})"
                     }
                 )
                 onSubmitted()
@@ -1113,6 +1138,7 @@ class DailyOpsViewModel(
         deliveryAmount: Double,
         codAmount: Double,
         deliveryFee: Double,
+        courierChargePayer: CourierChargePayer = CourierChargePayer.COMPANY,
         notes: String,
         onSubmitted: () -> Unit
     ) {
@@ -1145,6 +1171,7 @@ class DailyOpsViewModel(
                 deliveryAmount = deliveryAmount,
                 codAmount = codAmount,
                 deliveryFee = deliveryFee,
+                courierChargePayer = courierChargePayer,
                 notes = notes,
                 onDelayedFailure = handleDelayedWriteError("submitting delivery")
             )
@@ -1183,6 +1210,7 @@ class DailyOpsViewModel(
 
     fun updateExistingDelivery(
         delivery: DeliveryRecord,
+        dateKey: String = delivery.dateKey,
         customerName: String,
         customerPhone: String,
         deliveryAddress: String,
@@ -1199,6 +1227,7 @@ class DailyOpsViewModel(
         conditionReceivedDate: String = "",
         codAmount: Double,
         deliveryFee: Double,
+        courierChargePayer: CourierChargePayer = CourierChargePayer.COMPANY,
         notes: String,
         status: DeliveryStatus,
         onSaved: () -> Unit
@@ -1207,9 +1236,11 @@ class DailyOpsViewModel(
             _saveError.value = null
             _syncAlert.value = null
             _isSaving.value = true
+            val normalizedDate = DateKeyUtils.normalizeDateKey(dateKey) ?: delivery.dateKey
             val result = repository.updateExistingDelivery(
                 userId = currentUserId,
                 delivery = delivery,
+                dateKey = normalizedDate,
                 customerName = customerName,
                 customerPhone = customerPhone,
                 deliveryAddress = deliveryAddress,
@@ -1226,6 +1257,7 @@ class DailyOpsViewModel(
                 conditionReceivedDate = conditionReceivedDate,
                 codAmount = codAmount,
                 deliveryFee = deliveryFee,
+                courierChargePayer = courierChargePayer,
                 notes = notes,
                 status = status,
                 onDelayedFailure = handleDelayedWriteError("updating delivery")
@@ -1233,7 +1265,10 @@ class DailyOpsViewModel(
             _isSaving.value = false
             result.onSuccess { synced ->
                 _saveError.value = null
-                _messages.tryEmit(if (synced) "Delivery updated" else "Delivery updated offline — will sync when online")
+                if (!_showAllDates.value && normalizedDate != _selectedDateKey.value) {
+                    _selectedDateKey.value = normalizedDate
+                }
+                _messages.tryEmit(if (synced) "Delivery details updated" else "Delivery updated offline — will sync when online")
                 onSaved()
             }.onFailure { err ->
                 val msg = formatSaveError(err, "Failed to update delivery")

@@ -75,6 +75,7 @@ import com.example.data.repository.DailyOpsRepository
 import com.example.notifications.DeliveryNotificationHelper
 import com.example.notifications.DeliveryReminderPrefs
 import com.example.notifications.DeliveryReminderScheduler
+import com.example.reports.ReportDataBuilder
 import com.example.reports.ReportMode
 import com.example.ui.components.DailyOpsSidebarContent
 import com.example.ui.components.DailyOpsTopHeader
@@ -88,6 +89,7 @@ import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CustomersScreen
 import com.example.ui.screens.DeliveryScreen
 import com.example.ui.screens.DueListScreen
+import com.example.ui.screens.ItemsScreen
 import com.example.ui.screens.OrdersScreen
 import com.example.ui.screens.OverviewScreen
 import com.example.ui.screens.ProductionScreen
@@ -122,6 +124,7 @@ private enum class DailyOpsTab(val label: String) {
     ORDERS("Orders"),
     PRODUCTION("Production"),
     DELIVERY("Delivery"),
+    ITEMS("Items"),
     CUSTOMERS("Customers"),
     REGULAR_PRICE("Regular Price")
 }
@@ -228,6 +231,7 @@ private fun DailyOpsMainFeature(
     var isVaultLocked by rememberSaveable { mutableStateOf(VaultSecurityPrefs.isLockEnabled(context)) }
     var activeOverlay by rememberSaveable { mutableStateOf(OverlayHub.NONE) }
     var reportInitialCustomerKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var reportInitialItemKey by rememberSaveable { mutableStateOf<String?>(null) }
     var reportInitialMode by rememberSaveable { mutableStateOf<ReportMode?>(null) }
 
     val viewModel: DailyOpsViewModel = viewModel(
@@ -351,6 +355,7 @@ private fun DailyOpsMainFeature(
             BackHandler {
                 activeOverlay = OverlayHub.NONE
                 reportInitialCustomerKey = null
+                reportInitialItemKey = null
                 reportInitialMode = null
             }
         }
@@ -369,6 +374,7 @@ private fun DailyOpsMainFeature(
             DailyOpsTab.ORDERS -> SidebarDestination.ORDERS
             DailyOpsTab.PRODUCTION -> SidebarDestination.PRODUCTION
             DailyOpsTab.DELIVERY -> SidebarDestination.DELIVERY
+            DailyOpsTab.ITEMS -> SidebarDestination.ITEMS
             DailyOpsTab.CUSTOMERS -> SidebarDestination.CUSTOMERS
             DailyOpsTab.REGULAR_PRICE -> SidebarDestination.REGULAR_PRICE
         }
@@ -394,6 +400,18 @@ private fun DailyOpsMainFeature(
     val nonBrandedPriceCount = remember(loadedDashboard?.allRegularPrices) {
         loadedDashboard?.allRegularPrices?.count { it.brandType == ItemCatalogUtils.NON_BRANDED } ?: 0
     }
+    val trackedItemsCount = remember(
+        loadedDashboard?.allOrders,
+        loadedDashboard?.allProductions,
+        loadedDashboard?.allDeliveries
+    ) {
+        val data = loadedDashboard ?: return@remember 0
+        ReportDataBuilder.collectItemOptions(
+            allOrders = data.allOrders,
+            allProductions = data.allProductions,
+            allDeliveries = data.allDeliveries
+        ).size
+    }
 
     val originalLayoutDirection = LocalLayoutDirection.current
 
@@ -410,6 +428,7 @@ private fun DailyOpsMainFeature(
                         ordersCount = loadedDashboard?.allOrders?.size ?: 0,
                         batchesCount = loadedDashboard?.allProductions?.size ?: 0,
                         deliveriesCount = loadedDashboard?.allDeliveries?.size ?: 0,
+                        trackedItemsCount = trackedItemsCount,
                         customersCount = loadedDashboard?.allCustomers?.size ?: 0,
                         brandedPriceCount = brandedPriceCount,
                         nonBrandedPriceCount = nonBrandedPriceCount,
@@ -419,6 +438,7 @@ private fun DailyOpsMainFeature(
                         onSelectDestination = { destination ->
                             scope.launch { drawerState.close() }
                             reportInitialCustomerKey = null
+                            reportInitialItemKey = null
                             reportInitialMode = null
                             when (destination) {
                                 SidebarDestination.OVERVIEW -> {
@@ -436,6 +456,10 @@ private fun DailyOpsMainFeature(
                                 SidebarDestination.DELIVERY -> {
                                     activeOverlay = OverlayHub.NONE
                                     currentTab = DailyOpsTab.DELIVERY
+                                }
+                                SidebarDestination.ITEMS -> {
+                                    activeOverlay = OverlayHub.NONE
+                                    currentTab = DailyOpsTab.ITEMS
                                 }
                                 SidebarDestination.CUSTOMERS -> {
                                     activeOverlay = OverlayHub.NONE
@@ -570,6 +594,7 @@ private fun DailyOpsMainFeature(
                                     ReportsScreen(
                                         dashboard = data,
                                         initialCustomerKey = reportInitialCustomerKey,
+                                        initialItemKey = reportInitialItemKey,
                                         initialMode = reportInitialMode,
                                         onShowMessage = { msg ->
                                             scope.launch { snackbarHostState.showSnackbar(msg) }
@@ -577,6 +602,7 @@ private fun DailyOpsMainFeature(
                                         onBackToHome = {
                                             activeOverlay = OverlayHub.NONE
                                             reportInitialCustomerKey = null
+                                            reportInitialItemKey = null
                                             reportInitialMode = null
                                             currentTab = DailyOpsTab.OVERVIEW
                                         },
@@ -665,7 +691,10 @@ private fun DailyOpsMainFeature(
 
                                         is UiState.Success -> {
                                             val data = state.data
-                                            if (currentTab != DailyOpsTab.CUSTOMERS && currentTab != DailyOpsTab.REGULAR_PRICE) {
+                                            if (currentTab != DailyOpsTab.CUSTOMERS &&
+                                                currentTab != DailyOpsTab.REGULAR_PRICE &&
+                                                currentTab != DailyOpsTab.ITEMS
+                                            ) {
                                                 DateNavigatorBar(
                                                     selectedDateKey = data.selectedDateKey,
                                                     showAllDates = data.showAllDates,
@@ -683,6 +712,7 @@ private fun DailyOpsMainFeature(
                                                         DailyOpsTab.ORDERS -> "Search customer, item, phone..."
                                                         DailyOpsTab.PRODUCTION -> "Search product, order, batch..."
                                                         DailyOpsTab.DELIVERY -> "Search recipient, driver, address..."
+                                                        DailyOpsTab.ITEMS -> "Search item name, brand, size, unit..."
                                                         DailyOpsTab.CUSTOMERS -> "Search customer name, phone, address..."
                                                         DailyOpsTab.REGULAR_PRICE -> "Search item name, size, colour, price..."
                                                         DailyOpsTab.OVERVIEW -> ""
@@ -700,6 +730,7 @@ private fun DailyOpsMainFeature(
                                                     onAddCustomerClick = { activeEditor = ActiveEditor.Customer() },
                                                     onOpenReports = {
                                                         reportInitialCustomerKey = null
+                                                        reportInitialItemKey = null
                                                         reportInitialMode = null
                                                         activeOverlay = OverlayHub.REPORTS
                                                     },
@@ -804,6 +835,20 @@ private fun DailyOpsMainFeature(
                                                         )
                                                     },
                                                     onDeleteDelivery = { deliveryId -> viewModel.deleteDelivery(deliveryId) },
+                                                    modifier = Modifier.weight(1f)
+                                                )
+
+                                                DailyOpsTab.ITEMS -> ItemsScreen(
+                                                    dashboard = data,
+                                                    onOpenItemLedger = { itemKey ->
+                                                        reportInitialCustomerKey = null
+                                                        reportInitialItemKey = itemKey
+                                                        reportInitialMode = ReportMode.PRODUCT_WISE
+                                                        activeOverlay = OverlayHub.REPORTS
+                                                    },
+                                                    onGoToOrders = {
+                                                        currentTab = DailyOpsTab.ORDERS
+                                                    },
                                                     modifier = Modifier.weight(1f)
                                                 )
 
@@ -952,9 +997,16 @@ private fun DailyOpsMainFeature(
                 if (bid.isBlank()) emptyList()
                 else successData?.allDeliveries?.filter { it.productionId == bid }.orEmpty()
             }
+            val editBatchOrderDue = remember(successData?.allOrders, editor.existing?.orderId) {
+                editor.existing?.orderId?.takeIf { it.isNotBlank() }?.let { oid ->
+                    successData?.allOrders?.firstOrNull { it.id == oid }?.dueAmount
+                }
+            }
             ProductionEditorSheet(
                 existingBatch = editor.existing,
                 existingDeliveries = editBatchDeliveries,
+                orderRemainingDue = editBatchOrderDue,
+                savedCustomers = savedCustomers,
                 activeDateKey = currentDateKey,
                 prevDueSummary = editor.existing?.let { successData?.customerPrevDueMap?.get(it.id) },
                 savedItems = savedItems,
@@ -991,7 +1043,7 @@ private fun DailyOpsMainFeature(
                     )
                 },
                 onSubmitToDelivery = { dateKey, productName, batchCode, targetQty, producedQty, unit, unitPrice,
-                                       shiftOrLine, supervisor, rawMaterialNotes, items ->
+                                       shiftOrLine, supervisor, rawMaterialNotes, items, deliveryDraft ->
                     val existing = editor.existing
                     if (existing != null) {
                         viewModel.saveAndSubmitProductionFromEditor(
@@ -1007,6 +1059,10 @@ private fun DailyOpsMainFeature(
                             supervisor = supervisor,
                             rawMaterialNotes = rawMaterialNotes,
                             items = items,
+                            deliveryDraft = deliveryDraft,
+                            onPreparedForDelivery = { updatedBatch ->
+                                activeEditor = ActiveEditor.SubmitToDelivery(updatedBatch)
+                            },
                             onSubmitted = { activeEditor = null }
                         )
                     }
@@ -1077,7 +1133,7 @@ private fun DailyOpsMainFeature(
                              customerName, customerPhone, deliveryAddress, deliveryMedia,
                              driverName, vehicleNote, courierName, courierBranch, courierSlipNo,
                              conditionEnabled, conditionAmount, conditionReceived, conditionReceivedDate,
-                             deliveryAmount, codAmount, deliveryFee, notes ->
+                             deliveryAmount, codAmount, deliveryFee, courierChargePayer, notes ->
                     viewModel.submitProductionToDelivery(
                         batch = editor.batch,
                         dispatchDateKey = dispatchDateKey,
@@ -1102,6 +1158,7 @@ private fun DailyOpsMainFeature(
                         deliveryAmount = deliveryAmount,
                         codAmount = codAmount,
                         deliveryFee = deliveryFee,
+                        courierChargePayer = courierChargePayer,
                         notes = notes,
                         onSubmitted = { activeEditor = null }
                     )
@@ -1118,13 +1175,14 @@ private fun DailyOpsMainFeature(
                     viewModel.clearSaveError()
                     activeEditor = null
                 },
-                onSave = { customerName, customerPhone, deliveryAddress, itemsSummary,
+                onSave = { dateKey, customerName, customerPhone, deliveryAddress, itemsSummary,
                            deliveryMedia, driverName, vehicleNote, courierName,
                            courierBranch, courierSlipNo, conditionEnabled,
                            conditionAmount, conditionReceived, conditionReceivedDate,
-                           codAmount, deliveryFee, notes, status ->
+                           codAmount, deliveryFee, courierChargePayer, notes, status ->
                     viewModel.updateExistingDelivery(
                         delivery = editor.existing,
+                        dateKey = dateKey,
                         customerName = customerName,
                         customerPhone = customerPhone,
                         deliveryAddress = deliveryAddress,
@@ -1141,6 +1199,7 @@ private fun DailyOpsMainFeature(
                         conditionReceivedDate = conditionReceivedDate,
                         codAmount = codAmount,
                         deliveryFee = deliveryFee,
+                        courierChargePayer = courierChargePayer,
                         notes = notes,
                         status = status,
                         onSaved = { activeEditor = null }

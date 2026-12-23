@@ -126,6 +126,13 @@ fun DueListScreen(
     val unpaidTotalDue = remember(unpaidOrders) { unpaidOrders.sumOf { it.dueAmount } }
     val partialTotalDue = remember(partialOrders) { partialOrders.sumOf { it.dueAmount } }
     val totalCollected = remember(activeOrders) { activeOrders.sumOf { it.effectivePaidAmount } }
+    val companyCourierCharge = remember(dashboard.allDeliveries) {
+        dashboard.allDeliveries.sumOf { it.companyCourierCharge }
+    }
+    val customerCourierCharge = remember(dashboard.allDeliveries) {
+        dashboard.allDeliveries.sumOf { it.customerCourierCharge }
+    }
+    val netAccountBalance = totalCollected - companyCourierCharge
     val collectedSelectedDate = remember(activeOrders, dashboard.selectedDateKey, dashboard.showAllDates) {
         if (dashboard.showAllDates) {
             activeOrders.sumOf { it.effectivePaidAmount }
@@ -234,19 +241,19 @@ fun DueListScreen(
                         color = if (totalDueAmount > 0.009) PrestigeGold else NeonEmerald
                     )
                     DueSummaryColumn(
-                        label = "Unpaid (${unpaidOrders.size})",
-                        value = DateKeyUtils.formatCurrency(unpaidTotalDue),
-                        color = NeonRose
-                    )
-                    DueSummaryColumn(
-                        label = "Partial (${partialOrders.size})",
-                        value = DateKeyUtils.formatCurrency(partialTotalDue),
+                        label = "Gross Collect.",
+                        value = DateKeyUtils.formatCurrency(totalCollected),
                         color = NeonCyan
                     )
                     DueSummaryColumn(
-                        label = "Collected Bal.",
-                        value = DateKeyUtils.formatCurrency(totalCollected),
-                        color = NeonEmerald
+                        label = "Courier (Own)",
+                        value = "-${DateKeyUtils.formatCurrency(companyCourierCharge)}",
+                        color = if (companyCourierCharge > 0.009) NeonRose else TextNebulaMuted
+                    )
+                    DueSummaryColumn(
+                        label = "Net Acc. Bal.",
+                        value = DateKeyUtils.formatCurrency(netAccountBalance),
+                        color = if (netAccountBalance >= 0.0) NeonEmerald else NeonRose
                     )
                 }
                 HorizontalDivider(color = GlassNavyElevated)
@@ -255,8 +262,11 @@ fun DueListScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val custCourierNote = if (customerCourierCharge > 0.009) {
+                        " • Cust.Courier ${DateKeyUtils.formatCurrency(customerCourierCharge)}"
+                    } else ""
                     Text(
-                        text = "Billed ${DateKeyUtils.formatCurrency(totalBilledAmount)} − Collected ${DateKeyUtils.formatCurrency(totalCollected)} = Due ${DateKeyUtils.formatCurrency(totalDueAmount)}",
+                        text = "Billed ${DateKeyUtils.formatCurrency(totalBilledAmount)} • Unpaid ${DateKeyUtils.formatCurrency(unpaidTotalDue)} • Partial ${DateKeyUtils.formatCurrency(partialTotalDue)}$custCourierNote",
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = JetBrainsMonoFamily,
                         color = TextNebulaMuted,

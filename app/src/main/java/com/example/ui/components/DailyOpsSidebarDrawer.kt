@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Factory
 import androidx.compose.material.icons.outlined.Fingerprint
+import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.LocalShipping
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Payments
@@ -81,6 +82,7 @@ enum class SidebarDestination {
     ORDERS,
     PRODUCTION,
     DELIVERY,
+    ITEMS,
     CUSTOMERS,
     REGULAR_PRICE,
     DUE_LIST,
@@ -98,6 +100,7 @@ fun DailyOpsSidebarContent(
     ordersCount: Int,
     batchesCount: Int,
     deliveriesCount: Int,
+    trackedItemsCount: Int,
     customersCount: Int,
     brandedPriceCount: Int,
     nonBrandedPriceCount: Int,
@@ -228,6 +231,15 @@ fun DailyOpsSidebarContent(
                 accent = NeonBlue,
                 onClick = { onSelectDestination(SidebarDestination.DELIVERY) },
                 testTag = "drawer_nav_delivery"
+            )
+            SidebarMenuItem(
+                label = "Items",
+                icon = Icons.Outlined.Inventory2,
+                selected = activeDestination == SidebarDestination.ITEMS,
+                badge = trackedItemsCount.toString(),
+                accent = NeonEmerald,
+                onClick = { onSelectDestination(SidebarDestination.ITEMS) },
+                testTag = "drawer_nav_items"
             )
             SidebarMenuItem(
                 label = "Customers",

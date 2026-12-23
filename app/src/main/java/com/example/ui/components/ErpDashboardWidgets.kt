@@ -86,6 +86,10 @@ data class ErpEnterpriseMetrics(
     val deliveredCount: Int,
     val pendingCodAmount: Double,
     val conditionTotalAmount: Double,
+    val totalCourierCharge: Double,
+    val companyCourierCharge: Double,
+    val customerCourierCharge: Double,
+    val netAccountBalance: Double,
     val riderCount: Int,
     val courierCount: Int,
     val customersCount: Int,
@@ -110,6 +114,10 @@ data class ErpEnterpriseMetrics(
             val openDelivs = delivs.filter {
                 it.deliveryStatus == DeliveryStatus.PENDING || it.deliveryStatus == DeliveryStatus.OUT_FOR_DELIVERY
             }
+            val companyCourierCost = delivs.sumOf { it.companyCourierCharge }
+            val customerCourierCost = delivs.sumOf { it.customerCourierCharge }
+            val totalCourierCost = companyCourierCost + customerCourierCost
+            val netAccBalance = paidVal - companyCourierCost
             val uniquePrevDue = dashboard.customerPrevDueMap.values.distinctBy { it.customerKey }
 
             return ErpEnterpriseMetrics(
@@ -136,6 +144,10 @@ data class ErpEnterpriseMetrics(
                 deliveredCount = delivs.count { it.deliveryStatus == DeliveryStatus.DELIVERED },
                 pendingCodAmount = openDelivs.sumOf { it.codAmount },
                 conditionTotalAmount = delivs.filter { it.conditionEnabled }.sumOf { it.conditionAmount },
+                totalCourierCharge = totalCourierCost,
+                companyCourierCharge = companyCourierCost,
+                customerCourierCharge = customerCourierCost,
+                netAccountBalance = netAccBalance,
                 riderCount = delivs.count { it.mediaType == DeliveryMedia.RIDER },
                 courierCount = delivs.count { it.mediaType == DeliveryMedia.COURIER },
                 customersCount = dashboard.allCustomers.size,
@@ -178,11 +190,15 @@ fun ErpExecutiveKpiGrid(
             )
             val periodCollectedLabel = if (dashboard.showAllDates) "All" else "On ${dashboard.selectedDateKey.takeLast(5)}"
             ErpKpiTile(
-                title = "Collected Balance",
-                value = DateKeyUtils.formatCurrency(metrics.allPaidValue),
-                subtitle = "${metrics.collectionPercent}% • $periodCollectedLabel: ${DateKeyUtils.formatCurrency(dashboard.summary.totalPaidValue)}",
+                title = "Net Account Balance",
+                value = DateKeyUtils.formatCurrency(metrics.netAccountBalance),
+                subtitle = if (metrics.companyCourierCharge > 0.0) {
+                    "Gross ${DateKeyUtils.formatCurrency(metrics.allPaidValue)} − Courier ${DateKeyUtils.formatCurrency(metrics.companyCourierCharge)}"
+                } else {
+                    "${metrics.collectionPercent}% • Period Net: ${DateKeyUtils.formatCurrency(dashboard.summary.netAccountBalance)}"
+                },
                 icon = Icons.Outlined.AccountBalanceWallet,
-                accent = NeonEmerald,
+                accent = if (metrics.netAccountBalance >= 0.0) NeonEmerald else NeonRose,
                 onClick = onOpenDueList,
                 modifier = Modifier.weight(1f)
             )
@@ -222,9 +238,13 @@ fun ErpExecutiveKpiGrid(
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             ErpKpiTile(
-                title = "Logistics & COD",
+                title = "Logistics & Courier",
                 value = "${metrics.deliveredCount} / ${metrics.allDeliveriesCount}",
-                subtitle = "COD ${DateKeyUtils.formatCurrency(metrics.pendingCodAmount)} • R:${metrics.riderCount} C:${metrics.courierCount}",
+                subtitle = if (metrics.totalCourierCharge > 0.0) {
+                    "Fee ${DateKeyUtils.formatCurrency(metrics.totalCourierCharge)} (Own ${DateKeyUtils.formatCurrency(metrics.companyCourierCharge)})"
+                } else {
+                    "COD ${DateKeyUtils.formatCurrency(metrics.pendingCodAmount)} • R:${metrics.riderCount} C:${metrics.courierCount}"
+                },
                 icon = Icons.Outlined.LocalShipping,
                 accent = NeonBlue,
                 onClick = onNavigateDelivery,
@@ -546,9 +566,18 @@ fun ErpFinancialHealthCard(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            FinancialMiniStat("Collected", DateKeyUtils.formatCurrency(metrics.allPaidValue), NeonEmerald)
-            FinancialMiniStat("Remaining Due", DateKeyUtils.formatCurrency(metrics.allDueValue), if (metrics.allDueValue > 0.009) PrestigeGold else NeonEmerald)
-            FinancialMiniStat("Condition", DateKeyUtils.formatCurrency(metrics.conditionTotalAmount), NeonCyan)
+            FinancialMiniStat("Gross Collected", DateKeyUtils.formatCurrency(metrics.allPaidValue), NeonCyan)
+            FinancialMiniStat("Courier (Own)", "-${DateKeyUtils.formatCurrency(metrics.companyCourierCharge)}", NeonRose)
+            FinancialMiniStat(
+                "Net Account Bal",
+                DateKeyUtils.formatCurrency(metrics.netAccountBalance),
+                if (metrics.netAccountBalance >= 0.0) NeonEmerald else NeonRose
+            )
+            FinancialMiniStat(
+                "Due",
+                DateKeyUtils.formatCurrency(metrics.allDueValue),
+                if (metrics.allDueValue > 0.009) PrestigeGold else NeonEmerald
+            )
         }
     }
 }

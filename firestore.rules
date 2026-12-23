@@ -233,6 +233,7 @@ service cloud.firestore {
              (!('deliveryAmount' in data) || (data.deliveryAmount is number && data.deliveryAmount >= 0 && data.deliveryAmount <= 100000000)) &&
              data.codAmount is number && data.codAmount >= 0 && data.codAmount <= 100000000 &&
              data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 1000000 &&
+             (!('courierChargePayer' in data) || data.courierChargePayer in ['COMPANY', 'CUSTOMER']) &&
              data.notes is string && data.notes.size() <= 300 &&
              data.status in ['PENDING', 'OUT_FOR_DELIVERY', 'DELIVERED', 'FAILED'] &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
@@ -487,7 +488,7 @@ service cloud.firestore {
                            'courierName', 'courierBranch', 'courierSlipNo',
                            'conditionEnabled', 'conditionAmount', 'conditionReceived', 'conditionReceivedDate',
                            'deliveryAmount',
-                           'codAmount', 'deliveryFee', 'notes', 'status',
+                           'codAmount', 'deliveryFee', 'courierChargePayer', 'notes', 'status',
                            'createdAt', 'updatedAt'
                          ]) &&
                          isValidDelivery(incoming(), userId);
@@ -515,7 +516,7 @@ service cloud.firestore {
                              'courierName', 'courierBranch', 'courierSlipNo',
                              'conditionEnabled', 'conditionAmount', 'conditionReceived', 'conditionReceivedDate',
                              'deliveryAmount',
-                             'codAmount', 'deliveryFee', 'notes', 'status', 'updatedAt'
+                             'codAmount', 'deliveryFee', 'courierChargePayer', 'notes', 'status', 'updatedAt'
                            ]))
                          );
 

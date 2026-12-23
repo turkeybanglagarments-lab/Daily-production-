@@ -218,6 +218,7 @@ function validDeliveryPayload(uid, overrides = {}) {
     deliveryAmount: 2400,
     codAmount: 1400,
     deliveryFee: 150,
+    courierChargePayer: "COMPANY",
     notes: "Call before arrival",
     status: "PENDING",
     createdAt: now,
@@ -706,6 +707,7 @@ test("Owner production-to-delivery CRUD with Rider/Courier/Condition succeeds; i
       conditionAmount: 0,
       conditionReceived: false,
       conditionReceivedDate: "",
+      courierChargePayer: "CUSTOMER",
       status: "DELIVERED",
       notes: "Signed by manager",
       updatedAt: new Date(Date.now() - 500),
@@ -714,6 +716,11 @@ test("Owner production-to-delivery CRUD with Rider/Courier/Condition succeeds; i
   await assertFails(
     aliceDb.doc(`users/${ALICE_UID}/deliveries/deliv_bad`).set(
       validDeliveryPayload(ALICE_UID, { deliveryMedia: "DRONE" })
+    )
+  );
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/deliveries/deliv_bad_payer`).set(
+      validDeliveryPayload(ALICE_UID, { courierChargePayer: "THIRD_PARTY" })
     )
   );
 });

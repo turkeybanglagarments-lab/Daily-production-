@@ -70,6 +70,16 @@ enum class DeliveryMedia(val label: String) {
     }
 }
 
+enum class CourierChargePayer(val label: String, val shortLabel: String) {
+    COMPANY("Company / Own Pays", "Own Paid"),
+    CUSTOMER("Customer Pays", "Customer Pays");
+
+    companion object {
+        fun fromRaw(raw: String): CourierChargePayer =
+            entries.firstOrNull { it.name == raw } ?: COMPANY
+    }
+}
+
 @Keep
 @IgnoreExtraProperties
 data class CustomerProfile(
@@ -514,6 +524,7 @@ data class DeliveryRecord(
     val deliveryAmount: Double = 0.0,
     val codAmount: Double = 0.0,
     val deliveryFee: Double = 0.0,
+    val courierChargePayer: String = CourierChargePayer.COMPANY.name,
     val notes: String = "",
     val status: String = DeliveryStatus.PENDING.name,
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -521,6 +532,11 @@ data class DeliveryRecord(
 ) {
     val deliveryStatus: DeliveryStatus get() = DeliveryStatus.fromRaw(status)
     val mediaType: DeliveryMedia get() = DeliveryMedia.fromRaw(deliveryMedia)
+    val chargePayer: CourierChargePayer get() = CourierChargePayer.fromRaw(courierChargePayer)
+    val companyCourierCharge: Double
+        get() = if (chargePayer == CourierChargePayer.COMPANY) deliveryFee.coerceAtLeast(0.0) else 0.0
+    val customerCourierCharge: Double
+        get() = if (chargePayer == CourierChargePayer.CUSTOMER) deliveryFee.coerceAtLeast(0.0) else 0.0
     val effectiveDeliveryAmount: Double
         get() = if (deliveryAmount > 0.0) deliveryAmount else codAmount
     val hasCourierDetails: Boolean
@@ -552,6 +568,10 @@ data class DailySummary(
     val outForDeliveryCount: Int = 0,
     val deliveredCount: Int = 0,
     val pendingCodAmount: Double = 0.0,
+    val totalCourierCharge: Double = 0.0,
+    val companyCourierCharge: Double = 0.0,
+    val customerCourierCharge: Double = 0.0,
+    val netAccountBalance: Double = 0.0,
     val totalCustomers: Int = 0
 ) {
     val productionPercent: Int

@@ -2087,6 +2087,7 @@ class DailyOpsRepository(
         deliveryAmount: Double,
         codAmount: Double,
         deliveryFee: Double,
+        courierChargePayer: com.example.data.model.CourierChargePayer = com.example.data.model.CourierChargePayer.COMPANY,
         notes: String,
         onDelayedFailure: ((Throwable) -> Unit)? = null
     ): Result<Boolean> {
@@ -2294,6 +2295,7 @@ class DailyOpsRepository(
                         "deliveryAmount" to cleanDeliveryAmt,
                         "codAmount" to cleanCod,
                         "deliveryFee" to cleanFee,
+                        "courierChargePayer" to courierChargePayer.name,
                         "notes" to cleanNotes,
                         "status" to existingDelivStatus,
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -2327,6 +2329,7 @@ class DailyOpsRepository(
                         "deliveryAmount" to cleanDeliveryAmt,
                         "codAmount" to cleanCod,
                         "deliveryFee" to cleanFee,
+                        "courierChargePayer" to courierChargePayer.name,
                         "notes" to cleanNotes,
                         "status" to DeliveryStatus.PENDING.name,
                         "createdAt" to FieldValue.serverTimestamp(),
@@ -2412,6 +2415,7 @@ class DailyOpsRepository(
     suspend fun updateExistingDelivery(
         userId: String,
         delivery: DeliveryRecord,
+        dateKey: String = delivery.dateKey,
         customerName: String,
         customerPhone: String,
         deliveryAddress: String,
@@ -2428,6 +2432,7 @@ class DailyOpsRepository(
         conditionReceivedDate: String = "",
         codAmount: Double,
         deliveryFee: Double,
+        courierChargePayer: com.example.data.model.CourierChargePayer = com.example.data.model.CourierChargePayer.COMPANY,
         notes: String,
         status: DeliveryStatus,
         onDelayedFailure: ((Throwable) -> Unit)? = null
@@ -2436,7 +2441,7 @@ class DailyOpsRepository(
         return try {
             val uid = requireMatchingUser(userId)
             require(delivery.id.isNotBlank()) { "Delivery ID is required." }
-            val normalizedDateKey = validateDateKey(delivery.dateKey)
+            val normalizedDateKey = validateDateKey(dateKey)
             val cleanCustomer = customerName.trim().take(80)
             val cleanPhone = customerPhone.trim().take(30)
             val cleanAddress = deliveryAddress.trim().take(200)
@@ -2475,6 +2480,7 @@ class DailyOpsRepository(
                     "deliveryAmount" to delivery.deliveryAmount.coerceIn(0.0, 100_000_000.0),
                     "codAmount" to codAmount.coerceIn(0.0, 100_000_000.0),
                     "deliveryFee" to deliveryFee.coerceIn(0.0, 1_000_000.0),
+                    "courierChargePayer" to courierChargePayer.name,
                     "notes" to notes.trim().take(300),
                     "status" to status.name,
                     "updatedAt" to FieldValue.serverTimestamp()
