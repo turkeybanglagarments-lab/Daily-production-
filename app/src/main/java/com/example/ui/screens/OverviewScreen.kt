@@ -103,6 +103,7 @@ fun OverviewScreen(
     onNavigateProduction: () -> Unit,
     onNavigateDelivery: () -> Unit,
     onNavigateCustomers: () -> Unit,
+    onNavigateItems: () -> Unit = {},
     onEditOrder: (CustomerOrder) -> Unit,
     onEditProduction: (ProductionBatch) -> Unit,
     onSubmitProductionToDelivery: (ProductionBatch) -> Unit,
@@ -254,7 +255,8 @@ fun OverviewScreen(
                 onOpenDueList = onOpenDueList,
                 onNavigateProduction = onNavigateProduction,
                 onNavigateDelivery = onNavigateDelivery,
-                onNavigateCustomers = onNavigateCustomers
+                onNavigateCustomers = onNavigateCustomers,
+                onNavigateItems = onNavigateItems
             )
         }
 
@@ -594,6 +596,71 @@ fun OverviewScreen(
                                     Spacer(modifier = Modifier.width(5.dp))
                                     Text("Done")
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 10b. Total Items Breakdown Preview
+            if (metrics.itemOptions.isNotEmpty()) {
+                item {
+                    SectionHeaderRow(
+                        title = "Total Items Breakdown",
+                        countText = "${metrics.trackedItemsCount} items • Ord ${DateKeyUtils.formatQty(metrics.totalItemsOrderedQty)} • Prod ${DateKeyUtils.formatQty(metrics.totalItemsProducedQty)} • Deliv ${DateKeyUtils.formatQty(metrics.totalItemsDeliveredQty)}",
+                        onViewAll = onNavigateItems
+                    )
+                }
+                items(metrics.itemOptions.take(4), key = { "ov_item_${it.key}" }) { itemOpt ->
+                    GlassNeonCard(
+                        cornerRadius = 16.dp,
+                        borderStart = NeonCyan.copy(0.55f),
+                        borderEnd = CyberPurple.copy(0.45f),
+                        onClick = onNavigateItems,
+                        contentPadding = PaddingValues(13.dp),
+                        modifier = Modifier.testTag("ov_item_card_${itemOpt.key}")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${itemOpt.itemName} (${itemOpt.unit})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = TextIcePrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Order ${DateKeyUtils.formatQty(itemOpt.totalOrderedQty)} • Prod ${DateKeyUtils.formatQty(itemOpt.totalProducedQty)} • Deliv ${DateKeyUtils.formatQty(itemOpt.totalDeliveredQty)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    color = NeonCyan,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = DateKeyUtils.formatCurrency(itemOpt.totalBilledAmount),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    color = PrestigeGold
+                                )
+                                Text(
+                                    text = if (itemOpt.dueAmount > 0.01) {
+                                        "Due ${DateKeyUtils.formatCurrency(itemOpt.dueAmount)}"
+                                    } else {
+                                        "Settled"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    color = if (itemOpt.dueAmount > 0.01) NeonRose else NeonEmerald
+                                )
                             }
                         }
                     }

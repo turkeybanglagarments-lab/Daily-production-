@@ -741,6 +741,7 @@ private fun DailyOpsMainFeature(
                                                     onNavigateProduction = { currentTab = DailyOpsTab.PRODUCTION },
                                                     onNavigateDelivery = { currentTab = DailyOpsTab.DELIVERY },
                                                     onNavigateCustomers = { currentTab = DailyOpsTab.CUSTOMERS },
+                                                    onNavigateItems = { currentTab = DailyOpsTab.ITEMS },
                                                     onEditOrder = { order -> activeEditor = ActiveEditor.Order(existing = order) },
                                                     onEditProduction = { batch -> activeEditor = ActiveEditor.Production(batch) },
                                                     onSubmitProductionToDelivery = { batch ->

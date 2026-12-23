@@ -53,7 +53,10 @@ import com.example.data.model.DeliveryStatus
 import com.example.data.model.OrderStatus
 import com.example.data.model.PaymentStatus
 import com.example.data.model.ProductionStatus
+import com.example.reports.ReportDataBuilder
+import com.example.reports.ReportItemOption
 import com.example.ui.theme.CyberPurple
+import com.example.ui.theme.DeepNavyBg
 import com.example.ui.theme.GlassNavyElevated
 import com.example.ui.theme.GlassNavySurface
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -94,7 +97,12 @@ data class ErpEnterpriseMetrics(
     val courierCount: Int,
     val customersCount: Int,
     val prevDueCustomersCount: Int,
-    val prevDueTotalQty: Double
+    val prevDueTotalQty: Double,
+    val itemOptions: List<ReportItemOption>,
+    val trackedItemsCount: Int,
+    val totalItemsOrderedQty: Double,
+    val totalItemsProducedQty: Double,
+    val totalItemsDeliveredQty: Double
 ) {
     companion object {
         fun fromDashboard(dashboard: DailyOpsDashboardUi): ErpEnterpriseMetrics {
@@ -119,6 +127,11 @@ data class ErpEnterpriseMetrics(
             val totalCourierCost = companyCourierCost + customerCourierCost
             val netAccBalance = paidVal - companyCourierCost
             val uniquePrevDue = dashboard.customerPrevDueMap.values.distinctBy { it.customerKey }
+            val itemOptions = ReportDataBuilder.collectItemOptions(
+                allOrders = orders,
+                allProductions = prods,
+                allDeliveries = delivs
+            )
 
             return ErpEnterpriseMetrics(
                 allOrdersCount = orders.size,
@@ -152,7 +165,12 @@ data class ErpEnterpriseMetrics(
                 courierCount = delivs.count { it.mediaType == DeliveryMedia.COURIER },
                 customersCount = dashboard.allCustomers.size,
                 prevDueCustomersCount = uniquePrevDue.size,
-                prevDueTotalQty = uniquePrevDue.sumOf { it.previousRemainingProductionQty }
+                prevDueTotalQty = uniquePrevDue.sumOf { it.previousRemainingProductionQty },
+                itemOptions = itemOptions,
+                trackedItemsCount = itemOptions.size,
+                totalItemsOrderedQty = itemOptions.sumOf { it.totalOrderedQty },
+                totalItemsProducedQty = itemOptions.sumOf { it.totalProducedQty },
+                totalItemsDeliveredQty = itemOptions.sumOf { it.totalDeliveredQty }
             )
         }
     }
@@ -166,7 +184,8 @@ fun ErpExecutiveKpiGrid(
     onOpenDueList: () -> Unit,
     onNavigateProduction: () -> Unit,
     onNavigateDelivery: () -> Unit,
-    onNavigateCustomers: () -> Unit
+    onNavigateCustomers: () -> Unit,
+    onNavigateItems: () -> Unit = {}
 ) {
     val periodOrdersVal = dashboard.summary.totalOrderValue
     Column(
@@ -262,6 +281,131 @@ fun ErpExecutiveKpiGrid(
                 accent = if (metrics.prevDueCustomersCount > 0) PrestigeGold else NeonCyan,
                 onClick = onNavigateCustomers,
                 modifier = Modifier.weight(1f)
+            )
+        }
+
+        // Featured Total Items Summary Card -> Tap opens full Items tab
+        GlassNeonCard(
+            cornerRadius = 18.dp,
+            borderStart = NeonCyan.copy(alpha = 0.72f),
+            borderEnd = CyberPurple.copy(alpha = 0.65f),
+            onClick = onNavigateItems,
+            contentPadding = PaddingValues(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("erp_total_items_card")
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Inventory2,
+                            contentDescription = null,
+                            tint = NeonCyan,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column {
+                            Text(
+                                text = "Total Items",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = TextIcePrimary
+                            )
+                            Text(
+                                text = "${metrics.trackedItemsCount} tracked item(s) • Tap for item details",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextNebulaMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Details",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = NeonCyan
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
+                            contentDescription = "Open Total Items details",
+                            tint = NeonCyan,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TotalItemQtyChip(
+                        label = "Order",
+                        value = DateKeyUtils.formatQty(metrics.totalItemsOrderedQty),
+                        accent = NeonCyan,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TotalItemQtyChip(
+                        label = "Production",
+                        value = DateKeyUtils.formatQty(metrics.totalItemsProducedQty),
+                        accent = CyberPurple,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TotalItemQtyChip(
+                        label = "Delivery",
+                        value = DateKeyUtils.formatQty(metrics.totalItemsDeliveredQty),
+                        accent = NeonEmerald,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TotalItemQtyChip(
+    label: String,
+    value: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = DeepNavyBg.copy(alpha = 0.65f),
+        border = BorderStroke(0.8.dp, accent.copy(alpha = 0.42f)),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = TextNebulaMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleSmall,
+                fontFamily = JetBrainsMonoFamily,
+                fontWeight = FontWeight.Bold,
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

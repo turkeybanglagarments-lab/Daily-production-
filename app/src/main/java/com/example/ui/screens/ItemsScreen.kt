@@ -93,15 +93,15 @@ import com.example.ui.viewmodel.DailyOpsDashboardUi
 
 private enum class ItemStatusFilter(val label: String, val tag: String) {
     ALL("All Items", "items_filter_all"),
-    PROD_BAKI("Prod Baki", "items_filter_prod_baki"),
-    DUE_TAKA("Due Taka", "items_filter_due_taka"),
+    PROD_BAKI("Prod Due", "items_filter_prod_baki"),
+    DUE_TAKA("Due Amount", "items_filter_due_taka"),
     CLEARED("Cleared", "items_filter_cleared")
 }
 
 private enum class ItemSortOption(val label: String, val tag: String) {
     HIGH_SELL("High Sell", "items_sort_sell"),
     HIGH_DUE("High Due", "items_sort_due"),
-    PROD_BAKI("Prod Baki", "items_sort_prod_baki"),
+    PROD_BAKI("Prod Due", "items_sort_prod_baki"),
     NAME_ASC("A–Z", "items_sort_name")
 }
 
@@ -365,7 +365,7 @@ fun ItemsScreen(
                                 modifier = Modifier.weight(1f)
                             )
                             SummaryMetricPill(
-                                label = "Prod Baki",
+                                label = "Prod Due",
                                 value = DateKeyUtils.formatQty(aggregateProdBaki),
                                 accent = if (aggregateProdBaki > 0.001) PrestigeGold else NeonEmerald,
                                 modifier = Modifier.weight(1f)
@@ -390,7 +390,7 @@ fun ItemsScreen(
                                 modifier = Modifier.weight(1f)
                             )
                             SummaryMetricPill(
-                                label = "Due Taka",
+                                label = "Due Amount",
                                 value = DateKeyUtils.formatCurrency(aggregateDueTaka),
                                 accent = if (aggregateDueTaka > 0.01) NeonRose else NeonEmerald,
                                 modifier = Modifier.weight(1f)
@@ -583,9 +583,9 @@ private fun ItemDetailSummaryCard(
 
     val (badgeLabel, badgeBg, badgeFg) = when {
         hasProdBaki && hasPayDue -> Triple("Prod & Pay Due", StatusDangerBg, StatusDangerFg)
-        hasProdBaki -> Triple("Prod Baki", StatusWarningBg, StatusWarningFg)
+        hasProdBaki -> Triple("Prod Due", StatusWarningBg, StatusWarningFg)
         hasDelivBaki -> Triple("Deliv Pending", StatusInfoBg, StatusInfoFg)
-        hasPayDue -> Triple("Due Taka", StatusWarningBg, StatusWarningFg)
+        hasPayDue -> Triple("Due Amount", StatusWarningBg, StatusWarningFg)
         else -> Triple("Cleared", StatusSuccessBg, StatusSuccessFg)
     }
 
@@ -728,7 +728,7 @@ private fun ItemDetailSummaryCard(
                     )
                     ItemQuantityStatTile(
                         icon = if (hasProdBaki) Icons.Outlined.Schedule else Icons.Outlined.CheckCircle,
-                        label = "Prod Baki",
+                        label = "Prod Due",
                         value = "${DateKeyUtils.formatQty(item.productionRemainingQty)} ${item.unit}",
                         accent = if (hasProdBaki) PrestigeGold else NeonEmerald,
                         highlighted = hasProdBaki,
@@ -749,7 +749,7 @@ private fun ItemDetailSummaryCard(
                         color = TextNebulaMuted
                     )
                     Text(
-                        text = "Deliv Baki: ${DateKeyUtils.formatQty(item.deliveryRemainingQty)} ${item.unit}",
+                        text = "Deliv Due: ${DateKeyUtils.formatQty(item.deliveryRemainingQty)} ${item.unit}",
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = JetBrainsMonoFamily,
                         color = if (hasDelivBaki) NeonCyan else NeonEmerald
@@ -806,7 +806,7 @@ private fun ItemDetailSummaryCard(
                             modifier = Modifier.weight(1f)
                         )
                         ItemFinanceColumn(
-                            label = "Due Taka",
+                            label = "Due Amount",
                             amount = DateKeyUtils.formatCurrency(item.dueAmount),
                             color = if (hasPayDue) NeonRose else NeonEmerald,
                             modifier = Modifier.weight(1f)
@@ -979,7 +979,7 @@ private fun ItemFinanceColumn(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-            if (label == "Due Taka") {
+            if (label == "Due Amount") {
                 Icon(
                     imageVector = Icons.Outlined.Payments,
                     contentDescription = null,
