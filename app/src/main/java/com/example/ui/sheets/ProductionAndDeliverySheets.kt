@@ -4,6 +4,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,9 +25,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.LocalShipping
 import androidx.compose.material.icons.outlined.PersonSearch
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -51,8 +55,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -66,6 +72,10 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.CourierChargePayer
 import com.example.data.model.CustomerProductionDueSummary
 import com.example.data.model.CustomerProfile
+import com.example.data.model.DailyProductionConsumption
+import com.example.data.model.DailyProductionLog
+import com.example.data.model.DailyProductionPoolCalculator
+import com.example.data.model.DailyProductionPoolSummary
 import com.example.data.model.DateKeyUtils
 import com.example.data.model.DeliveryLineItem
 import com.example.data.model.DeliveryMedia
@@ -79,6 +89,7 @@ import com.example.data.model.ProductionRunEntry
 import com.example.data.model.ProductionStatus
 import com.example.data.model.SavedItem
 import com.example.ui.components.BarcodeQrScannerDialog
+import com.example.ui.theme.CyberPurple
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonEmerald
@@ -129,6 +140,7 @@ fun ProductionEditorSheet(
     activeDateKey: String = DateKeyUtils.todayKey(),
     prevDueSummary: CustomerProductionDueSummary? = null,
     savedItems: List<SavedItem> = emptyList(),
+    dailyProductionPools: List<DailyProductionPoolSummary> = emptyList(),
     defaultDateKey: String,
     isSaving: Boolean,
     saveError: String? = null,
@@ -146,7 +158,9 @@ fun ProductionEditorSheet(
         supervisor: String,
         rawMaterialNotes: String,
         status: ProductionStatus,
-        items: List<ProductionLineItem>
+        items: List<ProductionLineItem>,
+        customerName: String,
+        dailyProdConsumptions: List<DailyProductionConsumption>
     ) -> Unit,
     onSubmitToDelivery: (
         dateKey: String,
@@ -160,6 +174,8 @@ fun ProductionEditorSheet(
         supervisor: String,
         rawMaterialNotes: String,
         items: List<ProductionLineItem>,
+        customerName: String,
+        dailyProdConsumptions: List<DailyProductionConsumption>,
         deliveryDraft: ProductionDeliveryDraft?
     ) -> Unit
 ) {
@@ -167,6 +183,10 @@ fun ProductionEditorSheet(
     var dateKey by remember(existingBatch, defaultDateKey) {
         mutableStateOf(existingBatch?.dateKey ?: defaultDateKey)
     }
+    var batchCustomerName by remember(existingBatch) {
+        mutableStateOf(existingBatch?.customerName ?: "")
+    }
+    var showBatchCustomerMenu by remember { mutableStateOf(false) }
     var productName by remember(existingBatch) { mutableStateOf(existingBatch?.productName ?: "") }
     var batchCode by remember(existingBatch) { mutableStateOf(existingBatch?.batchCode ?: "") }
     var targetQtyText by remember(existingBatch) {
@@ -208,12 +228,24 @@ fun ProductionEditorSheet(
             }
         }
     }
+    var pickerTargetItemIdx by remember { mutableStateOf<Int?>(null) }
+    var suppressAutoPickerOnTap by remember(existingBatch) { mutableStateOf(false) }
+    val pendingDailyConsumptions = remember(existingBatch) {
+        mutableStateMapOf<String, DailyProductionConsumption>()
+    }
     var showDatePicker by remember { mutableStateOf(false) }
     var suppressProdSuggestionsForName by remember(existingBatch) {
         mutableStateOf(existingBatch?.productName?.takeIf { it.isNotBlank() })
     }
     val matchedProdSuggestions = remember(productName, savedItems) {
         ItemCatalogUtils.filterByFirstWordPrefix(savedItems, productName)
+    }
+    val allCustomerNameOptions = remember(savedCustomers, dailyProductionPools) {
+        (savedCustomers.map { it.name.trim() } +
+            dailyProductionPools.filter { !it.isNonBranded && it.customerName.isNotBlank() }.map { it.customerName })
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase() }
+            .sortedBy { it.lowercase() }
     }
     var validationError by remember { mutableStateOf<String?>(null) }
     val displayedError = validationError?.takeIf { it.isNotBlank() } ?: saveError?.takeIf { it.isNotBlank() }
@@ -542,6 +574,70 @@ fun ProductionEditorSheet(
                 }
             }
 
+            if (existingBatch == null || !existingBatch.isLinkedToOrder) {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = batchCustomerName,
+                        onValueChange = { next ->
+                            val clean = next.take(80)
+                            if (delivCustomerName.isBlank() || delivCustomerName == batchCustomerName) {
+                                delivCustomerName = clean
+                            }
+                            batchCustomerName = clean
+                        },
+                        label = { Text("Customer Name (Optional / For Branded Daily Prod)") },
+                        singleLine = true,
+                        trailingIcon = if (allCustomerNameOptions.isNotEmpty()) {
+                            {
+                                IconButton(
+                                    onClick = { showBatchCustomerMenu = true },
+                                    modifier = Modifier.testTag("prod_batch_customer_picker_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ArrowDropDown,
+                                        contentDescription = "Select customer name"
+                                    )
+                                }
+                            }
+                        } else null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("prod_batch_customer_input")
+                    )
+                    DropdownMenu(
+                        expanded = showBatchCustomerMenu,
+                        onDismissRequest = { showBatchCustomerMenu = false }
+                    ) {
+                        allCustomerNameOptions.forEach { nameOpt ->
+                            val custPoolAvail = remember(nameOpt, dailyProductionPools) {
+                                dailyProductionPools.filter {
+                                    !it.isNonBranded &&
+                                        it.customerNameLower == DailyProductionPoolCalculator.normalizeCustomerKey(nameOpt) &&
+                                        it.totalAvailableQty > 0.001
+                                }.sumOf { it.totalAvailableQty }
+                            }
+                            DropdownMenuItem(
+                                text = {
+                                    val badge = if (custPoolAvail > 0.001) " • Daily Prod: ${DateKeyUtils.formatQty(custPoolAvail)}" else ""
+                                    Text("$nameOpt$badge")
+                                },
+                                onClick = {
+                                    if (delivCustomerName.isBlank() || delivCustomerName == batchCustomerName) {
+                                        delivCustomerName = nameOpt
+                                    }
+                                    batchCustomerName = nameOpt
+                                    savedCustomers.firstOrNull { it.name.equals(nameOpt, ignoreCase = true) }?.let { prof ->
+                                        if (delivCustomerPhone.isBlank()) delivCustomerPhone = prof.phone
+                                        if (delivAddress.isBlank()) delivAddress = prof.address
+                                    }
+                                    showBatchCustomerMenu = false
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
             OutlinedTextField(
                 value = productName,
                 onValueChange = {
@@ -663,6 +759,35 @@ fun ProductionEditorSheet(
                 )
             }
 
+            val singleMatchingPools = remember(batchCustomerName, productName, dailyProductionPools) {
+                val filtered = DailyProductionPoolCalculator.matchingPoolsForSelection(
+                    pools = dailyProductionPools,
+                    customerName = batchCustomerName,
+                    itemName = productName,
+                    brandType = ""
+                )
+                if (filtered.isNotEmpty()) filtered else dailyProductionPools.filter { it.totalAvailableQty > 0.001 }
+            }
+            val singlePoolAvailTotal = remember(singleMatchingPools, batchCustomerName, productName, dailyProductionPools) {
+                val exactPool = DailyProductionPoolCalculator.findMatchingPool(
+                    pools = dailyProductionPools,
+                    customerName = batchCustomerName,
+                    itemName = productName,
+                    brandType = ""
+                )
+                exactPool?.totalAvailableQty ?: singleMatchingPools.sumOf { it.totalAvailableQty }
+            }
+            val singleProdInteractionSource = remember { MutableInteractionSource() }
+            LaunchedEffect(singleProdInteractionSource, lineItems.isEmpty(), singleMatchingPools.isNotEmpty(), suppressAutoPickerOnTap) {
+                if (lineItems.isEmpty() && singleMatchingPools.isNotEmpty() && !suppressAutoPickerOnTap) {
+                    singleProdInteractionSource.interactions.collect { interaction ->
+                        if (interaction is PressInteraction.Release) {
+                            pickerTargetItemIdx = -1
+                        }
+                    }
+                }
+            }
+
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -692,11 +817,26 @@ fun ProductionEditorSheet(
                         }
                     },
                     enabled = lineItems.isEmpty(),
+                    interactionSource = singleProdInteractionSource,
                     label = { Text("Produced Qty") },
+                    trailingIcon = if (lineItems.isEmpty() && dailyProductionPools.any { it.totalAvailableQty > 0.001 }) {
+                        {
+                            IconButton(
+                                onClick = { pickerTargetItemIdx = -1 },
+                                modifier = Modifier.testTag("prod_single_daily_picker_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Inventory2,
+                                    contentDescription = "Pick from Daily Production",
+                                    tint = if (singlePoolAvailTotal > 0.001) NeonCyan else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    } else null,
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(1.1f)
                         .testTag("prod_produced_qty_input")
                 )
                 OutlinedTextField(
@@ -704,8 +844,52 @@ fun ProductionEditorSheet(
                     onValueChange = { unit = it.take(20) },
                     label = { Text("Unit") },
                     singleLine = true,
-                    modifier = Modifier.weight(0.72f)
+                    modifier = Modifier.weight(0.7f)
                 )
+            }
+
+            if (lineItems.isEmpty() && singlePoolAvailTotal > 0.001) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = NeonCyan.copy(alpha = 0.1f),
+                    border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { pickerTargetItemIdx = -1 }
+                        .testTag("prod_single_daily_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Daily Production Stock Ready",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = NeonCyan
+                            )
+                            Text(
+                                text = if (batchCustomerName.isNotBlank()) {
+                                    "${DateKeyUtils.formatQty(singlePoolAvailTotal)} avail for $batchCustomerName / Non Branded • Tap to pick"
+                                } else {
+                                    "${DateKeyUtils.formatQty(singlePoolAvailTotal)} avail across pools • Tap Produced Qty or here"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = "Pick Qty",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = NeonCyan,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
 
             if (lineItems.isEmpty()) {
@@ -837,71 +1021,149 @@ fun ProductionEditorSheet(
                             style = MaterialTheme.typography.labelLarge
                         )
                         HorizontalDivider()
-                        lineItems.forEachIndexed { idx, item ->
-                            val itemProd = DateKeyUtils.parseNumber(itemProducedTexts.getOrNull(idx) ?: "")?.coerceAtLeast(0.0) ?: 0.0
-                            val linePrice = itemProd * item.unitPrice
-                            val itemDueInfo = prevDueSummary?.itemDueDetails?.firstOrNull {
-                                it.itemName.trim().equals(item.itemName.trim(), ignoreCase = true)
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1.25f)) {
-                                    val itemMeta = listOfNotNull(
-                                        item.itemSize.takeIf { it.isNotBlank() },
-                                        item.brandType.takeIf { it.isNotBlank() }
-                                    ).joinToString(" • ")
-                                    val metaSuffix = if (itemMeta.isNotBlank()) " ($itemMeta)" else ""
-                                    Text(
-                                        text = "${idx + 1}. ${item.itemName}$metaSuffix",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    val itemTodayProd = existingBatch?.producedQtyForItemOnDate(item.itemName, activeDateKey) ?: 0.0
-                                    Text(
-                                        text = "Order: ${DateKeyUtils.formatQty(item.targetQty)} • Today: ${DateKeyUtils.formatQty(itemTodayProd)} • Deliv: ${DateKeyUtils.formatQty(item.deliveredQty)} • Due: ${DateKeyUtils.formatQty(item.orderRemainingDueQty)} ${item.unit}" +
-                                            if (item.unitPrice > 0.0) " • ${DateKeyUtils.formatCurrency(item.unitPrice)}/${item.unit}" else "",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    if (itemDueInfo != null && itemDueInfo.prevDueProdQty > 0.0) {
-                                        Text(
-                                            text = "Prev Due: ${DateKeyUtils.formatQty(itemDueInfo.prevDueProdQty)} • Total Target: ${DateKeyUtils.formatQty(itemDueInfo.totalTargetQty)} ${item.unit} (${DateKeyUtils.formatCurrency(itemDueInfo.totalCombinedPrice)})",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontFamily = JetBrainsMonoFamily,
-                                            color = PrestigeGold
-                                        )
-                                    }
-                                    if (item.unitPrice > 0.0) {
-                                        Text(
-                                            text = "Produced Amt: ${DateKeyUtils.formatCurrency(linePrice)}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontFamily = JetBrainsMonoFamily,
-                                            color = NeonCyan
-                                        )
+                                        lineItems.forEachIndexed { idx, item ->
+                                            val itemProd = DateKeyUtils.parseNumber(itemProducedTexts.getOrNull(idx) ?: "")?.coerceAtLeast(0.0) ?: 0.0
+                                            val linePrice = itemProd * item.unitPrice
+                                            val itemDueInfo = prevDueSummary?.itemDueDetails?.firstOrNull {
+                                                it.itemName.trim().equals(item.itemName.trim(), ignoreCase = true)
+                                            }
+                                            val itemMatchingPool = remember(batchCustomerName, item.itemName, item.brandType, dailyProductionPools) {
+                                                DailyProductionPoolCalculator.findMatchingPool(
+                                                    pools = dailyProductionPools,
+                                                    customerName = batchCustomerName,
+                                                    itemName = item.itemName,
+                                                    brandType = item.brandType
+                                                )
+                                            }
+                                            val itemPoolAvail = itemMatchingPool?.totalAvailableQty ?: 0.0
+                                            val itemInteractionSource = remember(idx) { MutableInteractionSource() }
+                                            LaunchedEffect(itemInteractionSource, itemPoolAvail, suppressAutoPickerOnTap) {
+                                                if (itemPoolAvail > 0.001 && !suppressAutoPickerOnTap) {
+                                                    itemInteractionSource.interactions.collect { interaction ->
+                                                        if (interaction is PressInteraction.Release) {
+                                                            pickerTargetItemIdx = idx
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1.25f)) {
+                                                    val itemMeta = listOfNotNull(
+                                                        item.itemSize.takeIf { it.isNotBlank() },
+                                                        item.brandType.takeIf { it.isNotBlank() }
+                                                    ).joinToString(" • ")
+                                                    val metaSuffix = if (itemMeta.isNotBlank()) " ($itemMeta)" else ""
+                                                    Text(
+                                                        text = "${idx + 1}. ${item.itemName}$metaSuffix",
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = FontWeight.Medium,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    val itemTodayProd = existingBatch?.producedQtyForItemOnDate(item.itemName, activeDateKey) ?: 0.0
+                                                    Text(
+                                                        text = "Order: ${DateKeyUtils.formatQty(item.targetQty)} • Today: ${DateKeyUtils.formatQty(itemTodayProd)} • Deliv: ${DateKeyUtils.formatQty(item.deliveredQty)} • Due: ${DateKeyUtils.formatQty(item.orderRemainingDueQty)} ${item.unit}" +
+                                                            if (item.unitPrice > 0.0) " • ${DateKeyUtils.formatCurrency(item.unitPrice)}/${item.unit}" else "",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                    if (itemPoolAvail > 0.001) {
+                                                        val poolLabel = if (itemMatchingPool?.isNonBranded == true) {
+                                                            "Daily Pool (Non Branded)"
+                                                        } else {
+                                                            "Daily Pool"
+                                                        }
+                                                        Text(
+                                                            text = "$poolLabel: ${DateKeyUtils.formatQty(itemPoolAvail)} ${itemMatchingPool?.unit ?: item.unit} avail (tap to pick)",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontFamily = JetBrainsMonoFamily,
+                                                            color = NeonEmerald,
+                                                            modifier = Modifier.clickable { pickerTargetItemIdx = idx }
+                                                        )
+                                                    }
+                                                    if (itemDueInfo != null && itemDueInfo.prevDueProdQty > 0.0) {
+                                                        Text(
+                                                            text = "Prev Due: ${DateKeyUtils.formatQty(itemDueInfo.prevDueProdQty)} • Total Target: ${DateKeyUtils.formatQty(itemDueInfo.totalTargetQty)} ${item.unit} (${DateKeyUtils.formatCurrency(itemDueInfo.totalCombinedPrice)})",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontFamily = JetBrainsMonoFamily,
+                                                            color = PrestigeGold
+                                                        )
+                                                    }
+                                                    if (item.unitPrice > 0.0) {
+                                                        Text(
+                                                            text = "Produced Amt: ${DateKeyUtils.formatCurrency(linePrice)}",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontFamily = JetBrainsMonoFamily,
+                                                            color = NeonCyan
+                                                        )
+                                                    }
+                                                }
+                                                OutlinedTextField(
+                                                    value = itemProducedTexts.getOrElse(idx) { "0" },
+                                                    onValueChange = { nextVal ->
+                                                        if (idx < itemProducedTexts.size) {
+                                                            itemProducedTexts[idx] = nextVal
+                                                        }
+                                                    },
+                                                    interactionSource = itemInteractionSource,
+                                                    label = { Text("Prod (${item.unit})") },
+                                                    trailingIcon = if (dailyProductionPools.any { it.totalAvailableQty > 0.001 }) {
+                                                        {
+                                                            IconButton(
+                                                                onClick = { pickerTargetItemIdx = idx },
+                                                                modifier = Modifier.testTag("prod_item_daily_picker_btn_$idx")
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = Icons.Outlined.Inventory2,
+                                                                    contentDescription = "Pick ${item.itemName} from Daily Production",
+                                                                    tint = if (itemPoolAvail > 0.001) NeonEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+                                                                )
+                                                            }
+                                                        }
+                                                    } else null,
+                                                    singleLine = true,
+                                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                                    modifier = Modifier
+                                                        .weight(1.05f)
+                                                        .testTag("prod_item_qty_input_$idx")
+                                                )
+                                            }
+                                        }
                                     }
                                 }
-                                OutlinedTextField(
-                                    value = itemProducedTexts.getOrElse(idx) { "0" },
-                                    onValueChange = { nextVal ->
-                                        if (idx < itemProducedTexts.size) {
-                                            itemProducedTexts[idx] = nextVal
-                                        }
-                                    },
-                                    label = { Text("Prod (${item.unit})") },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                    modifier = Modifier.weight(0.95f)
-                                )
                             }
-                        }
-                    }
-                }
-            }
+
+                            if (pendingDailyConsumptions.isNotEmpty()) {
+                                Surface(
+                                    shape = MaterialTheme.shapes.small,
+                                    color = NeonEmerald.copy(alpha = 0.12f),
+                                    border = BorderStroke(1.dp, NeonEmerald.copy(alpha = 0.5f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Text(
+                                            text = "Using from Daily Production (will deduct on save):",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = NeonEmerald
+                                        )
+                                        pendingDailyConsumptions.values.forEach { cons ->
+                                            Text(
+                                                text = "• ${cons.itemName}: ${DateKeyUtils.formatQty(cons.qtyToUse)} (${cons.brandType.ifBlank { "Pool" }})",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = JetBrainsMonoFamily,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+                                }
+                            }
 
             // Live Calculated Produced & Delivery Price Summary
             if (priceBreakdown.producedValue > 0.0 || priceBreakdown.advancePaid > 0.0) {
@@ -1453,7 +1715,9 @@ fun ProductionEditorSheet(
                                     supervisor,
                                     rawMaterialNotes,
                                     status,
-                                    finalItems
+                                    finalItems,
+                                    batchCustomerName,
+                                    pendingDailyConsumptions.values.toList()
                                 )
                             }
                         }
@@ -1501,6 +1765,8 @@ fun ProductionEditorSheet(
                                             supervisor,
                                             rawMaterialNotes,
                                             effectiveLineItems,
+                                            batchCustomerName,
+                                            pendingDailyConsumptions.values.toList(),
                                             null
                                         )
                                     }
@@ -1570,6 +1836,8 @@ fun ProductionEditorSheet(
                                                 supervisor,
                                                 rawMaterialNotes,
                                                 effectiveLineItems,
+                                                batchCustomerName,
+                                                pendingDailyConsumptions.values.toList(),
                                                 ProductionDeliveryDraft(
                                                     dispatchDateKey = normalizedDispatchDate,
                                                     dispatchedQty = totalDispatched,
@@ -1693,6 +1961,74 @@ fun ProductionEditorSheet(
             DatePicker(state = pickerState)
         }
     }
+    if (pickerTargetItemIdx != null) {
+        val targetIdx = pickerTargetItemIdx!!
+        val targetLine = if (targetIdx >= 0) lineItems.getOrNull(targetIdx) else null
+        val initItem = targetLine?.itemName ?: productName
+        val initBrand = targetLine?.brandType.orEmpty()
+        val initUnit = targetLine?.unit ?: unit
+        val neededQty = if (targetLine != null) {
+            val curEntered = DateKeyUtils.parseNumber(itemProducedTexts.getOrNull(targetIdx) ?: "") ?: 0.0
+            (targetLine.targetQty - curEntered).coerceAtLeast(0.0)
+        } else {
+            val curEntered = DateKeyUtils.parseNumber(producedQtyText) ?: 0.0
+            (parsedTarget - curEntered).coerceAtLeast(0.0)
+        }
+        DailyProductionPickerDialog(
+            customerName = batchCustomerName,
+            initialItemName = initItem,
+            initialBrandType = initBrand,
+            targetNeededQty = neededQty,
+            unit = initUnit,
+            pools = dailyProductionPools,
+            allowManualFallback = true,
+            onDismiss = { pickerTargetItemIdx = null },
+            onSwitchToManual = {
+                suppressAutoPickerOnTap = true
+                pickerTargetItemIdx = null
+            },
+            onApply = { chosenPool, chosenQty, preferredLogId ->
+                if (targetIdx >= 0 && targetIdx < itemProducedTexts.size && targetLine != null) {
+                    val prev = DateKeyUtils.parseNumber(itemProducedTexts[targetIdx]) ?: 0.0
+                    val nextQty = prev + chosenQty
+                    itemProducedTexts[targetIdx] = DateKeyUtils.formatQty(nextQty)
+                    val key = "${chosenPool.poolKey}::${targetLine.itemName.trim().lowercase()}"
+                    val existingCons = pendingDailyConsumptions[key]
+                    pendingDailyConsumptions[key] = DailyProductionConsumption(
+                        itemName = chosenPool.itemName,
+                        brandType = chosenPool.brandType,
+                        customerName = chosenPool.customerName,
+                        qtyToUse = ((existingCons?.qtyToUse ?: 0.0) + chosenQty).coerceAtMost(chosenPool.totalAvailableQty),
+                        preferredLogId = preferredLogId ?: existingCons?.preferredLogId
+                    )
+                } else {
+                    if (productName.isBlank()) {
+                        productName = chosenPool.itemName
+                        suppressProdSuggestionsForName = chosenPool.itemName
+                        if (unit.isBlank() || unit == "pcs") unit = chosenPool.unit
+                    }
+                    val prev = DateKeyUtils.parseNumber(producedQtyText) ?: 0.0
+                    val nextQty = prev + chosenQty
+                    producedQtyText = DateKeyUtils.formatQty(nextQty)
+                    status = when {
+                        nextQty >= parsedTarget && parsedTarget > 0 -> ProductionStatus.COMPLETED
+                        nextQty > 0.0 -> ProductionStatus.IN_PROGRESS
+                        else -> ProductionStatus.PLANNED
+                    }
+                    val key = chosenPool.poolKey
+                    val existingCons = pendingDailyConsumptions[key]
+                    pendingDailyConsumptions[key] = DailyProductionConsumption(
+                        itemName = chosenPool.itemName,
+                        brandType = chosenPool.brandType,
+                        customerName = chosenPool.customerName,
+                        qtyToUse = ((existingCons?.qtyToUse ?: 0.0) + chosenQty).coerceAtMost(chosenPool.totalAvailableQty),
+                        preferredLogId = preferredLogId ?: existingCons?.preferredLogId
+                    )
+                }
+                pickerTargetItemIdx = null
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1700,6 +2036,7 @@ fun ProductionEditorSheet(
 fun LogProductionRunSheet(
     batch: ProductionBatch,
     existingDeliveries: List<DeliveryRecord> = emptyList(),
+    dailyProductionPools: List<DailyProductionPoolSummary> = emptyList(),
     defaultDateKey: String,
     isSaving: Boolean,
     saveError: String? = null,
@@ -1710,6 +2047,7 @@ fun LogProductionRunSheet(
         shiftOrLine: String,
         supervisor: String,
         notes: String,
+        dailyProdConsumptions: List<DailyProductionConsumption>,
         dispatchAfterSave: Boolean
     ) -> Unit
 ) {
@@ -1734,6 +2072,11 @@ fun LogProductionRunSheet(
     var shiftOrLine by remember(batch) { mutableStateOf(batch.shiftOrLine) }
     var supervisor by remember(batch) { mutableStateOf(batch.supervisor) }
     var notes by remember { mutableStateOf("") }
+    var pickerTargetIdx by remember { mutableStateOf<Int?>(null) }
+    var suppressAutoPickerOnTap by remember(batch) { mutableStateOf(false) }
+    val pendingDailyConsumptions = remember(batch) {
+        mutableStateMapOf<String, DailyProductionConsumption>()
+    }
     var validationError by remember { mutableStateOf<String?>(null) }
     val displayedError = validationError?.takeIf { it.isNotBlank() } ?: saveError?.takeIf { it.isNotBlank() }
 
@@ -1907,6 +2250,25 @@ fun LogProductionRunSheet(
                     ).joinToString(" • ")
                     val metaSuffix = if (metaParts.isNotBlank()) " ($metaParts)" else ""
                     val itemOnDate = batch.producedQtyForItemOnDate(line.itemName, runDate)
+                    val itemPoolMatch = remember(batch.customerName, line.itemName, line.brandType, dailyProductionPools) {
+                        DailyProductionPoolCalculator.findMatchingPool(
+                            pools = dailyProductionPools,
+                            customerName = batch.customerName,
+                            itemName = line.itemName,
+                            brandType = line.brandType
+                        )
+                    }
+                    val itemPoolAvail = itemPoolMatch?.totalAvailableQty ?: 0.0
+                    val itemRunInteraction = remember(idx) { MutableInteractionSource() }
+                    LaunchedEffect(itemRunInteraction, itemPoolAvail, suppressAutoPickerOnTap) {
+                        if (itemPoolAvail > 0.001 && !suppressAutoPickerOnTap) {
+                            itemRunInteraction.interactions.collect { interaction ->
+                                if (interaction is PressInteraction.Release) {
+                                    pickerTargetIdx = idx
+                                }
+                            }
+                        }
+                    }
                     val itemDelivTimeline = sortedDelivs.mapNotNull { deliv ->
                         val matched = deliv.items
                             .filter { it.itemName.trim().equals(line.itemName.trim(), ignoreCase = true) }
@@ -1944,6 +2306,15 @@ fun LogProductionRunSheet(
                                 fontFamily = JetBrainsMonoFamily,
                                 color = NeonCyan
                             )
+                            if (itemPoolAvail > 0.001) {
+                                Text(
+                                    text = "Daily Prod Ready: ${DateKeyUtils.formatQty(itemPoolAvail)} ${itemPoolMatch?.unit ?: line.unit} (tap to pick)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    color = NeonEmerald,
+                                    modifier = Modifier.clickable { pickerTargetIdx = idx }
+                                )
+                            }
                             if (line.deliveredQty > 0.0 || itemDelivTimeline.isNotEmpty()) {
                                 val datesPart = if (itemDelivTimeline.isNotEmpty()) " (${itemDelivTimeline.joinToString(", ")})" else ""
                                 Text(
@@ -1957,23 +2328,75 @@ fun LogProductionRunSheet(
                         OutlinedTextField(
                             value = itemRunTexts.getOrElse(idx) { "0" },
                             onValueChange = { if (idx < itemRunTexts.size) itemRunTexts[idx] = it },
+                            interactionSource = itemRunInteraction,
                             label = { Text("+Prod (${line.unit})") },
+                            trailingIcon = if (dailyProductionPools.any { it.totalAvailableQty > 0.001 }) {
+                                {
+                                    IconButton(
+                                        onClick = { pickerTargetIdx = idx },
+                                        modifier = Modifier.testTag("log_run_daily_picker_btn_$idx")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Inventory2,
+                                            contentDescription = "Pick ${line.itemName} from Daily Production",
+                                            tint = if (itemPoolAvail > 0.001) NeonEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            } else null,
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier
-                                .weight(0.9f)
+                                .weight(1.0f)
                                 .testTag("log_run_item_qty_$idx")
                         )
                     }
                 }
             } else {
+                val singleRunPoolMatch = remember(batch.customerName, batch.productName, dailyProductionPools) {
+                    DailyProductionPoolCalculator.findMatchingPool(
+                        pools = dailyProductionPools,
+                        customerName = batch.customerName,
+                        itemName = batch.productName,
+                        brandType = ""
+                    )
+                }
+                val singleRunPoolAvail = singleRunPoolMatch?.totalAvailableQty ?: 0.0
+                val singleRunInteraction = remember { MutableInteractionSource() }
+                LaunchedEffect(singleRunInteraction, singleRunPoolAvail, suppressAutoPickerOnTap) {
+                    if (singleRunPoolAvail > 0.001 && !suppressAutoPickerOnTap) {
+                        singleRunInteraction.interactions.collect { interaction ->
+                            if (interaction is PressInteraction.Release) {
+                                pickerTargetIdx = -1
+                            }
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = singleRunQtyText,
                     onValueChange = { singleRunQtyText = it },
+                    interactionSource = singleRunInteraction,
                     label = { Text("Add Produced Qty (${batch.unit}) *") },
+                    trailingIcon = if (dailyProductionPools.any { it.totalAvailableQty > 0.001 }) {
+                        {
+                            IconButton(
+                                onClick = { pickerTargetIdx = -1 },
+                                modifier = Modifier.testTag("log_run_single_daily_picker_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Inventory2,
+                                    contentDescription = "Pick from Daily Production",
+                                    tint = if (singleRunPoolAvail > 0.001) NeonEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    } else null,
                     supportingText = {
                         val remProd = (batch.targetQty - batch.producedQty).coerceAtLeast(0.0)
-                        Text("Order: ${DateKeyUtils.formatQty(batch.targetQty)} • Prev Deliv: ${DateKeyUtils.formatQty(batch.deliveredQty)} • Order Due: ${DateKeyUtils.formatQty(batch.orderRemainingDueQty)} • Unproduced: ${DateKeyUtils.formatQty(remProd)}")
+                        val poolNote = if (singleRunPoolAvail > 0.001) {
+                            " • Daily Prod Ready: ${DateKeyUtils.formatQty(singleRunPoolAvail)} ${singleRunPoolMatch?.unit ?: batch.unit}"
+                        } else ""
+                        Text("Order: ${DateKeyUtils.formatQty(batch.targetQty)} • Prev Deliv: ${DateKeyUtils.formatQty(batch.deliveredQty)} • Order Due: ${DateKeyUtils.formatQty(batch.orderRemainingDueQty)} • Unproduced: ${DateKeyUtils.formatQty(remProd)}$poolNote")
                     },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -1981,6 +2404,34 @@ fun LogProductionRunSheet(
                         .fillMaxWidth()
                         .testTag("log_run_single_qty_input")
                 )
+            }
+
+            if (pendingDailyConsumptions.isNotEmpty()) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = NeonEmerald.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, NeonEmerald.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Pulling from Daily Production Pool:",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = NeonEmerald
+                        )
+                        pendingDailyConsumptions.values.forEach { cons ->
+                            Text(
+                                text = "• ${cons.itemName}: ${DateKeyUtils.formatQty(cons.qtyToUse)} (${cons.brandType.ifBlank { "Pool" }})",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFamily,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
             }
 
             Surface(
@@ -2118,7 +2569,15 @@ fun LogProductionRunSheet(
                     return
                 }
                 validationError = null
-                onSaveRun(normalizedDate, entries, shiftOrLine, supervisor, notes, dispatchAfterSave)
+                onSaveRun(
+                    normalizedDate,
+                    entries,
+                    shiftOrLine,
+                    supervisor,
+                    notes,
+                    pendingDailyConsumptions.values.toList(),
+                    dispatchAfterSave
+                )
             }
 
             Row(
@@ -2194,6 +2653,52 @@ fun LogProductionRunSheet(
         ) {
             DatePicker(state = pickerState)
         }
+    }
+
+    if (pickerTargetIdx != null) {
+        val targetIdx = pickerTargetIdx!!
+        val targetLine = if (targetIdx >= 0) batch.items.getOrNull(targetIdx) else null
+        val initItem = targetLine?.itemName ?: batch.productName
+        val initBrand = targetLine?.brandType.orEmpty()
+        val initUnit = targetLine?.unit ?: batch.unit
+        val neededQty = targetLine?.remainingToProduceQty ?: (batch.targetQty - batch.producedQty).coerceAtLeast(0.0)
+        DailyProductionPickerDialog(
+            customerName = batch.customerName,
+            initialItemName = initItem,
+            initialBrandType = initBrand,
+            targetNeededQty = neededQty,
+            unit = initUnit,
+            pools = dailyProductionPools,
+            allowManualFallback = true,
+            onDismiss = { pickerTargetIdx = null },
+            onSwitchToManual = {
+                suppressAutoPickerOnTap = true
+                pickerTargetIdx = null
+            },
+            onApply = { chosenPool, chosenQty, preferredLogId ->
+                if (targetIdx >= 0 && targetIdx < itemRunTexts.size && targetLine != null) {
+                    itemRunTexts[targetIdx] = DateKeyUtils.formatQty(chosenQty)
+                    val key = "${chosenPool.poolKey}::${targetLine.itemName.trim().lowercase()}"
+                    pendingDailyConsumptions[key] = DailyProductionConsumption(
+                        itemName = chosenPool.itemName,
+                        brandType = chosenPool.brandType,
+                        customerName = chosenPool.customerName,
+                        qtyToUse = chosenQty.coerceAtMost(chosenPool.totalAvailableQty),
+                        preferredLogId = preferredLogId
+                    )
+                } else {
+                    singleRunQtyText = DateKeyUtils.formatQty(chosenQty)
+                    pendingDailyConsumptions[chosenPool.poolKey] = DailyProductionConsumption(
+                        itemName = chosenPool.itemName,
+                        brandType = chosenPool.brandType,
+                        customerName = chosenPool.customerName,
+                        qtyToUse = chosenQty.coerceAtMost(chosenPool.totalAvailableQty),
+                        preferredLogId = preferredLogId
+                    )
+                }
+                pickerTargetIdx = null
+            }
+        )
     }
 }
 
@@ -3688,3 +4193,880 @@ private fun DeliveryMediaDetailsSection(
         )
     }
 }
+
+@Composable
+fun DailyProductionPickerDialog(
+    customerName: String,
+    initialItemName: String,
+    initialBrandType: String,
+    targetNeededQty: Double,
+    unit: String,
+    pools: List<DailyProductionPoolSummary>,
+    allowManualFallback: Boolean = true,
+    onDismiss: () -> Unit,
+    onSwitchToManual: () -> Unit = onDismiss,
+    onApply: (pool: DailyProductionPoolSummary, qtyToConsume: Double, preferredLogId: String?) -> Unit
+) {
+    var showAllAvailablePools by remember(initialItemName, pools) {
+        val exactMatches = DailyProductionPoolCalculator.matchingPoolsForSelection(
+            pools = pools,
+            customerName = customerName,
+            itemName = initialItemName,
+            brandType = initialBrandType
+        )
+        mutableStateOf(exactMatches.isEmpty())
+    }
+
+    val visiblePools = remember(customerName, initialItemName, initialBrandType, pools, showAllAvailablePools) {
+        val base = if (showAllAvailablePools) {
+            val custLower = DailyProductionPoolCalculator.normalizeCustomerKey(customerName)
+            val forCustomerOrNb = pools.filter { pool ->
+                pool.totalAvailableQty > 0.001 && (
+                    pool.isNonBranded ||
+                        custLower.isEmpty() ||
+                        pool.customerNameLower == custLower
+                    )
+            }
+            if (forCustomerOrNb.isNotEmpty()) forCustomerOrNb else pools.filter { it.totalAvailableQty > 0.001 }
+        } else {
+            DailyProductionPoolCalculator.matchingPoolsForSelection(
+                pools = pools,
+                customerName = customerName,
+                itemName = initialItemName,
+                brandType = initialBrandType
+            )
+        }
+        base.sortedWith(
+            compareBy<DailyProductionPoolSummary> { it.isNonBranded }
+                .thenBy { it.itemNameLower }
+        )
+    }
+
+    var selectedPoolKey by remember(visiblePools) {
+        mutableStateOf(visiblePools.firstOrNull()?.poolKey.orEmpty())
+    }
+    val selectedPool = visiblePools.firstOrNull { it.poolKey == selectedPoolKey } ?: visiblePools.firstOrNull()
+    var preferredLogId by remember(selectedPool?.poolKey) {
+        mutableStateOf<String?>(selectedPool?.entries?.firstOrNull()?.id)
+    }
+    var qtyText by remember(selectedPool?.poolKey, targetNeededQty) {
+        val avail = selectedPool?.totalAvailableQty ?: 0.0
+        val defaultTake = if (targetNeededQty > 0.0) minOf(targetNeededQty, avail) else avail
+        mutableStateOf(if (defaultTake > 0.0) DateKeyUtils.formatQty(defaultTake) else "")
+    }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    val parsedTake = (DateKeyUtils.parseNumber(qtyText) ?: 0.0).coerceAtLeast(0.0)
+    val availMax = selectedPool?.totalAvailableQty ?: 0.0
+    val effectiveTake = parsedTake.coerceAtMost(availMax)
+    val remainingDueAfter = (availMax - effectiveTake).coerceAtLeast(0.0)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Pick Daily Production Stock",
+                    style = MaterialTheme.typography.titleLarge
+                )
+                if (customerName.isNotBlank()) {
+                    Text(
+                        text = "Customer: $customerName • + Non Branded Pools",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = NeonCyan
+                    )
+                } else {
+                    Text(
+                        text = "Non Branded Total Stock & Available Pools",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = CyberPurple
+                    )
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (visiblePools.isEmpty()) "No matching stock available" else "Available Items (${visiblePools.size})",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    if (initialItemName.isNotBlank() && pools.any { it.totalAvailableQty > 0.001 }) {
+                        TextButton(onClick = { showAllAvailablePools = !showAllAvailablePools }) {
+                            Text(if (showAllAvailablePools) "Match Item Only" else "Show All Pools")
+                        }
+                    }
+                }
+
+                if (visiblePools.isEmpty()) {
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "No unused Daily Production stock found for this selection. Add stock in the Daily Production tab or enter produced quantity manually.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                } else {
+                    visiblePools.forEach { pool ->
+                        val isSelected = selectedPool?.poolKey == pool.poolKey
+                        val scopeBadge = if (pool.isNonBranded) {
+                            "Non Branded Total"
+                        } else {
+                            "Customer: ${pool.customerName}"
+                        }
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = if (isSelected) {
+                                NeonCyan.copy(alpha = 0.14f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            },
+                            border = BorderStroke(
+                                width = if (isSelected) 1.5.dp else 1.dp,
+                                color = if (isSelected) NeonCyan else MaterialTheme.colorScheme.outlineVariant
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { selectedPoolKey = pool.poolKey }
+                                .testTag("daily_picker_pool_${pool.poolKey}")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    val sz = if (pool.itemSize.isNotBlank()) " (${pool.itemSize})" else ""
+                                    Text(
+                                        text = "${pool.itemName}$sz",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${DateKeyUtils.formatQty(pool.totalAvailableQty)} ${pool.unit}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        color = PrestigeGold
+                                    )
+                                }
+                                Text(
+                                    text = scopeBadge,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (pool.isNonBranded) CyberPurple else NeonCyan
+                                )
+                                if (pool.previousRemainingQty > 0.001 && pool.entries.size > 1) {
+                                    Text(
+                                        text = "Prev Due ${DateKeyUtils.formatQty(pool.previousRemainingQty)} + Latest ${DateKeyUtils.formatQty(pool.latestAddedQty)} = ${DateKeyUtils.formatQty(pool.totalAvailableQty)} ${pool.unit}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (selectedPool != null) {
+                    HorizontalDivider()
+                    Text(
+                        text = "Choose Quantity (Max ${DateKeyUtils.formatQty(selectedPool.totalAvailableQty)} ${selectedPool.unit})",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                    ) {
+                        if (targetNeededQty > 0.0) {
+                            val neededTake = minOf(targetNeededQty, availMax)
+                            FilterChip(
+                                selected = kotlin.math.abs(parsedTake - neededTake) < 0.01,
+                                onClick = {
+                                    qtyText = DateKeyUtils.formatQty(neededTake)
+                                    errorText = null
+                                },
+                                label = { Text("Needed (${DateKeyUtils.formatQty(neededTake)})") }
+                            )
+                        }
+                        FilterChip(
+                            selected = availMax > 0.0 && kotlin.math.abs(parsedTake - (availMax * 0.5)) < 0.01,
+                            onClick = {
+                                qtyText = DateKeyUtils.formatQty(availMax * 0.5)
+                                errorText = null
+                            },
+                            label = { Text("50%") }
+                        )
+                        FilterChip(
+                            selected = availMax > 0.0 && kotlin.math.abs(parsedTake - availMax) < 0.01,
+                            onClick = {
+                                qtyText = DateKeyUtils.formatQty(availMax)
+                                errorText = null
+                            },
+                            label = { Text("All (${DateKeyUtils.formatQty(availMax)})") }
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = qtyText,
+                        onValueChange = {
+                            qtyText = it
+                            errorText = null
+                        },
+                        label = { Text("Quantity to Use (${selectedPool.unit}) *") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("daily_picker_qty_input")
+                    )
+
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = PrestigeGold.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, PrestigeGold.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Due Kept for Future Use:",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "${DateKeyUtils.formatQty(remainingDueAfter)} ${selectedPool.unit}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = if (remainingDueAfter > 0.0) PrestigeGold else NeonEmerald
+                            )
+                        }
+                    }
+
+                    if (selectedPool.entries.size > 1) {
+                        Text(
+                            text = "Entries in Pool (Tap to prioritize):",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        selectedPool.entries.forEach { entry ->
+                            val picked = preferredLogId == entry.id
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { preferredLogId = entry.id }
+                                    .padding(vertical = 3.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "${if (picked) "• " else ""}${entry.dateKey} • Prod ${DateKeyUtils.formatQty(entry.producedQty)} • Used ${DateKeyUtils.formatQty(entry.usedQty)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    color = if (picked) NeonCyan else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "Rem ${DateKeyUtils.formatQty(entry.remainingQty)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    color = PrestigeGold
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (!errorText.isNullOrBlank()) {
+                    Text(
+                        text = errorText!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (selectedPool != null) {
+                Button(
+                    onClick = {
+                        val q = DateKeyUtils.parseNumber(qtyText) ?: -1.0
+                        when {
+                            q <= 0.0 -> errorText = "Enter quantity greater than 0."
+                            q > selectedPool.totalAvailableQty + 0.001 ->
+                                errorText = "Cannot exceed available pool (${DateKeyUtils.formatQty(selectedPool.totalAvailableQty)})."
+                            else -> onApply(selectedPool, q.coerceAtMost(selectedPool.totalAvailableQty), preferredLogId)
+                        }
+                    },
+                    modifier = Modifier.testTag("daily_picker_apply_button")
+                ) {
+                    Text("Use ${DateKeyUtils.formatQty(effectiveTake)} ${selectedPool.unit.ifBlank { unit }}")
+                }
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (allowManualFallback) {
+                    TextButton(
+                        onClick = onSwitchToManual,
+                        modifier = Modifier.testTag("daily_picker_manual_button")
+                    ) {
+                        Text("Type Manually")
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel")
+                }
+            }
+        }
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DailyProductionEditorSheet(
+    existingLog: DailyProductionLog?,
+    prefillCustomerName: String = "",
+    prefillItemName: String = "",
+    prefillItemSize: String = "",
+    prefillBrandType: String = "",
+    prefillUnit: String = "pcs",
+    savedCustomers: List<CustomerProfile> = emptyList(),
+    savedItems: List<SavedItem> = emptyList(),
+    existingPools: List<DailyProductionPoolSummary> = emptyList(),
+    defaultDateKey: String,
+    isSaving: Boolean,
+    saveError: String? = null,
+    onDismiss: () -> Unit,
+    onSave: (
+        dateKey: String,
+        customerName: String,
+        itemName: String,
+        itemSize: String,
+        brandType: String,
+        producedQty: Double,
+        unit: String,
+        shiftOrLine: String,
+        supervisor: String,
+        notes: String
+    ) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var dateKey by remember(existingLog, defaultDateKey) {
+        mutableStateOf(existingLog?.dateKey ?: defaultDateKey)
+    }
+    var brandType by remember(existingLog, prefillBrandType) {
+        mutableStateOf(
+            existingLog?.normalizedBrandType
+                ?: ItemCatalogUtils.normalizeBrandType(prefillBrandType).ifBlank { ItemCatalogUtils.BRANDED }
+        )
+    }
+    var customerName by remember(existingLog, prefillCustomerName) {
+        mutableStateOf(existingLog?.customerName ?: prefillCustomerName)
+    }
+    var showCustomerNameDropdown by remember { mutableStateOf(false) }
+
+    var itemName by remember(existingLog, prefillItemName) {
+        mutableStateOf(existingLog?.itemName ?: prefillItemName)
+    }
+    var itemSize by remember(existingLog, prefillItemSize) {
+        mutableStateOf(existingLog?.itemSize ?: prefillItemSize)
+    }
+    var producedQtyText by remember(existingLog) {
+        mutableStateOf(existingLog?.let { DateKeyUtils.formatQty(it.producedQty) } ?: "")
+    }
+    var unit by remember(existingLog, prefillUnit) {
+        mutableStateOf(existingLog?.unit?.ifBlank { "pcs" } ?: prefillUnit.ifBlank { "pcs" })
+    }
+    var shiftOrLine by remember(existingLog) { mutableStateOf(existingLog?.shiftOrLine ?: "") }
+    var supervisor by remember(existingLog) { mutableStateOf(existingLog?.supervisor ?: "") }
+    var notes by remember(existingLog) { mutableStateOf(existingLog?.notes ?: "") }
+    var showDatePicker by remember { mutableStateOf(false) }
+
+    var suppressSuggestionsForName by remember(existingLog, prefillItemName) {
+        mutableStateOf((existingLog?.itemName ?: prefillItemName).takeIf { it.isNotBlank() })
+    }
+    val matchedItemSuggestions = remember(itemName, savedItems) {
+        ItemCatalogUtils.filterByFirstWordPrefix(savedItems, itemName)
+    }
+    // Strictly Customer Name only options (no phone/address exposed or added)
+    val customerNameOptions = remember(savedCustomers, existingPools) {
+        (savedCustomers.map { it.name.trim() } +
+            existingPools.filter { !it.isNonBranded && it.customerName.isNotBlank() }.map { it.customerName })
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase() }
+            .sortedBy { it.lowercase() }
+    }
+
+    var validationError by remember { mutableStateOf<String?>(null) }
+    val displayedError = validationError?.takeIf { it.isNotBlank() } ?: saveError?.takeIf { it.isNotBlank() }
+
+    val isNonBranded = brandType == ItemCatalogUtils.NON_BRANDED
+    val parsedNewProduced = (DateKeyUtils.parseNumber(producedQtyText) ?: 0.0).coerceAtLeast(0.0)
+
+    // Carry-forward calculation: Existing due balance + this production = new total available
+    val matchingPool = remember(customerName, itemName, brandType, existingPools) {
+        DailyProductionPoolCalculator.findMatchingPool(
+            pools = existingPools,
+            customerName = customerName,
+            itemName = itemName,
+            brandType = brandType
+        )
+    }
+    val existingDueBeforeThisEntry = remember(matchingPool, existingLog) {
+        val poolAvail = matchingPool?.totalAvailableQty ?: 0.0
+        val selfRemaining = existingLog?.remainingQty ?: 0.0
+        val samePool = existingLog != null && matchingPool != null &&
+            existingLog.isNonBranded == matchingPool.isNonBranded &&
+            ItemCatalogUtils.normalizeItemName(existingLog.itemName).equals(matchingPool.itemName, ignoreCase = true) &&
+            (existingLog.isNonBranded ||
+                DailyProductionPoolCalculator.normalizeCustomerKey(existingLog.customerName) == matchingPool.customerNameLower)
+        if (samePool) (poolAvail - selfRemaining).coerceAtLeast(0.0) else poolAvail
+    }
+    val newEntryRemaining = (parsedNewProduced - (existingLog?.usedQty ?: 0.0)).coerceAtLeast(0.0)
+    val projectedTotalAvailable = existingDueBeforeThisEntry + newEntryRemaining
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .navigationBarsPadding()
+                .imePadding(),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = if (existingLog == null) "Add Daily Production" else "Edit Daily Production",
+                style = MaterialTheme.typography.headlineSmall
+            )
+
+            Text(
+                text = "Production Type *",
+                style = MaterialTheme.typography.labelLarge
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                ItemCatalogUtils.BRAND_TYPES.forEach { option ->
+                    FilterChip(
+                        selected = brandType == option,
+                        onClick = { brandType = option },
+                        label = { Text(option) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("daily_prod_brand_${option.lowercase().replace(" ", "_")}")
+                    )
+                }
+            }
+
+            // ONLY Customer Name field in Daily Production customer section
+            Box(modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = customerName,
+                    onValueChange = { customerName = it.take(80) },
+                    label = {
+                        Text(
+                            if (isNonBranded) {
+                                "Customer Name (Optional for Non Branded)"
+                            } else {
+                                "Customer Name *"
+                            }
+                        )
+                    },
+                    singleLine = true,
+                    trailingIcon = if (customerNameOptions.isNotEmpty()) {
+                        {
+                            IconButton(
+                                onClick = { showCustomerNameDropdown = true },
+                                modifier = Modifier.testTag("daily_prod_customer_dropdown_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.ArrowDropDown,
+                                    contentDescription = "Choose customer name"
+                                )
+                            }
+                        }
+                    } else null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("daily_prod_customer_input")
+                )
+                DropdownMenu(
+                    expanded = showCustomerNameDropdown,
+                    onDismissRequest = { showCustomerNameDropdown = false }
+                ) {
+                    customerNameOptions.forEach { nameOpt ->
+                        DropdownMenuItem(
+                            text = { Text(nameOpt) },
+                            onClick = {
+                                customerName = nameOpt
+                                showCustomerNameDropdown = false
+                            }
+                        )
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = itemName,
+                onValueChange = {
+                    val next = it.take(100)
+                    itemName = next
+                    if (suppressSuggestionsForName != next) {
+                        suppressSuggestionsForName = null
+                    }
+                },
+                label = { Text("Item Name *") },
+                supportingText = if (savedItems.isNotEmpty() && itemName.isBlank()) {
+                    { Text("Type to pick from ${savedItems.size} saved items") }
+                } else null,
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("daily_prod_item_input")
+            )
+
+            if (itemName.trim().isNotEmpty() &&
+                itemName != suppressSuggestionsForName &&
+                matchedItemSuggestions.isNotEmpty()
+            ) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("daily_prod_item_suggestions_card")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 180.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Text(
+                            text = "Saved Items (${matchedItemSuggestions.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        matchedItemSuggestions.forEach { suggestion ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable {
+                                        itemName = suggestion.name
+                                        if (suggestion.defaultSize.isNotBlank()) itemSize = suggestion.defaultSize
+                                        if (suggestion.defaultBrandType.isNotBlank()) {
+                                            brandType = ItemCatalogUtils.normalizeBrandType(suggestion.defaultBrandType)
+                                        }
+                                        if (suggestion.unit.isNotBlank()) unit = suggestion.unit
+                                        suppressSuggestionsForName = suggestion.name
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = suggestion.name +
+                                        if (suggestion.defaultSize.isNotBlank()) " (${suggestion.defaultSize})" else "",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = suggestion.unit,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    color = NeonCyan
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedTextField(
+                    value = itemSize,
+                    onValueChange = { itemSize = it.take(40) },
+                    label = { Text("Size (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = dateKey,
+                    onValueChange = { dateKey = it.take(10) },
+                    label = { Text("Date (YYYY-MM-DD) *") },
+                    singleLine = true,
+                    trailingIcon = {
+                        IconButton(onClick = { showDatePicker = true }) {
+                            Icon(
+                                imageVector = Icons.Outlined.CalendarMonth,
+                                contentDescription = "Pick daily production date"
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .weight(1.25f)
+                        .testTag("daily_prod_date_input")
+                )
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedTextField(
+                    value = producedQtyText,
+                    onValueChange = { producedQtyText = it },
+                    label = { Text("Produced Qty *") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier
+                        .weight(1.2f)
+                        .testTag("daily_prod_qty_input")
+                )
+                OutlinedTextField(
+                    value = unit,
+                    onValueChange = { unit = it.take(20) },
+                    label = { Text("Unit") },
+                    singleLine = true,
+                    modifier = Modifier.weight(0.8f)
+                )
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+            ) {
+                COMMON_UNITS.forEach { preset ->
+                    FilterChip(
+                        selected = unit.equals(preset, ignoreCase = true),
+                        onClick = { unit = preset },
+                        label = { Text(preset) }
+                    )
+                }
+            }
+
+            if (itemName.isNotBlank() && (existingDueBeforeThisEntry > 0.001 || parsedNewProduced > 0.0)) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = PrestigeGold.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, PrestigeGold.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("daily_prod_carry_forward_banner")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = if (isNonBranded) {
+                                "Non Branded Stock Pool Summary"
+                            } else {
+                                "Customer Due & Total Available Summary"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = PrestigeGold
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Previous Due: ${DateKeyUtils.formatQty(existingDueBeforeThisEntry)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFamily,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "+ New: ${DateKeyUtils.formatQty(newEntryRemaining)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFamily,
+                                color = NeonCyan
+                            )
+                            Text(
+                                text = "Total: ${DateKeyUtils.formatQty(projectedTotalAvailable)} ${unit.ifBlank { "pcs" }}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = NeonEmerald
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedTextField(
+                    value = shiftOrLine,
+                    onValueChange = { shiftOrLine = it.take(60) },
+                    label = { Text("Shift / Line") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = supervisor,
+                    onValueChange = { supervisor = it.take(60) },
+                    label = { Text("Supervisor") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            OutlinedTextField(
+                value = notes,
+                onValueChange = { notes = it.take(300) },
+                label = { Text("Notes (optional)") },
+                maxLines = 2,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (!displayedError.isNullOrBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = displayedError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel")
+                }
+                Button(
+                    enabled = !isSaving,
+                    onClick = {
+                        val normalizedDate = DateKeyUtils.normalizeDateKey(dateKey)
+                        val cleanCustomer = DailyProductionPoolCalculator.normalizeCustomerName(customerName)
+                        val cleanItem = ItemCatalogUtils.normalizeItemName(itemName)
+                        val qty = DateKeyUtils.parseNumber(producedQtyText)
+                        when {
+                            normalizedDate == null ->
+                                validationError = "Date must match YYYY-MM-DD."
+                            !isNonBranded && cleanCustomer.isEmpty() ->
+                                validationError = "Customer Name is required for Branded production."
+                            cleanItem.isEmpty() ->
+                                validationError = "Please enter an item name."
+                            qty == null || qty <= 0.0 || qty > 1_000_000.0 ->
+                                validationError = "Produced quantity must be greater than 0."
+                            existingLog != null && qty < existingLog.usedQty - 0.001 ->
+                                validationError = "Produced qty cannot be less than already used (${DateKeyUtils.formatQty(existingLog.usedQty)})."
+                            else -> {
+                                validationError = null
+                                onSave(
+                                    normalizedDate,
+                                    cleanCustomer,
+                                    cleanItem,
+                                    ItemCatalogUtils.normalizeItemSize(itemSize),
+                                    brandType,
+                                    qty,
+                                    unit.trim().ifBlank { "pcs" },
+                                    shiftOrLine,
+                                    supervisor,
+                                    notes
+                                )
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("save_daily_production_button")
+                ) {
+                    if (isSaving) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.width(6.dp))
+                    }
+                    Text(if (existingLog == null) "Save Daily Production" else "Update Entry")
+                }
+            }
+        }
+    }
+
+    if (showDatePicker) {
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = DateKeyUtils.toUtcMillis(dateKey)
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pickerState.selectedDateMillis?.let { millis ->
+                            dateKey = DateKeyUtils.fromUtcMillis(millis)
+                        }
+                        showDatePicker = false
+                    }
+                ) {
+                    Text("Select")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) {
+                    Text("Cancel")
+                }
+            }
+        ) {
+            DatePicker(state = pickerState)
+        }
+    }
+}
+

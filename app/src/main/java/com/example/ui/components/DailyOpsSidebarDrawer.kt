@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Payments
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.PersonAdd
+import androidx.compose.material.icons.outlined.PrecisionManufacturing
 import androidx.compose.material.icons.outlined.Sell
 import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material3.AlertDialog
@@ -81,6 +82,7 @@ enum class SidebarDestination {
     OVERVIEW,
     ORDERS,
     PRODUCTION,
+    DAILY_PRODUCTION,
     DELIVERY,
     ITEMS,
     CUSTOMERS,
@@ -99,6 +101,7 @@ fun DailyOpsSidebarContent(
     showAllDates: Boolean,
     ordersCount: Int,
     batchesCount: Int,
+    dailyProdDueCount: Int = 0,
     deliveriesCount: Int,
     trackedItemsCount: Int,
     customersCount: Int,
@@ -110,6 +113,7 @@ fun DailyOpsSidebarContent(
     onSelectDestination: (SidebarDestination) -> Unit,
     onAddOrder: () -> Unit,
     onAddProduction: () -> Unit,
+    onAddDailyProduction: () -> Unit = {},
     onAddCustomer: () -> Unit,
     onAddRegularPrice: (brandType: String) -> Unit,
     onOpenNotifications: () -> Unit,
@@ -224,6 +228,15 @@ fun DailyOpsSidebarContent(
                 testTag = "drawer_nav_production"
             )
             SidebarMenuItem(
+                label = "Daily Production",
+                icon = Icons.Outlined.PrecisionManufacturing,
+                selected = activeDestination == SidebarDestination.DAILY_PRODUCTION,
+                badge = if (dailyProdDueCount > 0) "$dailyProdDueCount Pool" else "0",
+                accent = NeonEmerald,
+                onClick = { onSelectDestination(SidebarDestination.DAILY_PRODUCTION) },
+                testTag = "drawer_nav_daily_production"
+            )
+            SidebarMenuItem(
                 label = "Delivery",
                 icon = Icons.Outlined.LocalShipping,
                 selected = activeDestination == SidebarDestination.DELIVERY,
@@ -283,6 +296,14 @@ fun DailyOpsSidebarContent(
                 accent = CyberPurple,
                 onClick = onAddProduction,
                 testTag = "drawer_action_add_production"
+            )
+            SidebarMenuItem(
+                label = "+ New Daily Production",
+                icon = Icons.Outlined.PrecisionManufacturing,
+                selected = false,
+                accent = NeonEmerald,
+                onClick = onAddDailyProduction,
+                testTag = "drawer_action_add_daily_production"
             )
             SidebarMenuItem(
                 label = "+ New Customer",

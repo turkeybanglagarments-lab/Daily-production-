@@ -656,6 +656,94 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "DailyProductionLog": {
+      "title": "DailyProductionLog",
+      "description": "Daily floor production log keyed by customer name (for Branded) or Non Branded pool with carry-forward due/remaining tracking.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "dateKey": {
+          "type": "string",
+          "description": "Business day key in YYYY-MM-DD format."
+        },
+        "customerName": {
+          "type": "string",
+          "description": "Customer display name (only customer field in Daily Production; optional for Non Branded)."
+        },
+        "customerNameLower": {
+          "type": "string",
+          "description": "Lowercase normalized customer name for matching."
+        },
+        "itemName": {
+          "type": "string",
+          "description": "Produced item name."
+        },
+        "itemNameLower": {
+          "type": "string",
+          "description": "Lowercase normalized item name."
+        },
+        "itemSize": {
+          "type": "string",
+          "description": "Optional item size."
+        },
+        "brandType": {
+          "type": "string",
+          "enum": ["Branded", "Non Branded"],
+          "description": "Item brand classification (Branded = customer-specific, Non Branded = shared pool)."
+        },
+        "producedQty": {
+          "type": "number",
+          "description": "Quantity produced in this daily log."
+        },
+        "usedQty": {
+          "type": "number",
+          "description": "Quantity already consumed/assigned to Production orders."
+        },
+        "unit": {
+          "type": "string",
+          "description": "Measurement unit (pcs, kg, box, L, etc.)."
+        },
+        "shiftOrLine": {
+          "type": "string",
+          "description": "Production shift or machine line."
+        },
+        "supervisor": {
+          "type": "string",
+          "description": "Responsible supervisor or operator."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional daily production notes."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "dateKey",
+        "customerName",
+        "customerNameLower",
+        "itemName",
+        "itemNameLower",
+        "brandType",
+        "producedQty",
+        "usedQty",
+        "unit",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -682,6 +770,10 @@
     "/users/{userId}/productions/{productionId}": {
       "schema": { "$ref": "#/entities/ProductionBatch" },
       "description": "Daily production batch records scoped to each authenticated user."
+    },
+    "/users/{userId}/dailyProductions/{logId}": {
+      "schema": { "$ref": "#/entities/DailyProductionLog" },
+      "description": "Daily production logs per customer (or Non Branded pool) with remaining available tracking."
     },
     "/users/{userId}/deliveries/{deliveryId}": {
       "schema": { "$ref": "#/entities/DeliveryRecord" },

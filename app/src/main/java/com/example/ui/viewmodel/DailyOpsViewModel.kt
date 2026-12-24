@@ -9,6 +9,10 @@ import com.example.data.model.CustomerItemPreset
 import com.example.data.model.CustomerOrder
 import com.example.data.model.CustomerProductionDueSummary
 import com.example.data.model.CustomerProfile
+import com.example.data.model.DailyProductionConsumption
+import com.example.data.model.DailyProductionLog
+import com.example.data.model.DailyProductionPoolCalculator
+import com.example.data.model.DailyProductionPoolSummary
 import com.example.data.model.DailySummary
 import com.example.data.model.DateKeyUtils
 import com.example.data.model.DeliveryLineItem
@@ -70,15 +74,26 @@ data class DailyOpsDashboardUi(
     val customerItemPresets: List<CustomerItemPreset> = emptyList(),
     val regularPrices: List<RegularPriceItem> = emptyList(),
     val allRegularPrices: List<RegularPriceItem> = emptyList(),
+    val dailyProductions: List<DailyProductionLog> = emptyList(),
+    val allDailyProductions: List<DailyProductionLog> = emptyList(),
+    val dailyProductionPools: List<DailyProductionPoolSummary> = emptyList(),
     val customerPrevDueMap: Map<String, CustomerProductionDueSummary> = emptyMap(),
     val deliveryReminders: List<DeliveryReminderItem> = emptyList(),
     val summary: DailySummary = DailySummary()
+)
+
+private data class CatalogAndPoolInputs(
+    val itemsUi: UiState<List<SavedItem>>,
+    val presetsUi: UiState<List<CustomerItemPreset>>,
+    val regularPricesUi: UiState<List<RegularPriceItem>>,
+    val dailyProductionsUi: UiState<List<DailyProductionLog>>
 )
 
 private data class DashboardTailInputs(
     val itemsUi: UiState<List<SavedItem>>,
     val presetsUi: UiState<List<CustomerItemPreset>>,
     val regularPricesUi: UiState<List<RegularPriceItem>>,
+    val dailyProductionsUi: UiState<List<DailyProductionLog>>,
     val dateKey: String,
     val showAllDates: Boolean,
     val query: String
@@ -257,23 +272,42 @@ class DailyOpsViewModel(
                 initialValue = UiState.Loading
             )
 
+    val dailyProductionsState: StateFlow<UiState<List<DailyProductionLog>>> =
+        repository.observeDailyProductions(currentUserId)
+            .map<List<DailyProductionLog>, UiState<List<DailyProductionLog>>> { UiState.Success(it) }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                val rootError = firestoreError ?: error
+                Log.w(TAG, "Error observing daily productions", rootError)
+                emit(UiState.Error(rootError.localizedMessage ?: "Failed to load daily production entries"))
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Loading
+            )
+
     val dashboardState: StateFlow<UiState<DailyOpsDashboardUi>> = combine(
         ordersState,
         productionsState,
         deliveriesState,
         customersState,
         combine(
-            combine(savedItemsState, customerItemPresetsState, regularPricesState) { items, presets, prices ->
-                Triple(items, presets, prices)
+            combine(savedItemsState, customerItemPresetsState, regularPricesState, dailyProductionsState) { items, presets, prices, dailyProds ->
+                CatalogAndPoolInputs(items, presets, prices, dailyProds)
             },
             _selectedDateKey,
             _showAllDates,
             _searchQuery
-        ) { catalogTriple, date, allDates, query ->
+        ) { catalogInputs, date, allDates, query ->
             DashboardTailInputs(
-                itemsUi = catalogTriple.first,
-                presetsUi = catalogTriple.second,
-                regularPricesUi = catalogTriple.third,
+                itemsUi = catalogInputs.itemsUi,
+                presetsUi = catalogInputs.presetsUi,
+                regularPricesUi = catalogInputs.regularPricesUi,
+                dailyProductionsUi = catalogInputs.dailyProductionsUi,
                 dateKey = date,
                 showAllDates = allDates,
                 query = query
@@ -283,6 +317,7 @@ class DailyOpsViewModel(
         val itemsUi = tail.itemsUi
         val presetsUi = tail.presetsUi
         val regularPricesUi = tail.regularPricesUi
+        val dailyProductionsUi = tail.dailyProductionsUi
         val dateKey = tail.dateKey
         val allDates = tail.showAllDates
         val rawQuery = tail.query
@@ -305,10 +340,12 @@ class DailyOpsViewModel(
             val catalogItems = (itemsUi as? UiState.Success)?.data.orEmpty()
             val firestorePresets = (presetsUi as? UiState.Success)?.data.orEmpty()
             val allRegularPrices = (regularPricesUi as? UiState.Success)?.data.orEmpty()
+            val allDailyProds = (dailyProductionsUi as? UiState.Success)?.data.orEmpty()
             val mergedSavedItems = mergeSavedCatalogItems(
                 catalogItems = catalogItems,
                 allOrders = allOrders,
-                allProds = allProds
+                allProds = allProds,
+                allDailyProds = allDailyProds
             )
             val mergedCustomerItemPresets = mergeCustomerItemPresets(
                 firestorePresets = firestorePresets,
@@ -430,6 +467,18 @@ class DailyOpsViewModel(
                 totalCustomers = allCustomers.size
             )
 
+            val dateDailyProds = if (allDates) allDailyProds else allDailyProds.filter { it.dateKey == dateKey }
+            val filteredDailyProds = if (query.isEmpty()) dateDailyProds else dateDailyProds.filter {
+                it.customerName.lowercase().contains(query) ||
+                    it.itemName.lowercase().contains(query) ||
+                    it.itemSize.lowercase().contains(query) ||
+                    it.brandType.lowercase().contains(query) ||
+                    it.shiftOrLine.lowercase().contains(query) ||
+                    it.supervisor.lowercase().contains(query) ||
+                    it.notes.lowercase().contains(query)
+            }
+            val dailyProductionPools = DailyProductionPoolCalculator.buildPools(allDailyProds)
+
             val customerPrevDueMap = computeCustomerPrevDueMap(
                 allOrders = allOrders,
                 allProds = allProds,
@@ -457,6 +506,9 @@ class DailyOpsViewModel(
                     customerItemPresets = mergedCustomerItemPresets,
                     regularPrices = filteredRegularPrices,
                     allRegularPrices = allRegularPrices,
+                    dailyProductions = filteredDailyProds,
+                    allDailyProductions = allDailyProds,
+                    dailyProductionPools = dailyProductionPools,
                     customerPrevDueMap = customerPrevDueMap,
                     deliveryReminders = deliveryReminders,
                     summary = summary
@@ -848,6 +900,76 @@ class DailyOpsViewModel(
         }
     }
 
+    // --- Daily Production Pool ---
+
+    fun saveDailyProduction(
+        existingLog: DailyProductionLog?,
+        dateKey: String,
+        customerName: String,
+        itemName: String,
+        itemSize: String,
+        brandType: String,
+        producedQty: Double,
+        unit: String,
+        shiftOrLine: String,
+        supervisor: String,
+        notes: String,
+        onSaved: () -> Unit
+    ) {
+        viewModelScope.launch {
+            _saveError.value = null
+            _syncAlert.value = null
+            _isSaving.value = true
+            val normalizedDate = DateKeyUtils.normalizeDateKey(dateKey) ?: dateKey.trim()
+            val result = repository.saveDailyProduction(
+                userId = currentUserId,
+                existingLog = existingLog,
+                dateKey = normalizedDate,
+                customerName = customerName,
+                itemName = itemName,
+                itemSize = itemSize,
+                brandType = brandType,
+                producedQty = producedQty,
+                usedQty = existingLog?.usedQty ?: 0.0,
+                unit = unit,
+                shiftOrLine = shiftOrLine,
+                supervisor = supervisor,
+                notes = notes,
+                onDelayedFailure = handleDelayedWriteError("saving daily production")
+            )
+            _isSaving.value = false
+            result.onSuccess { synced ->
+                _saveError.value = null
+                if (!_showAllDates.value && normalizedDate != _selectedDateKey.value) {
+                    _selectedDateKey.value = normalizedDate
+                }
+                _messages.tryEmit(
+                    when {
+                        !synced -> "Daily production saved offline — will sync when online"
+                        existingLog == null -> "Daily production added"
+                        else -> "Daily production updated"
+                    }
+                )
+                onSaved()
+            }.onFailure { err ->
+                val msg = formatSaveError(err, "Failed to save daily production")
+                _saveError.value = msg
+                _messages.tryEmit(msg)
+            }
+        }
+    }
+
+    fun deleteDailyProduction(logId: String) {
+        viewModelScope.launch {
+            val result = repository.deleteDailyProduction(currentUserId, logId)
+            result.onSuccess {
+                _messages.tryEmit("Daily production entry deleted")
+            }.onFailure { err ->
+                _messages.tryEmit(err.localizedMessage ?: "Failed to delete daily production entry")
+            }
+        }
+    }
+
     // --- Production & Auto-Delivery Submit ---
 
     fun saveProduction(
@@ -864,6 +986,8 @@ class DailyOpsViewModel(
         rawMaterialNotes: String,
         status: ProductionStatus,
         items: List<ProductionLineItem> = existingBatch?.items.orEmpty(),
+        customerName: String = existingBatch?.customerName.orEmpty(),
+        dailyProdConsumptions: List<DailyProductionConsumption> = emptyList(),
         onSaved: () -> Unit
     ) {
         viewModelScope.launch {
@@ -886,6 +1010,8 @@ class DailyOpsViewModel(
                 status = status,
                 items = items,
                 unitPrice = unitPrice,
+                customerName = customerName,
+                dailyProdConsumptions = dailyProdConsumptions,
                 onDelayedFailure = handleDelayedWriteError("saving production")
             )
             _isSaving.value = false
@@ -917,6 +1043,7 @@ class DailyOpsViewModel(
         shiftOrLine: String,
         supervisor: String,
         notes: String,
+        dailyProdConsumptions: List<DailyProductionConsumption> = emptyList(),
         onSaved: (ProductionBatch) -> Unit
     ) {
         viewModelScope.launch {
@@ -931,6 +1058,7 @@ class DailyOpsViewModel(
                 shiftOrLine = shiftOrLine,
                 supervisor = supervisor,
                 notes = notes,
+                dailyProdConsumptions = dailyProdConsumptions,
                 onDelayedFailure = handleDelayedWriteError("logging production run")
             )
             _isSaving.value = false
@@ -951,6 +1079,39 @@ class DailyOpsViewModel(
         }
     }
 
+    fun applyDailyProductionToBatch(
+        batch: ProductionBatch,
+        runLines: List<ProductionRunEntry>,
+        consumptions: List<DailyProductionConsumption>
+    ) {
+        if (runLines.isEmpty() || consumptions.isEmpty()) return
+        viewModelScope.launch {
+            _syncAlert.value = null
+            _isSaving.value = true
+            val today = DateKeyUtils.todayKey()
+            val result = repository.addProductionRun(
+                userId = currentUserId,
+                batch = batch,
+                runDate = today,
+                runLines = runLines,
+                shiftOrLine = batch.shiftOrLine,
+                supervisor = batch.supervisor,
+                notes = "Applied from Daily Production",
+                dailyProdConsumptions = consumptions,
+                onDelayedFailure = handleDelayedWriteError("applying daily production")
+            )
+            _isSaving.value = false
+            result.onSuccess {
+                val addedQty = runLines.sumOf { it.qty }
+                _messages.tryEmit("Added +${DateKeyUtils.formatQty(addedQty)} ${batch.unit} from Daily Production")
+            }.onFailure { err ->
+                val msg = formatSaveError(err, "Failed to apply daily production")
+                _syncAlert.value = msg
+                _messages.tryEmit(msg)
+            }
+        }
+    }
+
     fun saveAndSubmitProductionFromEditor(
         existingBatch: ProductionBatch,
         dateKey: String,
@@ -964,6 +1125,8 @@ class DailyOpsViewModel(
         supervisor: String,
         rawMaterialNotes: String,
         items: List<ProductionLineItem>,
+        customerName: String = existingBatch.customerName,
+        dailyProdConsumptions: List<DailyProductionConsumption> = emptyList(),
         deliveryDraft: ProductionDeliveryDraft? = null,
         onPreparedForDelivery: ((ProductionBatch) -> Unit)? = null,
         onSubmitted: () -> Unit
@@ -978,8 +1141,11 @@ class DailyOpsViewModel(
                 val prev = prevByName[line.itemName.trim().lowercase()] ?: existingBatch.items.getOrNull(idx)
                 line.copy(deliveredQty = prev?.deliveredQty ?: line.deliveredQty)
             }
+            val cleanCustomerName = DailyProductionPoolCalculator.normalizeCustomerName(customerName)
+                .ifBlank { existingBatch.customerName }
             val updatedBatch = existingBatch.copy(
                 dateKey = normalizedDate,
+                customerName = cleanCustomerName,
                 productName = productName,
                 batchCode = batchCode,
                 targetQty = targetQty,
@@ -1013,6 +1179,8 @@ class DailyOpsViewModel(
                     status = autoStatus,
                     items = preservedItems,
                     unitPrice = unitPrice,
+                    customerName = cleanCustomerName,
+                    dailyProdConsumptions = dailyProdConsumptions,
                     onDelayedFailure = handleDelayedWriteError("saving production")
                 )
                 _isSaving.value = false
@@ -1060,6 +1228,7 @@ class DailyOpsViewModel(
                 deliveryFee = deliveryDraft.deliveryFee,
                 courierChargePayer = deliveryDraft.courierChargePayer,
                 notes = deliveryDraft.notes,
+                dailyProdConsumptions = dailyProdConsumptions,
                 onDelayedFailure = handleDelayedWriteError("submitting production to delivery")
             )
             _isSaving.value = false
@@ -1140,6 +1309,7 @@ class DailyOpsViewModel(
         deliveryFee: Double,
         courierChargePayer: CourierChargePayer = CourierChargePayer.COMPANY,
         notes: String,
+        dailyProdConsumptions: List<DailyProductionConsumption> = emptyList(),
         onSubmitted: () -> Unit
     ) {
         viewModelScope.launch {
@@ -1173,6 +1343,7 @@ class DailyOpsViewModel(
                 deliveryFee = deliveryFee,
                 courierChargePayer = courierChargePayer,
                 notes = notes,
+                dailyProdConsumptions = dailyProdConsumptions,
                 onDelayedFailure = handleDelayedWriteError("submitting delivery")
             )
             _isSaving.value = false
@@ -1562,7 +1733,8 @@ class DailyOpsViewModel(
     private fun mergeSavedCatalogItems(
         catalogItems: List<SavedItem>,
         allOrders: List<CustomerOrder>,
-        allProds: List<ProductionBatch>
+        allProds: List<ProductionBatch>,
+        allDailyProds: List<DailyProductionLog> = emptyList()
     ): List<SavedItem> {
         val byKey = linkedMapOf<String, SavedItem>()
         allOrders.asReversed().forEach { order ->
@@ -1626,6 +1798,25 @@ class DailyOpsViewModel(
                         )
                     )
                 }
+            }
+        }
+        allDailyProds.asReversed().forEach { log ->
+            val cleanName = ItemCatalogUtils.normalizeItemName(log.itemName)
+            if (cleanName.isNotEmpty()) {
+                val key = cleanName.lowercase()
+                byKey.putIfAbsent(
+                    key,
+                    SavedItem(
+                        id = ItemCatalogUtils.catalogDocId(cleanName),
+                        userId = currentUserId,
+                        name = cleanName,
+                        nameLower = key,
+                        defaultSize = ItemCatalogUtils.normalizeItemSize(log.itemSize),
+                        defaultBrandType = ItemCatalogUtils.normalizeBrandType(log.brandType),
+                        unit = log.unit.trim().ifBlank { "pcs" }.take(20),
+                        unitPrice = 0.0
+                    )
+                )
             }
         }
         catalogItems.forEach { item ->

@@ -240,6 +240,28 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidDailyProduction(data, userId) {
+      return data.userId == userId &&
+             isValidDateKey(data.dateKey) &&
+             data.brandType in ['Branded', 'Non Branded'] &&
+             data.customerName is string &&
+             data.customerName.size() <= 80 &&
+             (data.brandType == 'Non Branded' || data.customerName.size() >= 1) &&
+             data.customerNameLower is string &&
+             data.customerNameLower.size() <= 80 &&
+             data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 100 &&
+             data.itemNameLower is string && data.itemNameLower.size() >= 1 && data.itemNameLower.size() <= 100 &&
+             (!('itemSize' in data) || (data.itemSize is string && data.itemSize.size() <= 60)) &&
+             data.producedQty is number && data.producedQty > 0 && data.producedQty <= 1000000 &&
+             data.usedQty is number && data.usedQty >= 0 && data.usedQty <= data.producedQty &&
+             data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 20 &&
+             (!('shiftOrLine' in data) || (data.shiftOrLine is string && data.shiftOrLine.size() <= 60)) &&
+             (!('supervisor' in data) || (data.supervisor is string && data.supervisor.size() <= 60)) &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 300)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     // --- User-Scoped Collections ---
     match /users/{userId} {
       allow read, write: if false;
@@ -466,6 +488,47 @@ service cloud.firestore {
                          );
 
         allow delete: if isOwner(userId) && isValidId(productionId);
+      }
+
+      match /dailyProductions/{logId} {
+        allow get: if isOwner(userId) && isValidId(logId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(logId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'dateKey', 'customerName', 'customerNameLower',
+                           'itemName', 'itemNameLower', 'brandType',
+                           'producedQty', 'usedQty', 'unit', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'dateKey', 'customerName', 'customerNameLower',
+                           'itemName', 'itemNameLower', 'itemSize', 'brandType',
+                           'producedQty', 'usedQty', 'unit', 'shiftOrLine', 'supervisor', 'notes',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidDailyProduction(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(logId) &&
+                         isValidDailyProduction(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           // Action: Consume remaining stock into Production order
+                           (incoming().diff(existing()).affectedKeys().hasOnly([
+                             'usedQty', 'updatedAt'
+                           ])) ||
+                           // Action: Full daily production log edit
+                           (incoming().diff(existing()).affectedKeys().hasOnly([
+                             'dateKey', 'customerName', 'customerNameLower',
+                             'itemName', 'itemNameLower', 'itemSize', 'brandType',
+                             'producedQty', 'usedQty', 'unit', 'shiftOrLine', 'supervisor', 'notes',
+                             'updatedAt'
+                           ]))
+                         );
+
+        allow delete: if isOwner(userId) && isValidId(logId);
       }
 
       match /deliveries/{deliveryId} {

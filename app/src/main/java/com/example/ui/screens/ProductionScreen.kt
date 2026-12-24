@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,12 +21,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.LocalShipping
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.PersonOutline
@@ -61,10 +65,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.CustomerProductionDueSummary
+import com.example.data.model.DailyProductionConsumption
+import com.example.data.model.DailyProductionPoolCalculator
+import com.example.data.model.DailyProductionPoolSummary
 import com.example.data.model.DateKeyUtils
 import com.example.data.model.DeliveryRecord
 import com.example.data.model.ProductionBatch
 import com.example.data.model.ProductionPriceCalculator
+import com.example.data.model.ProductionRunEntry
 import com.example.data.model.ProductionStatus
 import com.example.ui.components.EmptyLedgerCard
 import com.example.ui.components.FuturisticGradientButton
@@ -93,6 +101,7 @@ fun ProductionScreen(
     batches: List<ProductionBatch>,
     customerPrevDueMap: Map<String, CustomerProductionDueSummary>,
     deliveriesByBatchId: Map<String, List<DeliveryRecord>> = emptyMap(),
+    dailyProductionPools: List<DailyProductionPoolSummary> = emptyList(),
     activeDateKey: String = DateKeyUtils.todayKey(),
     showDateBadge: Boolean,
     onAddBatch: () -> Unit,
@@ -100,6 +109,8 @@ fun ProductionScreen(
     onLogProductionRun: (ProductionBatch) -> Unit,
     onStepBatch: (ProductionBatch, Double) -> Unit,
     onSubmitToDelivery: (ProductionBatch) -> Unit,
+    onApplyDailyProductionToBatch: (ProductionBatch, List<ProductionRunEntry>, List<DailyProductionConsumption>) -> Unit = { _, _, _ -> },
+    onOpenDailyProduction: () -> Unit = {},
     onDeleteBatch: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -115,6 +126,11 @@ fun ProductionScreen(
     val urgentCount = remember(batches) {
         batches.count { it.urgentDelivery }
     }
+
+    val availableDailyPools = remember(dailyProductionPools) {
+        dailyProductionPools.filter { it.totalAvailableQty > 0.001 }
+    }
+    var expandDailyPoolsBanner by remember { mutableStateOf(false) }
 
     val filtered = remember(batches, statusFilter, onlyWithPrevDue, onlyUrgent, customerPrevDueMap) {
         batches.filter { batch ->
@@ -248,7 +264,20 @@ fun ProductionScreen(
         }
 
         if (filtered.isEmpty()) {
-            Box(modifier = Modifier.padding(16.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (availableDailyPools.isNotEmpty()) {
+                    DailyProdAvailableBannerCard(
+                        pools = availableDailyPools,
+                        expanded = expandDailyPoolsBanner,
+                        onToggleExpand = { expandDailyPoolsBanner = !expandDailyPoolsBanner },
+                        onOpenDailyProduction = onOpenDailyProduction
+                    )
+                }
                 EmptyLedgerCard(
                     title = if (batches.isEmpty()) "No production batches logged" else "No matching batches",
                     subtitle = "New customer orders appear here automatically. Enter produced quantities and submit to send to Delivery.",
@@ -262,10 +291,21 @@ fun ProductionScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 104.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (availableDailyPools.isNotEmpty()) {
+                    item(key = "daily_prod_available_banner") {
+                        DailyProdAvailableBannerCard(
+                            pools = availableDailyPools,
+                            expanded = expandDailyPoolsBanner,
+                            onToggleExpand = { expandDailyPoolsBanner = !expandDailyPoolsBanner },
+                            onOpenDailyProduction = onOpenDailyProduction
+                        )
+                    }
+                }
                 items(filtered, key = { it.id }) { batch ->
                     ProductionBatchCard(
                         batch = batch,
                         linkedDeliveries = deliveriesByBatchId[batch.id].orEmpty(),
+                        dailyProductionPools = availableDailyPools,
                         activeDateKey = activeDateKey,
                         prevDue = customerPrevDueMap[batch.id],
                         showPrevDueOption = showPrevDueOption,
@@ -273,6 +313,9 @@ fun ProductionScreen(
                         onEdit = { onEditBatch(batch) },
                         onLogRun = { onLogProductionRun(batch) },
                         onStep = { delta -> onStepBatch(batch, delta) },
+                        onApplyDailyProduction = { runLines, consumptions ->
+                            onApplyDailyProductionToBatch(batch, runLines, consumptions)
+                        },
                         onSubmitToDelivery = { onSubmitToDelivery(batch) },
                         onDeleteRequest = { batchPendingDelete = batch }
                     )
@@ -338,6 +381,7 @@ private val DeepSwitchThumb = Color(0xFF060B1E)
 private fun ProductionBatchCard(
     batch: ProductionBatch,
     linkedDeliveries: List<DeliveryRecord>,
+    dailyProductionPools: List<DailyProductionPoolSummary>,
     activeDateKey: String,
     prevDue: CustomerProductionDueSummary?,
     showPrevDueOption: Boolean,
@@ -345,6 +389,7 @@ private fun ProductionBatchCard(
     onEdit: () -> Unit,
     onLogRun: () -> Unit,
     onStep: (Double) -> Unit,
+    onApplyDailyProduction: (List<ProductionRunEntry>, List<DailyProductionConsumption>) -> Unit,
     onSubmitToDelivery: () -> Unit,
     onDeleteRequest: () -> Unit
 ) {
@@ -363,6 +408,9 @@ private fun ProductionBatchCard(
     }
     var expandPrevDue by remember(batch.id) { mutableStateOf(false) }
     var expandRunDispatchHistory by remember(batch.id) { mutableStateOf(false) }
+    val dailyProdMatch = remember(batch, dailyProductionPools) {
+        computeBatchDailyProdMatch(batch, dailyProductionPools)
+    }
 
     GlassNeonCard(
         cornerRadius = 20.dp,
@@ -680,6 +728,94 @@ private fun ProductionBatchCard(
                                         color = NeonCyan
                                     )
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (dailyProdMatch.hasAnyPoolMatch) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = NeonEmerald.copy(alpha = 0.13f),
+                    border = BorderStroke(1.dp, NeonEmerald.copy(alpha = 0.6f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("daily_prod_match_banner_${batch.id}")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Inventory2,
+                                    contentDescription = null,
+                                    tint = NeonEmerald,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (dailyProdMatch.runLines.isNotEmpty()) {
+                                            "Daily Prod Ready: +${DateKeyUtils.formatQty(dailyProdMatch.totalApplyQty)} ${batch.unit}"
+                                        } else {
+                                            "Daily Prod Stock Available"
+                                        },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = NeonEmerald,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = dailyProdMatch.summaryLines.joinToString(" • "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = TextIcePrimary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                        if (dailyProdMatch.runLines.isNotEmpty()) {
+                            FilledTonalButton(
+                                onClick = {
+                                    onApplyDailyProduction(
+                                        dailyProdMatch.runLines,
+                                        dailyProdMatch.consumptions
+                                    )
+                                },
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = NeonEmerald.copy(alpha = 0.24f),
+                                    contentColor = NeonEmerald
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("apply_daily_prod_${batch.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Add,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Add +${DateKeyUtils.formatQty(dailyProdMatch.totalApplyQty)} ${batch.unit} From Daily Prod",
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }
@@ -1182,3 +1318,264 @@ private fun ProductionBatchCard(
         }
     }
 }
+
+private data class BatchDailyProdMatch(
+    val hasAnyPoolMatch: Boolean,
+    val totalApplyQty: Double,
+    val runLines: List<ProductionRunEntry>,
+    val consumptions: List<DailyProductionConsumption>,
+    val summaryLines: List<String>
+)
+
+private fun computeBatchDailyProdMatch(
+    batch: ProductionBatch,
+    pools: List<DailyProductionPoolSummary>
+): BatchDailyProdMatch {
+    if (pools.isEmpty()) {
+        return BatchDailyProdMatch(false, 0.0, emptyList(), emptyList(), emptyList())
+    }
+    val today = DateKeyUtils.todayKey()
+    val remainingPoolMap = mutableMapOf<String, Double>()
+    val runLines = mutableListOf<ProductionRunEntry>()
+    val consumptions = mutableListOf<DailyProductionConsumption>()
+    val summaryLines = mutableListOf<String>()
+    var hasAnyMatch = false
+
+    if (batch.items.isNotEmpty()) {
+        batch.items.forEach { line ->
+            val pool = DailyProductionPoolCalculator.findMatchingPool(
+                pools = pools,
+                customerName = batch.customerName,
+                itemName = line.itemName,
+                brandType = line.brandType
+            )
+            if (pool != null && pool.totalAvailableQty > 0.001) {
+                hasAnyMatch = true
+                val poolAvail = remainingPoolMap[pool.poolKey] ?: pool.totalAvailableQty
+                val need = line.remainingToProduceQty.coerceAtLeast(0.0)
+                val take = minOf(need, poolAvail).coerceAtLeast(0.0)
+                val scopeLabel = if (pool.isNonBranded) "Non-Branded" else pool.customerName
+                val unitLabel = line.unit.ifBlank { pool.unit }
+                if (take > 0.001) {
+                    val leftAfter = (poolAvail - take).coerceAtLeast(0.0)
+                    remainingPoolMap[pool.poolKey] = leftAfter
+                    runLines.add(
+                        ProductionRunEntry(
+                            runDate = today,
+                            itemName = line.itemName,
+                            qty = take,
+                            unit = unitLabel,
+                            shiftOrLine = batch.shiftOrLine,
+                            supervisor = batch.supervisor,
+                            notes = "Auto-applied from Daily Production ($scopeLabel)"
+                        )
+                    )
+                    consumptions.add(
+                        DailyProductionConsumption(
+                            itemName = pool.itemName,
+                            brandType = pool.brandType,
+                            customerName = pool.customerName,
+                            qtyToUse = take,
+                            preferredLogId = pool.entries.firstOrNull { it.remainingQty > 0.001 }?.id
+                        )
+                    )
+                    summaryLines.add(
+                        "${line.itemName} ($scopeLabel): Avail ${DateKeyUtils.formatQty(poolAvail)} -> Use ${DateKeyUtils.formatQty(take)}, Due Kept ${DateKeyUtils.formatQty(leftAfter)} $unitLabel"
+                    )
+                } else {
+                    summaryLines.add(
+                        "${line.itemName} ($scopeLabel): ${DateKeyUtils.formatQty(poolAvail)} $unitLabel kept as Due"
+                    )
+                }
+            }
+        }
+    } else {
+        val pool = DailyProductionPoolCalculator.findMatchingPool(
+            pools = pools,
+            customerName = batch.customerName,
+            itemName = batch.productName,
+            brandType = ""
+        )
+        if (pool != null && pool.totalAvailableQty > 0.001) {
+            hasAnyMatch = true
+            val need = (batch.targetQty - batch.producedQty).coerceAtLeast(0.0)
+            val take = minOf(need, pool.totalAvailableQty).coerceAtLeast(0.0)
+            val scopeLabel = if (pool.isNonBranded) "Non-Branded" else pool.customerName
+            val unitLabel = batch.unit.ifBlank { pool.unit }
+            if (take > 0.001) {
+                val leftAfter = (pool.totalAvailableQty - take).coerceAtLeast(0.0)
+                runLines.add(
+                    ProductionRunEntry(
+                        runDate = today,
+                        itemName = batch.productName,
+                        qty = take,
+                        unit = unitLabel,
+                        shiftOrLine = batch.shiftOrLine,
+                        supervisor = batch.supervisor,
+                        notes = "Auto-applied from Daily Production ($scopeLabel)"
+                    )
+                )
+                consumptions.add(
+                    DailyProductionConsumption(
+                        itemName = pool.itemName,
+                        brandType = pool.brandType,
+                        customerName = pool.customerName,
+                        qtyToUse = take,
+                        preferredLogId = pool.entries.firstOrNull { it.remainingQty > 0.001 }?.id
+                    )
+                )
+                summaryLines.add(
+                    "$scopeLabel: Avail ${DateKeyUtils.formatQty(pool.totalAvailableQty)} -> Use ${DateKeyUtils.formatQty(take)}, Due Kept ${DateKeyUtils.formatQty(leftAfter)} $unitLabel"
+                )
+            } else {
+                summaryLines.add(
+                    "$scopeLabel: ${DateKeyUtils.formatQty(pool.totalAvailableQty)} $unitLabel kept as Due"
+                )
+            }
+        }
+    }
+
+    return BatchDailyProdMatch(
+        hasAnyPoolMatch = hasAnyMatch,
+        totalApplyQty = runLines.sumOf { it.qty },
+        runLines = runLines,
+        consumptions = consumptions,
+        summaryLines = summaryLines
+    )
+}
+
+@Composable
+private fun DailyProdAvailableBannerCard(
+    pools: List<DailyProductionPoolSummary>,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    onOpenDailyProduction: () -> Unit
+) {
+    val totalAvail = remember(pools) { pools.sumOf { it.totalAvailableQty } }
+    val previewPools = remember(pools, expanded) { if (expanded) pools else pools.take(3) }
+
+    GlassNeonCard(
+        cornerRadius = 18.dp,
+        borderStart = NeonEmerald.copy(alpha = 0.72f),
+        borderEnd = NeonCyan.copy(alpha = 0.58f),
+        contentPadding = PaddingValues(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("production_daily_prod_banner")
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Inventory2,
+                        contentDescription = null,
+                        tint = NeonEmerald,
+                        modifier = Modifier.size(19.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Customer-Wise Daily Prod Available",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = NeonEmerald,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${pools.size} pool(s) • Total Due Stock: ${DateKeyUtils.formatQty(totalAvail)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFamily,
+                            color = TextIcePrimary
+                        )
+                    }
+                }
+                if (pools.size > 3) {
+                    IconButton(
+                        onClick = onToggleExpand,
+                        modifier = Modifier.testTag("toggle_daily_prod_banner_btn")
+                    ) {
+                        Icon(
+                            imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                            contentDescription = if (expanded) "Collapse pools" else "Expand pools",
+                            tint = NeonEmerald
+                        )
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                previewPools.forEach { pool ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (pool.isNonBranded) {
+                                "Non Branded • ${pool.itemName}"
+                            } else {
+                                "${pool.customerName} • ${pool.itemName}"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TextIcePrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "${DateKeyUtils.formatQty(pool.totalAvailableQty)} ${pool.unit}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                            color = if (pool.isNonBranded) PrestigeGold else NeonCyan
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (pools.size > 3 && !expanded) {
+                    Text(
+                        text = "+${pools.size - 3} more pool(s)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextNebulaMuted
+                    )
+                } else {
+                    Spacer(modifier = Modifier.width(1.dp))
+                }
+                TextButton(
+                    onClick = onOpenDailyProduction,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("open_daily_prod_from_banner_btn")
+                ) {
+                    Text("Daily Prod", color = NeonEmerald, fontWeight = FontWeight.Bold)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
+                        contentDescription = null,
+                        tint = NeonEmerald,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+

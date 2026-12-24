@@ -227,6 +227,29 @@ function validDeliveryPayload(uid, overrides = {}) {
   };
 }
 
+function validDailyProductionPayload(uid, overrides = {}) {
+  const now = new Date(Date.now() - 2000);
+  return {
+    userId: uid,
+    dateKey: "2026-12-23",
+    customerName: "Rahim Traders",
+    customerNameLower: "rahim traders",
+    itemName: "Artisan Bakery Box",
+    itemNameLower: "artisan bakery box",
+    itemSize: "12x12",
+    brandType: "Branded",
+    producedQty: 100,
+    usedQty: 0,
+    unit: "box",
+    shiftOrLine: "Line A",
+    supervisor: "Kamal",
+    notes: "First lot",
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
 before(async () => {
   const rules = fs.readFileSync("./firestore.rules", "utf8");
   testEnv = await initializeTestEnvironment({
@@ -259,6 +282,7 @@ test("Unauthenticated access is denied across customers, items, customerItemPric
   await assertFails(unauthDb.collection(`users/${ALICE_UID}/regularPrices`).get());
   await assertFails(unauthDb.collection(`users/${ALICE_UID}/orders`).get());
   await assertFails(unauthDb.collection(`users/${ALICE_UID}/productions`).get());
+  await assertFails(unauthDb.collection(`users/${ALICE_UID}/dailyProductions`).get());
   await assertFails(unauthDb.collection(`users/${ALICE_UID}/deliveries`).get());
   await assertFails(
     unauthDb.doc(`users/${ALICE_UID}/customers/cust_1`).set(validCustomerPayload(ALICE_UID))
@@ -902,4 +926,67 @@ test("Multiple production runs and multiple partial deliveries per item succeed 
       updatedAt: new Date(Date.now() - 100),
     })
   );
+});
+
+test("Daily Production: Branded requires customerName, Non Branded allows pool entry, and consumption enforces usedQty <= producedQty", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  const brandedRef = aliceDb.doc(`users/${ALICE_UID}/dailyProductions/dp_1`);
+  const nonBrandedRef = aliceDb.doc(`users/${ALICE_UID}/dailyProductions/dp_2`);
+
+  await assertSucceeds(brandedRef.set(validDailyProductionPayload(ALICE_UID)));
+  await assertSucceeds(
+    nonBrandedRef.set(
+      validDailyProductionPayload(ALICE_UID, {
+        brandType: "Non Branded",
+        customerName: "",
+        customerNameLower: "",
+        itemName: "Butter Loaf",
+        itemNameLower: "butter loaf",
+        producedQty: 250,
+        unit: "pcs",
+      })
+    )
+  );
+  await assertSucceeds(aliceDb.collection(`users/${ALICE_UID}/dailyProductions`).get());
+
+  // Consuming stock updates usedQty within bounds
+  await assertSucceeds(
+    brandedRef.update({
+      usedQty: 40,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Over-consuming (usedQty > producedQty) must be rejected
+  await assertFails(
+    brandedRef.update({
+      usedQty: 120,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Branded log without customerName must fail
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/dailyProductions/dp_bad_branded`).set(
+      validDailyProductionPayload(ALICE_UID, {
+        brandType: "Branded",
+        customerName: "",
+        customerNameLower: "",
+      })
+    )
+  );
+
+  // Cross-user read/write blocked
+  await assertFails(bobDb.collection(`users/${ALICE_UID}/dailyProductions`).get());
+  await assertFails(bobDb.doc(`users/${ALICE_UID}/dailyProductions/dp_1`).get());
+  await assertFails(
+    bobDb.doc(`users/${ALICE_UID}/dailyProductions/dp_1`).update({
+      usedQty: 50,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  await assertSucceeds(nonBrandedRef.delete());
 });

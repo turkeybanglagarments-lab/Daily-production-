@@ -578,6 +578,205 @@ data class DailySummary(
         get() = if (totalTargetQty <= 0.0) 0 else ((totalProducedQty / totalTargetQty) * 100.0).toInt().coerceIn(0, 100)
 }
 
+@Keep
+@IgnoreExtraProperties
+data class DailyProductionLog(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val dateKey: String = DateKeyUtils.todayKey(),
+    val customerName: String = "",
+    val customerNameLower: String = "",
+    val itemName: String = "",
+    val itemNameLower: String = "",
+    val itemSize: String = "",
+    val brandType: String = ItemCatalogUtils.BRANDED,
+    val producedQty: Double = 0.0,
+    val usedQty: Double = 0.0,
+    val unit: String = "pcs",
+    val shiftOrLine: String = "",
+    val supervisor: String = "",
+    val notes: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    @get:Exclude
+    val normalizedBrandType: String
+        get() = ItemCatalogUtils.normalizeBrandType(brandType).ifBlank { ItemCatalogUtils.BRANDED }
+
+    @get:Exclude
+    val isNonBranded: Boolean
+        get() = normalizedBrandType == ItemCatalogUtils.NON_BRANDED
+
+    @get:Exclude
+    val remainingQty: Double
+        get() = (producedQty - usedQty).coerceAtLeast(0.0)
+
+    @get:Exclude
+    val isDepleted: Boolean
+        get() = remainingQty <= 0.001
+}
+
+data class DailyProductionPoolSummary(
+    val poolKey: String,
+    val isNonBranded: Boolean,
+    val customerName: String,
+    val customerNameLower: String,
+    val itemName: String,
+    val itemNameLower: String,
+    val itemSize: String,
+    val brandType: String,
+    val unit: String,
+    val totalProducedQty: Double,
+    val totalUsedQty: Double,
+    val totalAvailableQty: Double,
+    val previousRemainingQty: Double,
+    val latestDateKey: String,
+    val latestAddedQty: Double,
+    val entries: List<DailyProductionLog>
+)
+
+data class DailyProductionConsumption(
+    val itemName: String,
+    val brandType: String = "",
+    val customerName: String = "",
+    val qtyToUse: Double,
+    val preferredLogId: String? = null
+)
+
+object DailyProductionPoolCalculator {
+    fun normalizeCustomerName(raw: String): String =
+        raw.trim().replace(Regex("\\s+"), " ").take(80)
+
+    fun normalizeCustomerKey(raw: String): String =
+        normalizeCustomerName(raw).lowercase()
+
+    fun buildPools(logs: List<DailyProductionLog>): List<DailyProductionPoolSummary> {
+        if (logs.isEmpty()) return emptyList()
+        val grouped = linkedMapOf<String, MutableList<DailyProductionLog>>()
+        logs.forEach { log ->
+            val itemNorm = ItemCatalogUtils.normalizeItemName(log.itemName)
+            if (itemNorm.isEmpty()) return@forEach
+            val itemLower = itemNorm.lowercase()
+            val brandNorm = ItemCatalogUtils.normalizeBrandType(log.brandType)
+                .ifBlank { ItemCatalogUtils.BRANDED }
+            val isNonBranded = brandNorm == ItemCatalogUtils.NON_BRANDED
+            val custLower = if (isNonBranded) "" else normalizeCustomerKey(log.customerName)
+            if (!isNonBranded && custLower.isEmpty()) return@forEach
+            val poolKey = if (isNonBranded) {
+                "NB||$itemLower"
+            } else {
+                "BR||$custLower||$itemLower"
+            }
+            grouped.getOrPut(poolKey) { mutableListOf() }.add(log)
+        }
+
+        return grouped.entries.map { (poolKey, rawList) ->
+            val sortedChrono = rawList.sortedWith(
+                compareBy<DailyProductionLog> { it.dateKey }
+                    .thenBy { it.createdAt?.seconds ?: Long.MAX_VALUE }
+                    .thenBy { it.id }
+            )
+            val first = sortedChrono.first()
+            val latest = sortedChrono.last()
+            val brandNorm = ItemCatalogUtils.normalizeBrandType(latest.brandType)
+                .ifBlank { ItemCatalogUtils.BRANDED }
+            val isNonBranded = brandNorm == ItemCatalogUtils.NON_BRANDED
+            val totalProd = sortedChrono.sumOf { it.producedQty.coerceAtLeast(0.0) }
+            val totalUsed = sortedChrono.sumOf { it.usedQty.coerceAtLeast(0.0) }
+            val totalAvail = sortedChrono.sumOf { it.remainingQty }
+            val latestRem = latest.remainingQty
+            val prevRem = (totalAvail - latestRem).coerceAtLeast(0.0)
+            val bestSize = sortedChrono.asReversed().firstOrNull { it.itemSize.isNotBlank() }?.itemSize.orEmpty()
+            val bestCustName = if (isNonBranded) "" else {
+                sortedChrono.asReversed().firstOrNull { it.customerName.isNotBlank() }?.customerName ?: first.customerName
+            }
+            DailyProductionPoolSummary(
+                poolKey = poolKey,
+                isNonBranded = isNonBranded,
+                customerName = normalizeCustomerName(bestCustName),
+                customerNameLower = normalizeCustomerKey(bestCustName),
+                itemName = ItemCatalogUtils.normalizeItemName(latest.itemName),
+                itemNameLower = ItemCatalogUtils.normalizeItemName(latest.itemName).lowercase(),
+                itemSize = bestSize,
+                brandType = brandNorm,
+                unit = latest.unit.ifBlank { first.unit }.ifBlank { "pcs" },
+                totalProducedQty = totalProd,
+                totalUsedQty = totalUsed,
+                totalAvailableQty = totalAvail,
+                previousRemainingQty = prevRem,
+                latestDateKey = latest.dateKey,
+                latestAddedQty = latest.producedQty.coerceAtLeast(0.0),
+                entries = sortedChrono.filter { it.remainingQty > 0.001 }.ifEmpty { sortedChrono }
+            )
+        }.sortedWith(
+            compareByDescending<DailyProductionPoolSummary> { it.totalAvailableQty > 0.001 }
+                .thenBy { it.isNonBranded }
+                .thenBy { it.customerNameLower }
+                .thenBy { it.itemNameLower }
+        )
+    }
+
+    fun findMatchingPool(
+        pools: List<DailyProductionPoolSummary>,
+        customerName: String,
+        itemName: String,
+        brandType: String
+    ): DailyProductionPoolSummary? {
+        val itemLower = ItemCatalogUtils.normalizeItemName(itemName).lowercase()
+        if (itemLower.isEmpty()) return null
+        val normBrand = ItemCatalogUtils.normalizeBrandType(brandType)
+        val custLower = normalizeCustomerKey(customerName)
+        return when {
+            normBrand == ItemCatalogUtils.NON_BRANDED -> {
+                pools.firstOrNull { it.isNonBranded && it.itemNameLower == itemLower }
+            }
+            normBrand == ItemCatalogUtils.BRANDED -> {
+                if (custLower.isNotEmpty()) {
+                    pools.firstOrNull { !it.isNonBranded && it.customerNameLower == custLower && it.itemNameLower == itemLower }
+                } else null
+            }
+            else -> {
+                // Unknown brand: check customer-specific first, then fallback to Non Branded total pool
+                (if (custLower.isNotEmpty()) {
+                    pools.firstOrNull { !it.isNonBranded && it.customerNameLower == custLower && it.itemNameLower == itemLower && it.totalAvailableQty > 0.001 }
+                } else null)
+                    ?: pools.firstOrNull { it.isNonBranded && it.itemNameLower == itemLower && it.totalAvailableQty > 0.001 }
+                    ?: (if (custLower.isNotEmpty()) {
+                        pools.firstOrNull { !it.isNonBranded && it.customerNameLower == custLower && it.itemNameLower == itemLower }
+                    } else null)
+                    ?: pools.firstOrNull { it.isNonBranded && it.itemNameLower == itemLower }
+            }
+        }
+    }
+
+    fun matchingPoolsForSelection(
+        pools: List<DailyProductionPoolSummary>,
+        customerName: String,
+        itemName: String,
+        brandType: String
+    ): List<DailyProductionPoolSummary> {
+        val custLower = normalizeCustomerKey(customerName)
+        val itemLower = ItemCatalogUtils.normalizeItemName(itemName).lowercase()
+        val normBrand = ItemCatalogUtils.normalizeBrandType(brandType)
+        return pools.filter { pool ->
+            if (pool.totalAvailableQty <= 0.001) return@filter false
+            val itemOk = itemLower.isEmpty() || pool.itemNameLower == itemLower
+            if (!itemOk) return@filter false
+            when (normBrand) {
+                ItemCatalogUtils.NON_BRANDED -> pool.isNonBranded
+                ItemCatalogUtils.BRANDED -> !pool.isNonBranded && (custLower.isEmpty() || pool.customerNameLower == custLower)
+                else -> {
+                    if (pool.isNonBranded) {
+                        true
+                    } else {
+                        custLower.isNotEmpty() && pool.customerNameLower == custLower
+                    }
+                }
+            }
+        }
+    }
+}
+
 data class PreviousCustomerDueItem(
     val batchId: String,
     val orderId: String,

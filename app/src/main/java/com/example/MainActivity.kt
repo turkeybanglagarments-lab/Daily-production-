@@ -63,6 +63,7 @@ import com.example.auth.signOut
 import com.example.data.model.CustomerIdentityUtils
 import com.example.data.model.CustomerOrder
 import com.example.data.model.CustomerProfile
+import com.example.data.model.DailyProductionLog
 import com.example.data.model.DateKeyUtils
 import com.example.data.model.DeliveryRecord
 import com.example.data.model.DeliveryStatus
@@ -87,6 +88,7 @@ import com.example.ui.components.VaultSecurityPrefs
 import com.example.ui.screens.AiToolsDashboardScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CustomersScreen
+import com.example.ui.screens.DailyProductionScreen
 import com.example.ui.screens.DeliveryScreen
 import com.example.ui.screens.DueListScreen
 import com.example.ui.screens.ItemsScreen
@@ -98,6 +100,7 @@ import com.example.ui.screens.ReportsScreen
 import com.example.ui.screens.SecurityScannerScreen
 import com.example.ui.sheets.CollectPaymentSheet
 import com.example.ui.sheets.CustomerEditorSheet
+import com.example.ui.sheets.DailyProductionEditorSheet
 import com.example.ui.sheets.DeliveryEditorSheet
 import com.example.ui.sheets.DeliveryNotificationsSheet
 import com.example.ui.sheets.DeliveryReminderBanner
@@ -123,6 +126,7 @@ private enum class DailyOpsTab(val label: String) {
     OVERVIEW("Dashboard"),
     ORDERS("Orders"),
     PRODUCTION("Production"),
+    DAILY_PRODUCTION("Daily Prod"),
     DELIVERY("Delivery"),
     ITEMS("Items"),
     CUSTOMERS("Customers"),
@@ -145,6 +149,15 @@ private sealed interface ActiveEditor {
 
     data class CollectPayment(val order: CustomerOrder) : ActiveEditor
     data class Production(val existing: ProductionBatch? = null) : ActiveEditor
+    data class DailyProduction(
+        val existing: DailyProductionLog? = null,
+        val prefillCustomerName: String = "",
+        val prefillItemName: String = "",
+        val prefillItemSize: String = "",
+        val prefillBrandType: String = "",
+        val prefillUnit: String = "pcs"
+    ) : ActiveEditor
+
     data class LogProductionRun(val batch: ProductionBatch) : ActiveEditor
     data class SubmitToDelivery(val batch: ProductionBatch) : ActiveEditor
     data class Delivery(val existing: DeliveryRecord) : ActiveEditor
@@ -373,6 +386,7 @@ private fun DailyOpsMainFeature(
             DailyOpsTab.OVERVIEW -> SidebarDestination.OVERVIEW
             DailyOpsTab.ORDERS -> SidebarDestination.ORDERS
             DailyOpsTab.PRODUCTION -> SidebarDestination.PRODUCTION
+            DailyOpsTab.DAILY_PRODUCTION -> SidebarDestination.DAILY_PRODUCTION
             DailyOpsTab.DELIVERY -> SidebarDestination.DELIVERY
             DailyOpsTab.ITEMS -> SidebarDestination.ITEMS
             DailyOpsTab.CUSTOMERS -> SidebarDestination.CUSTOMERS
@@ -393,6 +407,9 @@ private fun DailyOpsMainFeature(
             ?.filter { it.orderStatus != OrderStatus.CANCELLED }
             ?.count { it.paymentState != PaymentStatus.PAID && it.dueAmount > 0.0 }
             ?: 0
+    }
+    val dailyProdDueCount = remember(loadedDashboard?.dailyProductionPools) {
+        loadedDashboard?.dailyProductionPools?.count { it.totalAvailableQty > 0.001 } ?: 0
     }
     val brandedPriceCount = remember(loadedDashboard?.allRegularPrices) {
         loadedDashboard?.allRegularPrices?.count { it.brandType == ItemCatalogUtils.BRANDED } ?: 0
@@ -427,6 +444,7 @@ private fun DailyOpsMainFeature(
                         showAllDates = loadedDashboard?.showAllDates ?: false,
                         ordersCount = loadedDashboard?.allOrders?.size ?: 0,
                         batchesCount = loadedDashboard?.allProductions?.size ?: 0,
+                        dailyProdDueCount = dailyProdDueCount,
                         deliveriesCount = loadedDashboard?.allDeliveries?.size ?: 0,
                         trackedItemsCount = trackedItemsCount,
                         customersCount = loadedDashboard?.allCustomers?.size ?: 0,
@@ -452,6 +470,10 @@ private fun DailyOpsMainFeature(
                                 SidebarDestination.PRODUCTION -> {
                                     activeOverlay = OverlayHub.NONE
                                     currentTab = DailyOpsTab.PRODUCTION
+                                }
+                                SidebarDestination.DAILY_PRODUCTION -> {
+                                    activeOverlay = OverlayHub.NONE
+                                    currentTab = DailyOpsTab.DAILY_PRODUCTION
                                 }
                                 SidebarDestination.DELIVERY -> {
                                     activeOverlay = OverlayHub.NONE
@@ -482,6 +504,10 @@ private fun DailyOpsMainFeature(
                         onAddProduction = {
                             scope.launch { drawerState.close() }
                             activeEditor = ActiveEditor.Production()
+                        },
+                        onAddDailyProduction = {
+                            scope.launch { drawerState.close() }
+                            activeEditor = ActiveEditor.DailyProduction()
                         },
                         onAddCustomer = {
                             scope.launch { drawerState.close() }
@@ -711,6 +737,7 @@ private fun DailyOpsMainFeature(
                                                     placeholder = when (currentTab) {
                                                         DailyOpsTab.ORDERS -> "Search customer, item, phone..."
                                                         DailyOpsTab.PRODUCTION -> "Search product, order, batch..."
+                                                        DailyOpsTab.DAILY_PRODUCTION -> "Search customer, item, size, brand..."
                                                         DailyOpsTab.DELIVERY -> "Search recipient, driver, address..."
                                                         DailyOpsTab.ITEMS -> "Search item name, brand, size, unit..."
                                                         DailyOpsTab.CUSTOMERS -> "Search customer name, phone, address..."
@@ -782,6 +809,7 @@ private fun DailyOpsMainFeature(
                                                             .filter { it.productionId.isNotBlank() }
                                                             .groupBy { it.productionId }
                                                     },
+                                                    dailyProductionPools = data.dailyProductionPools,
                                                     activeDateKey = if (data.showAllDates) DateKeyUtils.todayKey() else data.selectedDateKey,
                                                     showDateBadge = data.showAllDates,
                                                     onAddBatch = { activeEditor = ActiveEditor.Production() },
@@ -795,7 +823,38 @@ private fun DailyOpsMainFeature(
                                                     onSubmitToDelivery = { batch ->
                                                         activeEditor = ActiveEditor.SubmitToDelivery(batch)
                                                     },
+                                                    onApplyDailyProductionToBatch = { batch, runLines, consumptions ->
+                                                        viewModel.applyDailyProductionToBatch(batch, runLines, consumptions)
+                                                    },
+                                                    onOpenDailyProduction = {
+                                                        currentTab = DailyOpsTab.DAILY_PRODUCTION
+                                                    },
                                                     onDeleteBatch = { batchId -> viewModel.deleteProduction(batchId) },
+                                                    modifier = Modifier.weight(1f)
+                                                )
+
+                                                DailyOpsTab.DAILY_PRODUCTION -> DailyProductionScreen(
+                                                    logs = data.dailyProductions,
+                                                    allPools = data.dailyProductionPools,
+                                                    searchQuery = data.searchQuery,
+                                                    showDateBadge = data.showAllDates,
+                                                    onAddLog = { activeEditor = ActiveEditor.DailyProduction() },
+                                                    onAddToPool = { pool ->
+                                                        activeEditor = ActiveEditor.DailyProduction(
+                                                            prefillCustomerName = pool.customerName,
+                                                            prefillItemName = pool.itemName,
+                                                            prefillItemSize = pool.itemSize,
+                                                            prefillBrandType = pool.brandType,
+                                                            prefillUnit = pool.unit
+                                                        )
+                                                    },
+                                                    onEditLog = { log ->
+                                                        activeEditor = ActiveEditor.DailyProduction(existing = log)
+                                                    },
+                                                    onDeleteLog = { logId -> viewModel.deleteDailyProduction(logId) },
+                                                    onOpenProductionTab = {
+                                                        currentTab = DailyOpsTab.PRODUCTION
+                                                    },
                                                     modifier = Modifier.weight(1f)
                                                 )
 
@@ -1011,6 +1070,7 @@ private fun DailyOpsMainFeature(
                 activeDateKey = currentDateKey,
                 prevDueSummary = editor.existing?.let { successData?.customerPrevDueMap?.get(it.id) },
                 savedItems = savedItems,
+                dailyProductionPools = successData?.dailyProductionPools.orEmpty(),
                 defaultDateKey = currentDateKey,
                 isSaving = isSaving,
                 saveError = saveError,
@@ -1025,7 +1085,8 @@ private fun DailyOpsMainFeature(
                     }
                 },
                 onSave = { dateKey, productName, batchCode, targetQty, producedQty, unit, unitPrice,
-                           shiftOrLine, supervisor, rawMaterialNotes, status, items ->
+                           shiftOrLine, supervisor, rawMaterialNotes, status, items,
+                           customerName, dailyProdConsumptions ->
                     viewModel.saveProduction(
                         existingBatch = editor.existing,
                         dateKey = dateKey,
@@ -1040,11 +1101,14 @@ private fun DailyOpsMainFeature(
                         rawMaterialNotes = rawMaterialNotes,
                         status = status,
                         items = items,
+                        customerName = customerName,
+                        dailyProdConsumptions = dailyProdConsumptions,
                         onSaved = { activeEditor = null }
                     )
                 },
                 onSubmitToDelivery = { dateKey, productName, batchCode, targetQty, producedQty, unit, unitPrice,
-                                       shiftOrLine, supervisor, rawMaterialNotes, items, deliveryDraft ->
+                                       shiftOrLine, supervisor, rawMaterialNotes, items,
+                                       customerName, dailyProdConsumptions, deliveryDraft ->
                     val existing = editor.existing
                     if (existing != null) {
                         viewModel.saveAndSubmitProductionFromEditor(
@@ -1060,6 +1124,8 @@ private fun DailyOpsMainFeature(
                             supervisor = supervisor,
                             rawMaterialNotes = rawMaterialNotes,
                             items = items,
+                            customerName = customerName,
+                            dailyProdConsumptions = dailyProdConsumptions,
                             deliveryDraft = deliveryDraft,
                             onPreparedForDelivery = { updatedBatch ->
                                 activeEditor = ActiveEditor.SubmitToDelivery(updatedBatch)
@@ -1071,13 +1137,17 @@ private fun DailyOpsMainFeature(
             )
         }
 
-        is ActiveEditor.LogProductionRun -> {
-            val runBatchDeliveries = remember(successData?.allDeliveries, editor.batch.id) {
-                successData?.allDeliveries?.filter { it.productionId == editor.batch.id }.orEmpty()
-            }
-            LogProductionRunSheet(
-                batch = editor.batch,
-                existingDeliveries = runBatchDeliveries,
+        is ActiveEditor.DailyProduction -> {
+            DailyProductionEditorSheet(
+                existingLog = editor.existing,
+                prefillCustomerName = editor.prefillCustomerName,
+                prefillItemName = editor.prefillItemName,
+                prefillItemSize = editor.prefillItemSize,
+                prefillBrandType = editor.prefillBrandType,
+                prefillUnit = editor.prefillUnit,
+                savedCustomers = savedCustomers,
+                savedItems = savedItems,
+                existingPools = successData?.dailyProductionPools.orEmpty(),
                 defaultDateKey = currentDateKey,
                 isSaving = isSaving,
                 saveError = saveError,
@@ -1085,7 +1155,42 @@ private fun DailyOpsMainFeature(
                     viewModel.clearSaveError()
                     activeEditor = null
                 },
-                onSaveRun = { runDate, runLines, shiftOrLine, supervisor, notes, dispatchAfterSave ->
+                onSave = { dateKey, customerName, itemName, itemSize, brandType,
+                           producedQty, unit, shiftOrLine, supervisor, notes ->
+                    viewModel.saveDailyProduction(
+                        existingLog = editor.existing,
+                        dateKey = dateKey,
+                        customerName = customerName,
+                        itemName = itemName,
+                        itemSize = itemSize,
+                        brandType = brandType,
+                        producedQty = producedQty,
+                        unit = unit,
+                        shiftOrLine = shiftOrLine,
+                        supervisor = supervisor,
+                        notes = notes,
+                        onSaved = { activeEditor = null }
+                    )
+                }
+            )
+        }
+
+        is ActiveEditor.LogProductionRun -> {
+            val runBatchDeliveries = remember(successData?.allDeliveries, editor.batch.id) {
+                successData?.allDeliveries?.filter { it.productionId == editor.batch.id }.orEmpty()
+            }
+            LogProductionRunSheet(
+                batch = editor.batch,
+                existingDeliveries = runBatchDeliveries,
+                dailyProductionPools = successData?.dailyProductionPools.orEmpty(),
+                defaultDateKey = currentDateKey,
+                isSaving = isSaving,
+                saveError = saveError,
+                onDismiss = {
+                    viewModel.clearSaveError()
+                    activeEditor = null
+                },
+                onSaveRun = { runDate, runLines, shiftOrLine, supervisor, notes, dailyProdConsumptions, dispatchAfterSave ->
                     viewModel.addProductionRun(
                         batch = editor.batch,
                         runDate = runDate,
@@ -1093,6 +1198,7 @@ private fun DailyOpsMainFeature(
                         shiftOrLine = shiftOrLine,
                         supervisor = supervisor,
                         notes = notes,
+                        dailyProdConsumptions = dailyProdConsumptions,
                         onSaved = { updatedBatch ->
                             activeEditor = if (dispatchAfterSave) {
                                 ActiveEditor.SubmitToDelivery(updatedBatch)
