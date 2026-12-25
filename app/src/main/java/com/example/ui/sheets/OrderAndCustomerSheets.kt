@@ -3,6 +3,8 @@ package com.example.ui.sheets
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +31,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.PersonSearch
 import androidx.compose.material.icons.outlined.PriorityHigh
+import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -47,6 +50,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -63,23 +67,36 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.CatalogItemSuggestion
 import com.example.data.model.CustomerIdentityUtils
 import com.example.data.model.CustomerItemPreset
 import com.example.data.model.CustomerItemPresetLookup
 import com.example.data.model.CustomerOrder
 import com.example.data.model.CustomerProfile
+import com.example.data.model.CustomerSuggestionLookup
 import com.example.data.model.DateKeyUtils
+import com.example.data.model.ItemCatalogSuggestionBuilder
 import com.example.data.model.ItemCatalogUtils
+import com.example.data.model.OrderDuplicateLookup
 import com.example.data.model.OrderLineItem
+import com.example.data.model.OrderPricingCalculator
+import com.example.data.model.OrderProfitResolver
 import com.example.data.model.OrderStatus
 import com.example.data.model.PaymentStatus
+import com.example.data.model.ProfitSettings
+import com.example.data.model.RegularPriceItem
 import com.example.data.model.SavedItem
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.NeonEmerald
+import com.example.ui.theme.NeonRose
+import com.example.ui.theme.PrestigeGold
 
 val COMMON_UNITS = listOf("pcs", "kg", "box", "pack", "L", "dozen")
 val BUSINESS_TYPES = listOf(
@@ -106,7 +123,10 @@ fun OrderEditorSheet(
     savedCustomers: List<CustomerProfile>,
     savedItems: List<SavedItem>,
     customerItemPresets: List<CustomerItemPreset> = emptyList(),
+    allRegularPrices: List<RegularPriceItem> = emptyList(),
+    existingOrders: List<CustomerOrder> = emptyList(),
     collectorSuggestions: List<String> = emptyList(),
+    globalSellProfitPercent: Double = 0.0,
     defaultDateKey: String,
     isSaving: Boolean,
     saveError: String? = null,
@@ -116,7 +136,9 @@ fun OrderEditorSheet(
         defaultSize: String,
         defaultBrandType: String,
         unit: String,
-        unitPrice: Double
+        unitPrice: Double,
+        defaultCostPrice: Double,
+        defaultProfitPercent: Double
     ) -> Unit,
     onSaveCustomerItemPreset: (
         customerName: String,
@@ -125,15 +147,25 @@ fun OrderEditorSheet(
         itemSize: String,
         brandType: String,
         unit: String,
-        unitPrice: Double
-    ) -> Unit = { _, _, _, _, _, _, _ -> },
+        unitPrice: Double,
+        costPrice: Double,
+        profitPercent: Double
+    ) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
     onSave: (
+        targetExistingOrder: CustomerOrder?,
         dateKey: String,
         customerId: String,
         customerName: String,
         customerPhone: String,
         items: List<OrderLineItem>,
+        subtotalAmount: Double,
+        vatPercent: Double,
+        vatAmount: Double,
+        taxPercent: Double,
+        taxAmount: Double,
         totalAmount: Double,
+        totalCostAmount: Double,
+        profitPercent: Double,
         paidAmount: Double,
         deliveryAddress: String,
         estimatedDeliveryDate: String,
@@ -146,8 +178,12 @@ fun OrderEditorSheet(
         saveCustomerToDirectory: Boolean
     ) -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val isCancelled = existingOrder?.orderStatus == OrderStatus.CANCELLED
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden }
+    )
+    var activeTargetOrder by remember(existingOrder) { mutableStateOf(existingOrder) }
+    val isCancelled = activeTargetOrder?.orderStatus == OrderStatus.CANCELLED
 
     var dateKey by remember(existingOrder, defaultDateKey) {
         mutableStateOf(existingOrder?.dateKey ?: defaultDateKey)
@@ -168,6 +204,12 @@ fun OrderEditorSheet(
         mutableStateOf(existingOrder == null && prefillCustomer == null)
     }
     var customerPickerExpanded by remember { mutableStateOf(false) }
+    var suppressCustomerSuggestionsForName by remember(existingOrder, prefillCustomer) {
+        mutableStateOf((existingOrder?.customerName ?: prefillCustomer?.name)?.takeIf { it.isNotBlank() })
+    }
+    var showCustomerSuggestionsBox by remember { mutableStateOf(false) }
+    var allowDuplicateOverrideSig by remember(existingOrder) { mutableStateOf<String?>(null) }
+    var selectedOrderLoadedBanner by remember(existingOrder) { mutableStateOf<String?>(null) }
 
     val orderItems = remember(existingOrder) {
         mutableStateListOf<OrderLineItem>().apply {
@@ -184,10 +226,30 @@ fun OrderEditorSheet(
     var draftQtyText by remember { mutableStateOf("1") }
     var draftUnit by remember { mutableStateOf("pcs") }
     var draftUnitPriceText by remember { mutableStateOf("0") }
+    var draftCostPriceText by remember { mutableStateOf("") }
+    var draftProfitPercentText by remember { mutableStateOf("") }
+    var orderProfitPercentText by remember(existingOrder) {
+        mutableStateOf(
+            existingOrder?.profitPercent?.takeIf { it > 0.0 }?.let { DateKeyUtils.formatQty(it) } ?: ""
+        )
+    }
     var editingItemIndex by remember { mutableStateOf<Int?>(null) }
     var suppressSuggestionsForName by remember { mutableStateOf<String?>(null) }
+    var showItemPicker by remember { mutableStateOf(false) }
     var presetBannerText by remember { mutableStateOf<String?>(null) }
     var lastAutoFilledPair by remember { mutableStateOf<String?>(null) }
+
+    val itemFieldInteraction = remember { MutableInteractionSource() }
+    LaunchedEffect(itemFieldInteraction, isCancelled) {
+        if (!isCancelled) {
+            itemFieldInteraction.interactions.collect { interaction ->
+                if (interaction is PressInteraction.Release) {
+                    showItemPicker = true
+                    suppressSuggestionsForName = null
+                }
+            }
+        }
+    }
 
     val customerSavedPresets = remember(customerItemPresets, customerName, customerPhone) {
         CustomerItemPresetLookup.forCustomer(
@@ -197,31 +259,64 @@ fun OrderEditorSheet(
         )
     }
 
-    val allSearchableSavedItems = remember(savedItems, customerSavedPresets) {
-        val byLower = linkedMapOf<String, SavedItem>()
-        savedItems.forEach { byLower[it.nameLower.ifBlank { it.name.lowercase() }] = it }
-        customerSavedPresets.forEach { preset ->
-            byLower.putIfAbsent(
-                preset.itemNameLower,
-                SavedItem(
-                    id = preset.id,
-                    userId = preset.userId,
-                    name = preset.itemName,
-                    nameLower = preset.itemNameLower,
-                    defaultSize = preset.itemSize,
-                    defaultBrandType = preset.brandType,
-                    unit = preset.unit,
-                    unitPrice = preset.unitPrice
-                )
-            )
-        }
-        byLower.values.sortedBy { it.name.lowercase() }
+    val customerSuggestionRows = remember(
+        customerItemPresets,
+        customerName,
+        customerPhone,
+        draftItemName
+    ) {
+        ItemCatalogSuggestionBuilder.buildCustomerSuggestions(
+            customerItemPresets = customerItemPresets,
+            customerName = customerName,
+            customerPhone = customerPhone,
+            query = draftItemName
+        )
     }
 
-    val matchedItemSuggestions = remember(draftItemName, allSearchableSavedItems) {
-        ItemCatalogUtils.filterByFirstWordPrefix(allSearchableSavedItems, draftItemName)
+    val catalogSuggestionRows = remember(
+        allRegularPrices,
+        savedItems,
+        draftBrandType,
+        draftItemName
+    ) {
+        ItemCatalogSuggestionBuilder.buildBrandedCatalogSuggestions(
+            regularPrices = allRegularPrices,
+            savedItems = savedItems,
+            selectedBrandFilter = draftBrandType,
+            query = draftItemName
+        )
     }
 
+    val totalBrowseableCount = remember(allRegularPrices, savedItems, customerSavedPresets) {
+        (allRegularPrices.size + savedItems.size + customerSavedPresets.size).coerceAtLeast(0)
+    }
+
+    var taxInputModeIsPercent by remember(existingOrder) {
+        val useFixedInit = existingOrder != null &&
+            ((existingOrder.vatPercent <= 0.0 && existingOrder.vatAmount > 0.0) ||
+                (existingOrder.taxPercent <= 0.0 && existingOrder.taxAmount > 0.0))
+        mutableStateOf(!useFixedInit)
+    }
+    var vatInputText by remember(existingOrder) {
+        val useFixedInit = existingOrder != null &&
+            ((existingOrder.vatPercent <= 0.0 && existingOrder.vatAmount > 0.0) ||
+                (existingOrder.taxPercent <= 0.0 && existingOrder.taxAmount > 0.0))
+        val initialVat = existingOrder?.let {
+            val v = if (useFixedInit) it.vatAmount else it.vatPercent
+            if (v > 0.0) DateKeyUtils.formatQty(v) else ""
+        } ?: ""
+        mutableStateOf(initialVat)
+    }
+    var taxInputText by remember(existingOrder) {
+        val useFixedInit = existingOrder != null &&
+            ((existingOrder.vatPercent <= 0.0 && existingOrder.vatAmount > 0.0) ||
+                (existingOrder.taxPercent <= 0.0 && existingOrder.taxAmount > 0.0))
+        val initialTax = existingOrder?.let {
+            val t = if (useFixedInit) it.taxAmount else it.taxPercent
+            if (t > 0.0) DateKeyUtils.formatQty(t) else ""
+        } ?: ""
+        mutableStateOf(initialTax)
+    }
     var paymentStatus by remember(existingOrder) {
         mutableStateOf(existingOrder?.paymentState ?: PaymentStatus.UNPAID)
     }
@@ -274,6 +369,139 @@ fun OrderEditorSheet(
 
     val displayedError = validationError?.takeIf { it.isNotBlank() } ?: saveError?.takeIf { it.isNotBlank() }
 
+    val matchingSavedCustomers = remember(savedCustomers, customerName, showCustomerSuggestionsBox) {
+        val cleanQuery = customerName.trim()
+        if (cleanQuery.isNotEmpty()) {
+            CustomerSuggestionLookup.filterByNamePrefix(savedCustomers, cleanQuery)
+        } else if (showCustomerSuggestionsBox) {
+            savedCustomers.sortedBy { it.name.lowercase() }
+        } else {
+            emptyList()
+        }
+    }
+    val normalizedDateForDup = DateKeyUtils.normalizeDateKey(dateKey) ?: dateKey.trim()
+    val currentDupSignature = OrderDuplicateLookup.buildMatchSignature(
+        dateKey = normalizedDateForDup,
+        customerId = selectedCustomerId,
+        customerName = customerName,
+        customerPhone = customerPhone
+    )
+    val sameDateMatches = remember(
+        existingOrders,
+        normalizedDateForDup,
+        selectedCustomerId,
+        customerName,
+        customerPhone,
+        activeTargetOrder?.id
+    ) {
+        OrderDuplicateLookup.findSameDateCustomerOrders(
+            existingOrders = existingOrders,
+            dateKey = normalizedDateForDup,
+            customerId = selectedCustomerId,
+            customerName = customerName,
+            customerPhone = customerPhone,
+            excludeOrderId = activeTargetOrder?.id
+        )
+    }
+    val isDuplicateUnlocked = allowDuplicateOverrideSig != null && allowDuplicateOverrideSig == currentDupSignature
+    val isDuplicateBlocked = !isCancelled && sameDateMatches.isNotEmpty() && !isDuplicateUnlocked
+
+    fun applyPickedSavedCustomer(customer: CustomerProfile) {
+        selectedCustomerId = customer.id
+        customerName = customer.name
+        customerPhone = customer.phone
+        deliveryAddress = customer.address
+        saveCustomerChecked = false
+        suppressCustomerSuggestionsForName = customer.name
+        showCustomerSuggestionsBox = false
+        customerPickerExpanded = false
+        validationError = null
+    }
+
+    fun loadMatchedOrderForEditing(matched: CustomerOrder) {
+        val extraDraftItems = orderItems.toList()
+        activeTargetOrder = matched
+        dateKey = matched.dateKey
+        selectedCustomerId = matched.customerId
+        customerName = matched.customerName
+        customerPhone = matched.customerPhone
+        deliveryAddress = matched.deliveryAddress
+        saveCustomerChecked = false
+        suppressCustomerSuggestionsForName = matched.customerName
+        showCustomerSuggestionsBox = false
+        customerPickerExpanded = false
+
+        orderItems.clear()
+        orderItems.addAll(matched.effectiveItems)
+        if (extraDraftItems.isNotEmpty()) {
+            orderItems.addAll(extraDraftItems)
+        }
+
+        val useFixedMatched = (matched.vatPercent <= 0.0 && matched.vatAmount > 0.0) ||
+            (matched.taxPercent <= 0.0 && matched.taxAmount > 0.0)
+        taxInputModeIsPercent = !useFixedMatched
+        vatInputText = (if (useFixedMatched) matched.vatAmount else matched.vatPercent)
+            .takeIf { it > 0.0 }?.let { DateKeyUtils.formatQty(it) } ?: ""
+        taxInputText = (if (useFixedMatched) matched.taxAmount else matched.taxPercent)
+            .takeIf { it > 0.0 }?.let { DateKeyUtils.formatQty(it) } ?: ""
+        if (extraDraftItems.isNotEmpty() && matched.paymentState == PaymentStatus.PAID && matched.effectivePaidAmount > 0.0) {
+            paymentStatus = PaymentStatus.PARTIAL
+            paidAmountText = DateKeyUtils.formatQty(matched.effectivePaidAmount)
+        } else {
+            paymentStatus = matched.paymentState
+            paidAmountText = if (matched.paymentState == PaymentStatus.PARTIAL) {
+                DateKeyUtils.formatQty(matched.effectivePaidAmount)
+            } else {
+                ""
+            }
+        }
+        collectedBy = matched.lastCollectedBy.trim().take(80)
+        orderProfitPercentText = matched.profitPercent.takeIf { it > 0.0 }?.let { DateKeyUtils.formatQty(it) } ?: ""
+        status = matched.orderStatus
+        notes = matched.notes
+        estimatedDeliveryDate = matched.estimatedDeliveryDate
+        urgentDelivery = matched.urgentDelivery
+        deliveryWithinDaysText = when {
+            matched.deliveryWithinDays > 0 -> matched.deliveryWithinDays.toString()
+            matched.estimatedDeliveryDate.isNotBlank() -> {
+                val diff = DateKeyUtils.daysBetween(matched.dateKey, matched.estimatedDeliveryDate)
+                if (diff != null && diff >= 0) diff.toString() else ""
+            }
+            else -> ""
+        }
+        allowDuplicateOverrideSig = null
+        validationError = null
+        selectedOrderLoadedBanner = buildString {
+            append("Selected ${matched.customerName}'s ${DateKeyUtils.formatDisplay(matched.dateKey)} order (${matched.effectiveItems.size} existing item(s)")
+            if (extraDraftItems.isNotEmpty()) {
+                append(" + ${extraDraftItems.size} new item(s)")
+            }
+            append("). Update details & tap Update Order.")
+        }
+    }
+
+    fun selectCustomerDetailsForDuplicateEntry(matched: CustomerOrder) {
+        val nextCustomerId = matched.customerId.ifBlank { selectedCustomerId }
+        val nextCustomerName = matched.customerName.ifBlank { customerName }
+        val nextCustomerPhone = matched.customerPhone.ifBlank { customerPhone }
+        val nextAddress = matched.deliveryAddress.ifBlank { deliveryAddress }
+        selectedCustomerId = nextCustomerId
+        customerName = nextCustomerName
+        customerPhone = nextCustomerPhone
+        deliveryAddress = nextAddress
+        saveCustomerChecked = false
+        suppressCustomerSuggestionsForName = nextCustomerName
+        showCustomerSuggestionsBox = false
+        customerPickerExpanded = false
+        allowDuplicateOverrideSig = OrderDuplicateLookup.buildMatchSignature(
+            dateKey = normalizedDateForDup,
+            customerId = nextCustomerId,
+            customerName = nextCustomerName,
+            customerPhone = nextCustomerPhone
+        )
+        validationError = null
+    }
+
     // Auto-fill size & price whenever customer + item match a saved customer preset
     LaunchedEffect(
         selectedCustomerId,
@@ -303,21 +531,79 @@ fun OrderEditorSheet(
         )
         if (customerMatch != null && lastAutoFilledPair != pairKey) {
             val matchedBrand = ItemCatalogUtils.normalizeBrandType(customerMatch.brandType)
-            draftItemSize = customerMatch.itemSize
-            if (matchedBrand.isNotBlank()) {
-                draftBrandType = matchedBrand
+            val currentBrand = ItemCatalogUtils.normalizeBrandType(draftBrandType)
+            if (currentBrand.isBlank() || matchedBrand.isBlank() || currentBrand == matchedBrand) {
+                draftItemSize = customerMatch.itemSize
+                if (matchedBrand.isNotBlank()) {
+                    draftBrandType = matchedBrand
+                }
+                draftUnit = customerMatch.unit.ifBlank { "pcs" }
+                draftUnitPriceText = DateKeyUtils.formatQty(customerMatch.unitPrice)
+                draftCostPriceText = if (customerMatch.costPrice > 0.0) {
+                    DateKeyUtils.formatQty(customerMatch.costPrice)
+                } else {
+                    ""
+                }
+                draftProfitPercentText = if (customerMatch.profitPercent > 0.0) {
+                    DateKeyUtils.formatQty(customerMatch.profitPercent)
+                } else {
+                    ""
+                }
+                lastAutoFilledPair = pairKey
+                val metaParts = listOfNotNull(
+                    customerMatch.itemSize.takeIf { it.isNotBlank() }?.let { "Size: $it" },
+                    matchedBrand.takeIf { it.isNotBlank() }
+                )
+                val metaPrefix = if (metaParts.isNotEmpty()) "${metaParts.joinToString(" • ")} • " else ""
+                presetBannerText = "Auto-filled for $cleanCustomer: $metaPrefix${DateKeyUtils.formatCurrency(customerMatch.unitPrice)}/${draftUnit} (editable)"
             }
-            draftUnit = customerMatch.unit.ifBlank { "pcs" }
-            draftUnitPriceText = DateKeyUtils.formatQty(customerMatch.unitPrice)
-            lastAutoFilledPair = pairKey
-            val metaParts = listOfNotNull(
-                customerMatch.itemSize.takeIf { it.isNotBlank() }?.let { "Size: $it" },
-                matchedBrand.takeIf { it.isNotBlank() }
-            )
-            val metaPrefix = if (metaParts.isNotEmpty()) "${metaParts.joinToString(" • ")} • " else ""
-            presetBannerText = "Auto-filled for $cleanCustomer: $metaPrefix${DateKeyUtils.formatCurrency(customerMatch.unitPrice)}/${draftUnit} (editable)"
         } else if (customerMatch == null) {
             presetBannerText = null
+        }
+    }
+
+    fun applyExactCatalogSelection(suggestion: CatalogItemSuggestion) {
+        val cleanName = ItemCatalogUtils.normalizeItemName(suggestion.itemName)
+        val resolvedBrand = ItemCatalogUtils.normalizeBrandType(suggestion.brandType)
+            .ifBlank { ItemCatalogUtils.normalizeBrandType(draftBrandType) }
+        val resolvedUnit = suggestion.unit.ifBlank { "pcs" }
+
+        draftItemName = cleanName
+        draftItemSize = suggestion.itemSize
+        draftBrandType = resolvedBrand
+        draftUnit = resolvedUnit
+        draftUnitPriceText = DateKeyUtils.formatQty(suggestion.unitPrice)
+        draftCostPriceText = if (suggestion.costPrice > 0.0) {
+            DateKeyUtils.formatQty(suggestion.costPrice)
+        } else {
+            ""
+        }
+        draftProfitPercentText = if (suggestion.profitPercent > 0.0) {
+            DateKeyUtils.formatQty(suggestion.profitPercent)
+        } else {
+            ""
+        }
+        suppressSuggestionsForName = cleanName
+        showItemPicker = false
+        validationError = null
+
+        val custKey = CustomerIdentityUtils.normalizeKey(customerName, customerPhone)
+        lastAutoFilledPair = "$custKey||${cleanName.lowercase()}"
+        val metaParts = listOfNotNull(
+            suggestion.itemSize.takeIf { it.isNotBlank() }?.let { "Size: $it" },
+            suggestion.itemColor.takeIf { it.isNotBlank() },
+            resolvedBrand.takeIf { it.isNotBlank() }
+        )
+        val metaPrefix = if (metaParts.isNotEmpty()) "${metaParts.joinToString(" • ")} • " else ""
+        presetBannerText = when {
+            suggestion.isFromCustomerPreset ->
+                "Saved for ${customerName.trim()}: $metaPrefix${DateKeyUtils.formatCurrency(suggestion.unitPrice)}/$resolvedUnit (editable)"
+            suggestion.isFromRegularPrice ->
+                "Regular Price (${resolvedBrand.ifBlank { "Catalog" }}): $metaPrefix${DateKeyUtils.formatCurrency(suggestion.unitPrice)}/$resolvedUnit (editable)"
+            else ->
+                if (suggestion.unitPrice > 0.0) {
+                    "Catalog Item: $metaPrefix${DateKeyUtils.formatCurrency(suggestion.unitPrice)}/$resolvedUnit (editable)"
+                } else null
         }
     }
 
@@ -341,13 +627,32 @@ fun OrderEditorSheet(
         )
         val resolvedUnit = (customerMatch?.unit ?: fallbackUnit).ifBlank { "pcs" }
         val resolvedPrice = customerMatch?.unitPrice ?: fallbackPrice
+        val resolvedCost = customerMatch?.costPrice?.takeIf { it > 0.0 }
+            ?: allRegularPrices.firstOrNull {
+                it.itemName.equals(cleanName, ignoreCase = true) && it.costPrice > 0.0
+            }?.costPrice
+            ?: savedItems.firstOrNull {
+                it.name.equals(cleanName, ignoreCase = true) && it.defaultCostPrice > 0.0
+            }?.defaultCostPrice
+            ?: 0.0
+        val resolvedProfitPct = customerMatch?.profitPercent?.takeIf { it > 0.0 }
+            ?: allRegularPrices.firstOrNull {
+                it.itemName.equals(cleanName, ignoreCase = true) && it.profitPercent > 0.0
+            }?.profitPercent
+            ?: savedItems.firstOrNull {
+                it.name.equals(cleanName, ignoreCase = true) && it.defaultProfitPercent > 0.0
+            }?.defaultProfitPercent
+            ?: 0.0
 
         draftItemName = cleanName
         draftItemSize = resolvedSize
         draftBrandType = resolvedBrandType
         draftUnit = resolvedUnit
         draftUnitPriceText = DateKeyUtils.formatQty(resolvedPrice)
+        draftCostPriceText = if (resolvedCost > 0.0) DateKeyUtils.formatQty(resolvedCost) else ""
+        draftProfitPercentText = if (resolvedProfitPct > 0.0) DateKeyUtils.formatQty(resolvedProfitPct) else ""
         suppressSuggestionsForName = cleanName
+        showItemPicker = false
         validationError = null
 
         val custKey = CustomerIdentityUtils.normalizeKey(customerName, customerPhone)
@@ -366,24 +671,93 @@ fun OrderEditorSheet(
 
     val draftQty = DateKeyUtils.parseNumber(draftQtyText) ?: 0.0
     val draftPrice = DateKeyUtils.parseNumber(draftUnitPriceText) ?: 0.0
+    val draftCostPrice = (DateKeyUtils.parseNumber(draftCostPriceText) ?: 0.0).coerceAtLeast(0.0)
+    val draftProfitPct = (DateKeyUtils.parseNumber(draftProfitPercentText) ?: 0.0).coerceIn(0.0, 100.0)
+    val parsedOrderProfitPct = (DateKeyUtils.parseNumber(orderProfitPercentText) ?: 0.0).coerceIn(0.0, 100.0)
     val activeEditIdx = editingItemIndex?.takeIf { it in orderItems.indices }
-    val itemsTotal = orderItems.sumOf { it.lineTotal }
-    val previewTotal = if (orderItems.isNotEmpty()) {
-        if (activeEditIdx != null) {
-            val otherItemsTotal = orderItems.filterIndexed { idx, _ -> idx != activeEditIdx }.sumOf { it.lineTotal }
-            val activeLineTotal = if (draftItemName.isNotBlank() && draftQty > 0.0) draftQty * draftPrice else orderItems[activeEditIdx].lineTotal
-            otherItemsTotal + activeLineTotal
-        } else {
-            itemsTotal + if (draftItemName.isNotBlank() && draftQty > 0.0) (draftQty * draftPrice) else 0.0
+    val previewLineItems = buildList {
+        orderItems.forEachIndexed { idx, line ->
+            if (idx == activeEditIdx && draftItemName.isNotBlank() && draftQty > 0.0) {
+                add(
+                    line.copy(
+                        itemName = ItemCatalogUtils.normalizeItemName(draftItemName),
+                        itemSize = ItemCatalogUtils.normalizeItemSize(draftItemSize),
+                        brandType = ItemCatalogUtils.normalizeBrandType(draftBrandType),
+                        quantity = draftQty,
+                        unit = draftUnit.trim().ifBlank { "pcs" }.take(20),
+                        unitPrice = draftPrice,
+                        costPrice = draftCostPrice,
+                        profitPercent = draftProfitPct,
+                        lineTotal = draftQty * draftPrice
+                    )
+                )
+            } else {
+                add(line)
+            }
         }
-    } else {
-        (draftQty * draftPrice).coerceAtLeast(0.0)
+        if (activeEditIdx == null && draftItemName.isNotBlank() && draftQty > 0.0) {
+            add(
+                OrderLineItem(
+                    itemName = ItemCatalogUtils.normalizeItemName(draftItemName),
+                    itemSize = ItemCatalogUtils.normalizeItemSize(draftItemSize),
+                    brandType = ItemCatalogUtils.normalizeBrandType(draftBrandType),
+                    quantity = draftQty,
+                    unit = draftUnit.trim().ifBlank { "pcs" }.take(20),
+                    unitPrice = draftPrice,
+                    costPrice = draftCostPrice,
+                    profitPercent = draftProfitPct,
+                    lineTotal = draftQty * draftPrice
+                )
+            )
+        }
     }
+    val itemsTotal = orderItems.sumOf { it.lineTotal }
+    val previewSubtotal = previewLineItems.sumOf { it.lineTotal }.coerceAtLeast(0.0)
+    val previewTotalCost = previewLineItems.sumOf { it.costTotal }.coerceAtLeast(0.0)
+    val parsedVatInput = (DateKeyUtils.parseNumber(vatInputText) ?: 0.0).coerceAtLeast(0.0)
+    val parsedTaxInput = (DateKeyUtils.parseNumber(taxInputText) ?: 0.0).coerceAtLeast(0.0)
+    val previewBreakdown = if (taxInputModeIsPercent) {
+        OrderPricingCalculator.calculate(
+            itemsSubtotal = previewSubtotal,
+            vatPercent = parsedVatInput,
+            taxPercent = parsedTaxInput
+        )
+    } else {
+        OrderPricingCalculator.calculateFromAmounts(
+            itemsSubtotal = previewSubtotal,
+            vatAmount = parsedVatInput,
+            taxAmount = parsedTaxInput
+        )
+    }
+    val previewTotal = previewBreakdown.grandTotal
     val parsedPaid = when (paymentStatus) {
         PaymentStatus.PAID -> previewTotal
         PaymentStatus.UNPAID -> 0.0
         PaymentStatus.PARTIAL -> (DateKeyUtils.parseNumber(paidAmountText) ?: 0.0).coerceIn(0.0, previewTotal)
     }
+    val previewOrderForProfit = CustomerOrder(
+        id = activeTargetOrder?.id ?: "__preview__",
+        customerId = selectedCustomerId,
+        customerName = customerName,
+        customerPhone = customerPhone,
+        items = previewLineItems,
+        subtotalAmount = previewBreakdown.subtotalAmount,
+        vatPercent = previewBreakdown.vatPercent,
+        vatAmount = previewBreakdown.vatAmount,
+        taxPercent = previewBreakdown.taxPercent,
+        taxAmount = previewBreakdown.taxAmount,
+        totalAmount = previewTotal,
+        totalCostAmount = previewTotalCost,
+        profitPercent = parsedOrderProfitPct
+    )
+    val previewProfitResolution = OrderProfitResolver.resolveOrder(
+        order = previewOrderForProfit,
+        allCustomers = savedCustomers,
+        savedItems = savedItems,
+        regularPrices = allRegularPrices,
+        customerItemPresets = customerItemPresets,
+        profitSettings = ProfitSettings(defaultSellProfitPercent = globalSellProfitPercent)
+    )
     val previewDue = (previewTotal - parsedPaid).coerceAtLeast(0.0)
 
     fun resetDraftInputs() {
@@ -392,8 +766,11 @@ fun OrderEditorSheet(
         draftBrandType = ""
         draftQtyText = "1"
         draftUnitPriceText = "0"
+        draftCostPriceText = ""
+        draftProfitPercentText = ""
         editingItemIndex = null
         suppressSuggestionsForName = null
+        showItemPicker = false
         presetBannerText = null
         lastAutoFilledPair = null
     }
@@ -402,6 +779,8 @@ fun OrderEditorSheet(
         val cleanName = draftItemName.trim()
         val qty = DateKeyUtils.parseNumber(draftQtyText)
         val price = DateKeyUtils.parseNumber(draftUnitPriceText) ?: 0.0
+        val costPrice = if (draftCostPriceText.isBlank()) 0.0 else DateKeyUtils.parseNumber(draftCostPriceText)
+        val lineProfitPct = if (draftProfitPercentText.isBlank()) 0.0 else DateKeyUtils.parseNumber(draftProfitPercentText)
         val currentEditIdx = editingItemIndex?.takeIf { it in orderItems.indices }
         return when {
             cleanName.isEmpty() -> {
@@ -414,6 +793,14 @@ fun OrderEditorSheet(
             }
             price < 0.0 || price > 10_000_000.0 -> {
                 validationError = "Unit price cannot be negative."
+                false
+            }
+            costPrice == null || costPrice < 0.0 || costPrice > 10_000_000.0 -> {
+                validationError = "Cost price cannot be negative."
+                false
+            }
+            lineProfitPct == null || lineProfitPct < 0.0 || lineProfitPct > 100.0 -> {
+                validationError = "Item profit % must be between 0 and 100."
                 false
             }
             currentEditIdx == null && orderItems.size >= 50 -> {
@@ -433,6 +820,8 @@ fun OrderEditorSheet(
                     quantity = qty,
                     unit = finalUnit,
                     unitPrice = price,
+                    costPrice = costPrice,
+                    profitPercent = lineProfitPct,
                     lineTotal = qty * price
                 )
                 if (currentEditIdx != null) {
@@ -440,7 +829,7 @@ fun OrderEditorSheet(
                 } else {
                     orderItems.add(lineItem)
                 }
-                onSaveItemToCatalog(finalName, finalSize, finalBrandType, finalUnit, price)
+                onSaveItemToCatalog(finalName, finalSize, finalBrandType, finalUnit, price, costPrice, lineProfitPct)
                 if (customerName.isNotBlank()) {
                     onSaveCustomerItemPreset(
                         customerName,
@@ -449,7 +838,9 @@ fun OrderEditorSheet(
                         finalSize,
                         finalBrandType,
                         finalUnit,
-                        price
+                        price,
+                        costPrice,
+                        lineProfitPct
                     )
                 }
                 resetDraftInputs()
@@ -460,23 +851,41 @@ fun OrderEditorSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState
+        sheetState = sheetState,
+        sheetGesturesEnabled = false,
+        dragHandle = null
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
+                .padding(start = 20.dp, end = 20.dp, top = 16.dp)
                 .navigationBarsPadding()
                 .imePadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = if (existingOrder == null) "New Customer Order" else "Edit Customer Order",
-                style = MaterialTheme.typography.headlineSmall
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (activeTargetOrder == null) "New Customer Order" else "Edit Customer Order",
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("close_order_sheet_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Close order editor"
+                    )
+                }
+            }
 
-            if (existingOrder == null) {
+            if (activeTargetOrder == null) {
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
                     shape = MaterialTheme.shapes.small,
@@ -486,6 +895,23 @@ fun OrderEditorSheet(
                         text = "New orders automatically go to the Production section once saved.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            } else if (!selectedOrderLoadedBanner.isNullOrBlank()) {
+                Surface(
+                    color = NeonEmerald.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, NeonEmerald.copy(alpha = 0.6f)),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("loaded_existing_order_banner")
+                ) {
+                    Text(
+                        text = selectedOrderLoadedBanner.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NeonEmerald,
+                        fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(10.dp)
                     )
                 }
@@ -589,14 +1015,7 @@ fun OrderEditorSheet(
                                         }
                                     }
                                 },
-                                onClick = {
-                                    selectedCustomerId = customer.id
-                                    customerName = customer.name
-                                    customerPhone = customer.phone
-                                    deliveryAddress = customer.address
-                                    saveCustomerChecked = false
-                                    customerPickerExpanded = false
-                                }
+                                onClick = { applyPickedSavedCustomer(customer) }
                             )
                         }
                     }
@@ -605,19 +1024,192 @@ fun OrderEditorSheet(
 
             OutlinedTextField(
                 value = customerName,
-                onValueChange = {
-                    customerName = it.take(80)
+                onValueChange = { raw ->
+                    val nextName = raw.take(80)
+                    customerName = nextName
                     if (selectedCustomerId.isNotBlank()) {
                         selectedCustomerId = ""
                     }
+                    if (suppressCustomerSuggestionsForName != nextName) {
+                        suppressCustomerSuggestionsForName = null
+                    }
+                    if (nextName.trim().isNotEmpty()) {
+                        showCustomerSuggestionsBox = true
+                    } else {
+                        showCustomerSuggestionsBox = false
+                    }
                 },
                 label = { Text("Customer Name *") },
+                supportingText = if (!isCancelled && savedCustomers.isNotEmpty() && customerName.isBlank()) {
+                    { Text("Type first letter (e.g. A, R) to see matching saved customers") }
+                } else null,
+                trailingIcon = if (!isCancelled && savedCustomers.isNotEmpty()) {
+                    {
+                        IconButton(
+                            onClick = {
+                                val nextOpen = !showCustomerSuggestionsBox
+                                showCustomerSuggestionsBox = nextOpen
+                                suppressCustomerSuggestionsForName = if (nextOpen) null else customerName
+                            },
+                            modifier = Modifier.testTag("toggle_customer_prefix_suggestions_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ArrowDropDown,
+                                contentDescription = "Browse matching saved customers"
+                            )
+                        }
+                    }
+                } else null,
                 enabled = !isCancelled,
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("order_customer_name_input")
             )
+
+            val shouldShowCustomerPrefixCard = !isCancelled &&
+                matchingSavedCustomers.isNotEmpty() &&
+                (showCustomerSuggestionsBox ||
+                    (customerName.trim().isNotEmpty() && customerName != suppressCustomerSuggestionsForName))
+
+            if (shouldShowCustomerPrefixCard) {
+                val queryPreview = customerName.trim()
+                val headerTitle = when {
+                    queryPreview.length == 1 ->
+                        "Customers starting with '${queryPreview.uppercase()}' (${matchingSavedCustomers.size})"
+                    queryPreview.isNotEmpty() ->
+                        "Saved Customers matching '$queryPreview' (${matchingSavedCustomers.size})"
+                    else ->
+                        "All Saved Customers (${matchingSavedCustomers.size})"
+                }
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.82f),
+                    border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("order_customer_suggestions_card")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = headerTitle,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = NeonCyan,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Tap a customer to fill name, phone & address",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    showCustomerSuggestionsBox = false
+                                    suppressCustomerSuggestionsForName = customerName
+                                },
+                                modifier = Modifier.testTag("close_customer_suggestions_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Close customer suggestions",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        matchingSavedCustomers.forEachIndexed { idx, customer ->
+                            val hasOrderSameDate = OrderDuplicateLookup.findSameDateCustomerOrders(
+                                existingOrders = existingOrders,
+                                dateKey = normalizedDateForDup,
+                                customerId = customer.id,
+                                customerName = customer.name,
+                                customerPhone = customer.phone,
+                                excludeOrderId = activeTargetOrder?.id
+                            ).isNotEmpty()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { applyPickedSavedCustomer(customer) }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .testTag("customer_prefix_suggestion_row_$idx"),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = customer.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (customer.businessType.isNotBlank()) {
+                                            Text(
+                                                text = "• ${customer.businessType}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                    val detailLine = listOfNotNull(
+                                        customer.phone.takeIf { it.isNotBlank() },
+                                        customer.address.takeIf { it.isNotBlank() }
+                                    ).joinToString(" • ")
+                                    if (detailLine.isNotBlank()) {
+                                        Text(
+                                            text = detailLine,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                if (hasOrderSameDate) {
+                                    Surface(
+                                        shape = MaterialTheme.shapes.extraSmall,
+                                        color = PrestigeGold.copy(alpha = 0.2f),
+                                        border = BorderStroke(1.dp, PrestigeGold.copy(alpha = 0.6f))
+                                    ) {
+                                        Text(
+                                            text = "Has order today",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = PrestigeGold,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            if (idx < matchingSavedCustomers.lastIndex) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                            }
+                        }
+                    }
+                }
+            }
 
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -648,7 +1240,9 @@ fun OrderEditorSheet(
                             }
                         }
                     },
-                    modifier = Modifier.weight(1.15f)
+                    modifier = Modifier
+                        .weight(1.15f)
+                        .testTag("order_date_input")
                 )
             }
 
@@ -661,7 +1255,219 @@ fun OrderEditorSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            if (existingOrder == null && selectedCustomerId.isBlank() && customerName.isNotBlank()) {
+            // Same-Date Duplicate Customer Guard & Previous Order Details Card
+            if (!isCancelled && sameDateMatches.isNotEmpty()) {
+                val cardBorder = if (isDuplicateUnlocked) NeonEmerald else MaterialTheme.colorScheme.error
+                val cardBg = if (isDuplicateUnlocked) {
+                    NeonEmerald.copy(alpha = 0.12f)
+                } else {
+                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.52f)
+                }
+                val accentColor = if (isDuplicateUnlocked) NeonEmerald else MaterialTheme.colorScheme.error
+
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = cardBg,
+                    border = BorderStroke(1.2.dp, cardBorder.copy(alpha = 0.8f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("same_date_duplicate_order_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isDuplicateUnlocked) Icons.Outlined.CheckCircle else Icons.Outlined.PriorityHigh,
+                                contentDescription = null,
+                                tint = accentColor,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isDuplicateUnlocked) {
+                                        "Customer Details Selected — Duplicate Entry Unlocked"
+                                    } else {
+                                        "Duplicate Order Blocked on ${DateKeyUtils.formatDisplay(normalizedDateForDup)}"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = accentColor
+                                )
+                                Text(
+                                    text = if (isDuplicateUnlocked) {
+                                        "${customerName.trim()} details selected for a separate entry on this date."
+                                    } else {
+                                        "${customerName.trim()} already has ${sameDateMatches.size} order(s) on this date. Review previous details below and select to edit or unlock a new entry."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            if (isDuplicateUnlocked) {
+                                TextButton(
+                                    onClick = { allowDuplicateOverrideSig = null },
+                                    modifier = Modifier.testTag("relock_duplicate_entry_btn")
+                                ) {
+                                    Text("Lock")
+                                }
+                            }
+                        }
+
+                        sameDateMatches.forEachIndexed { idx, matched ->
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("duplicate_previous_order_item_$idx")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Previous Order #${idx + 1} • ${matched.customerName}",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            text = "${matched.orderStatus.label} • ${matched.paymentState.label}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = PrestigeGold
+                                        )
+                                    }
+
+                                    val contactInfo = listOfNotNull(
+                                        matched.customerPhone.takeIf { it.isNotBlank() },
+                                        matched.deliveryAddress.takeIf { it.isNotBlank() }
+                                    ).joinToString(" • ")
+                                    if (contactInfo.isNotBlank()) {
+                                        Text(
+                                            text = contactInfo,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        matched.effectiveItems.forEach { line ->
+                                            val meta = listOfNotNull(
+                                                line.itemSize.takeIf { it.isNotBlank() },
+                                                line.brandType.takeIf { it.isNotBlank() }
+                                            ).joinToString(" • ")
+                                            val metaSuffix = if (meta.isNotBlank()) " ($meta)" else ""
+                                            Text(
+                                                text = "• ${line.itemName}$metaSuffix — ${DateKeyUtils.formatQty(line.quantity)} ${line.unit} × ${DateKeyUtils.formatCurrency(line.unitPrice)} = ${DateKeyUtils.formatCurrency(line.lineTotal)}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontFamily = JetBrainsMonoFamily
+                                            )
+                                        }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "Total: ${DateKeyUtils.formatCurrency(matched.totalAmount)}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "Paid: ${DateKeyUtils.formatCurrency(matched.effectivePaidAmount)}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            color = NeonEmerald
+                                        )
+                                        Text(
+                                            text = "Due: ${DateKeyUtils.formatCurrency(matched.dueAmount)}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            color = if (matched.dueAmount > 0.0) MaterialTheme.colorScheme.error else NeonCyan
+                                        )
+                                    }
+                                    if (matched.hasVatOrTax) {
+                                        val taxDetails = listOfNotNull(
+                                            matched.vatAmount.takeIf { it > 0.0 }?.let {
+                                                "VAT ${DateKeyUtils.formatQty(matched.vatPercent)}% (${DateKeyUtils.formatCurrency(it)})"
+                                            },
+                                            matched.taxAmount.takeIf { it > 0.0 }?.let {
+                                                "Tax ${DateKeyUtils.formatQty(matched.taxPercent)}% (${DateKeyUtils.formatCurrency(it)})"
+                                            }
+                                        ).joinToString(" • ")
+                                        if (taxDetails.isNotBlank()) {
+                                            Text(
+                                                text = "Subtotal ${DateKeyUtils.formatCurrency(matched.effectiveSubtotalAmount)} • $taxDetails",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = JetBrainsMonoFamily,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+
+                                    if (matched.notes.isNotBlank() || matched.estimatedDeliveryDate.isNotBlank()) {
+                                        val extra = listOfNotNull(
+                                            matched.estimatedDeliveryDate.takeIf { it.isNotBlank() }?.let { "Est. Deliv: ${DateKeyUtils.formatDisplay(it)}" },
+                                            matched.notes.takeIf { it.isNotBlank() }?.let { "Note: $it" }
+                                        ).joinToString(" • ")
+                                        Text(
+                                            text = extra,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Button(
+                                            onClick = { loadMatchedOrderForEditing(matched) },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("duplicate_select_edit_order_$idx")
+                                        ) {
+                                            Text(
+                                                text = "Edit This Order",
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = { selectCustomerDetailsForDuplicateEntry(matched) },
+                                            enabled = !isDuplicateUnlocked,
+                                            modifier = Modifier
+                                                .weight(1.1f)
+                                                .testTag("duplicate_select_new_entry_$idx")
+                                        ) {
+                                            Text(
+                                                text = if (isDuplicateUnlocked) "Details Selected" else "Select & New Entry",
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (activeTargetOrder == null && selectedCustomerId.isBlank() && customerName.isNotBlank()) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
@@ -742,6 +1548,63 @@ fun OrderEditorSheet(
                 }
             }
 
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Item Brand Category",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    FilterChip(
+                        selected = draftBrandType.isBlank(),
+                        onClick = {
+                            if (!isCancelled) {
+                                draftBrandType = ""
+                                if (editingItemIndex == null && totalBrowseableCount > 0) {
+                                    showItemPicker = true
+                                    suppressSuggestionsForName = null
+                                }
+                            }
+                        },
+                        label = { Text("All") },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("order_item_all_brand_chip")
+                    )
+                    ItemCatalogUtils.BRAND_TYPES.forEach { option ->
+                        val selected = draftBrandType.equals(option, ignoreCase = true)
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                if (!isCancelled) {
+                                    val nextBrand = if (selected) "" else option
+                                    draftBrandType = nextBrand
+                                    if (nextBrand.isNotBlank() && editingItemIndex == null) {
+                                        showItemPicker = true
+                                        suppressSuggestionsForName = null
+                                    }
+                                }
+                            },
+                            label = { Text(option) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag(
+                                    if (option == ItemCatalogUtils.BRANDED) {
+                                        "order_item_branded_chip"
+                                    } else {
+                                        "order_item_non_branded_chip"
+                                    }
+                                )
+                        )
+                    }
+                }
+            }
+
             OutlinedTextField(
                 value = draftItemName,
                 onValueChange = {
@@ -750,13 +1613,41 @@ fun OrderEditorSheet(
                     if (suppressSuggestionsForName != next) {
                         suppressSuggestionsForName = null
                     }
+                    if (next.isNotBlank()) {
+                        showItemPicker = true
+                    }
                 },
                 label = { Text("Item / Product Name *") },
-                supportingText = if (!isCancelled && allSearchableSavedItems.isNotEmpty() && draftItemName.isBlank()) {
-                    { Text("Type 1st letter to pick from ${allSearchableSavedItems.size} saved items") }
+                supportingText = if (!isCancelled && totalBrowseableCount > 0 && draftItemName.isBlank()) {
+                    {
+                        val brandHint = when (draftBrandType) {
+                            ItemCatalogUtils.BRANDED -> "Branded items & prices"
+                            ItemCatalogUtils.NON_BRANDED -> "Non Branded items & prices"
+                            else -> "Customer & Branded/Non-Branded saved items"
+                        }
+                        Text("Tap or type to pick from $brandHint")
+                    }
                 } else {
                     null
                 },
+                interactionSource = itemFieldInteraction,
+                trailingIcon = if (!isCancelled && totalBrowseableCount > 0) {
+                    {
+                        IconButton(
+                            onClick = {
+                                val nextOpen = !showItemPicker
+                                showItemPicker = nextOpen
+                                suppressSuggestionsForName = if (nextOpen) null else draftItemName
+                            },
+                            modifier = Modifier.testTag("order_item_picker_toggle_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ArrowDropDown,
+                                contentDescription = "Browse saved items"
+                            )
+                        }
+                    }
+                } else null,
                 enabled = !isCancelled,
                 singleLine = true,
                 modifier = Modifier
@@ -764,15 +1655,24 @@ fun OrderEditorSheet(
                     .testTag("order_item_name_input")
             )
 
-            if (!isCancelled &&
-                draftItemName.trim().isNotEmpty() &&
-                draftItemName != suppressSuggestionsForName &&
-                matchedItemSuggestions.isNotEmpty()
-            ) {
+            val shouldShowSuggestions = !isCancelled &&
+                (showItemPicker ||
+                    (draftItemName.trim().isNotEmpty() &&
+                        draftItemName != suppressSuggestionsForName &&
+                        (customerSuggestionRows.isNotEmpty() || catalogSuggestionRows.isNotEmpty())))
+
+            if (shouldShowSuggestions) {
                 Surface(
                     shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f),
+                    border = BorderStroke(
+                        1.dp,
+                        when (draftBrandType) {
+                            ItemCatalogUtils.BRANDED -> NeonCyan.copy(alpha = 0.65f)
+                            ItemCatalogUtils.NON_BRANDED -> PrestigeGold.copy(alpha = 0.65f)
+                            else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                        }
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("order_item_suggestions_card")
@@ -780,80 +1680,122 @@ fun OrderEditorSheet(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 220.dp)
+                            .heightIn(max = 300.dp)
                             .verticalScroll(rememberScrollState())
                     ) {
-                        Text(
-                            text = "Saved Items (${matchedItemSuggestions.size}) — Tap to select",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                        )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        matchedItemSuggestions.forEachIndexed { idx, suggestion ->
-                            val customerMatch = CustomerItemPresetLookup.findMatch(
-                                presets = customerItemPresets,
-                                customerName = customerName,
-                                customerPhone = customerPhone,
-                                itemName = suggestion.name
-                            )
-                            val shownSize = customerMatch?.itemSize ?: suggestion.defaultSize
-                            val shownBrand = ItemCatalogUtils.normalizeBrandType(
-                                customerMatch?.brandType?.takeIf { it.isNotBlank() } ?: suggestion.defaultBrandType
-                            )
-                            val shownUnit = (customerMatch?.unit ?: suggestion.unit).ifBlank { "pcs" }
-                            val shownPrice = customerMatch?.unitPrice ?: suggestion.unitPrice
-                            val detailPrefix = if (customerMatch != null) "Customer Preset • " else ""
-                            val sizeLabel = if (shownSize.isNotBlank()) "Size: $shownSize • " else ""
-                            val brandLabel = if (shownBrand.isNotBlank()) "$shownBrand • " else ""
-
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .clickable {
-                                        applyItemSelection(
-                                            itemName = suggestion.name,
-                                            fallbackSize = suggestion.defaultSize,
-                                            fallbackBrandType = suggestion.defaultBrandType,
-                                            fallbackUnit = suggestion.unit,
-                                            fallbackPrice = suggestion.unitPrice
-                                        )
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                                    .testTag("item_suggestion_row_$idx"),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = when (draftBrandType) {
+                                        ItemCatalogUtils.BRANDED -> "Customer + Branded Saved Items"
+                                        ItemCatalogUtils.NON_BRANDED -> "Customer + Non Branded Items"
+                                        else -> "Saved Customer & Catalog Items"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = when (draftBrandType) {
+                                        ItemCatalogUtils.BRANDED -> NeonCyan
+                                        ItemCatalogUtils.NON_BRANDED -> PrestigeGold
+                                        else -> MaterialTheme.colorScheme.primary
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Tap an item to fill name, size & price",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    showItemPicker = false
+                                    suppressSuggestionsForName = draftItemName
+                                },
+                                modifier = Modifier.testTag("close_item_suggestions_btn")
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = suggestion.name,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "$detailPrefix$sizeLabel$brandLabel$shownUnit • ${DateKeyUtils.formatCurrency(shownPrice)}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = JetBrainsMonoFamily,
-                                        color = if (customerMatch != null) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        }
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(8.dp))
                                 Icon(
-                                    imageVector = Icons.Outlined.CheckCircle,
-                                    contentDescription = "Select ${suggestion.name}",
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Close item suggestions",
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
-                            if (idx < matchedItemSuggestions.lastIndex) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        }
+
+                        if (customerSuggestionRows.isNotEmpty()) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            Text(
+                                text = "Saved for ${customerName.trim()} (${customerSuggestionRows.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                            customerSuggestionRows.forEachIndexed { idx, suggestion ->
+                                CatalogSuggestionRow(
+                                    suggestion = suggestion,
+                                    accentColor = MaterialTheme.colorScheme.primary,
+                                    subtitlePrefix = "Customer Saved • ",
+                                    onClick = { applyExactCatalogSelection(suggestion) },
+                                    modifier = Modifier.testTag("customer_suggestion_row_$idx")
+                                )
+                                if (idx < customerSuggestionRows.lastIndex) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        val catalogHeaderText = when (draftBrandType) {
+                            ItemCatalogUtils.BRANDED -> "Saved Branded Items & Prices (${catalogSuggestionRows.size})"
+                            ItemCatalogUtils.NON_BRANDED -> "Saved Non Branded Items & Prices (${catalogSuggestionRows.size})"
+                            else -> "Saved Branded & Non Branded Items (${catalogSuggestionRows.size})"
+                        }
+                        val catalogAccent = when (draftBrandType) {
+                            ItemCatalogUtils.BRANDED -> NeonCyan
+                            ItemCatalogUtils.NON_BRANDED -> PrestigeGold
+                            else -> MaterialTheme.colorScheme.primary
+                        }
+                        Text(
+                            text = catalogHeaderText,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = catalogAccent,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                        if (catalogSuggestionRows.isEmpty()) {
+                            Text(
+                                text = if (draftBrandType.isNotBlank()) {
+                                    "No saved $draftBrandType items found${if (draftItemName.isNotBlank()) " matching '${draftItemName.trim()}'" else ""}."
+                                } else {
+                                    "No saved catalog items found."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            )
+                        } else {
+                            catalogSuggestionRows.forEachIndexed { idx, suggestion ->
+                                val rowAccent = when (suggestion.brandType) {
+                                    ItemCatalogUtils.BRANDED -> NeonCyan
+                                    ItemCatalogUtils.NON_BRANDED -> PrestigeGold
+                                    else -> MaterialTheme.colorScheme.primary
+                                }
+                                CatalogSuggestionRow(
+                                    suggestion = suggestion,
+                                    accentColor = rowAccent,
+                                    subtitlePrefix = if (suggestion.isFromRegularPrice) "Regular Price • " else "",
+                                    onClick = { applyExactCatalogSelection(suggestion) },
+                                    modifier = Modifier.testTag("item_suggestion_row_$idx")
+                                )
+                                if (idx < catalogSuggestionRows.lastIndex) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                }
                             }
                         }
                     }
@@ -913,40 +1855,6 @@ fun OrderEditorSheet(
                 )
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "Item Brand Category",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                ) {
-                    ItemCatalogUtils.BRAND_TYPES.forEach { option ->
-                        val selected = draftBrandType.equals(option, ignoreCase = true)
-                        FilterChip(
-                            selected = selected,
-                            onClick = {
-                                if (!isCancelled) {
-                                    draftBrandType = if (selected) "" else option
-                                }
-                            },
-                            label = { Text(option) },
-                            modifier = Modifier.testTag(
-                                if (option == ItemCatalogUtils.BRANDED) {
-                                    "order_item_branded_chip"
-                                } else {
-                                    "order_item_non_branded_chip"
-                                }
-                            )
-                        )
-                    }
-                }
-            }
-
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -972,6 +1880,59 @@ fun OrderEditorSheet(
                     modifier = Modifier
                         .weight(1f)
                         .testTag("order_unit_price_input")
+                )
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedTextField(
+                    value = draftCostPriceText,
+                    onValueChange = { draftCostPriceText = it },
+                    label = { Text("Cost / Unit (৳)") },
+                    placeholder = { Text("Optional cost") },
+                    supportingText = if (draftCostPrice > 0.0 && draftPrice > 0.0) {
+                        {
+                            val unitMargin = draftPrice - draftCostPrice
+                            val marginPct = ((unitMargin / draftPrice) * 100.0).toInt()
+                            Text(
+                                text = "Profit: ${DateKeyUtils.formatCurrency(unitMargin)} ($marginPct%)",
+                                fontFamily = JetBrainsMonoFamily,
+                                color = if (unitMargin >= 0.0) NeonEmerald else NeonRose
+                            )
+                        }
+                    } else null,
+                    enabled = !isCancelled,
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("order_cost_price_input")
+                )
+
+                OutlinedTextField(
+                    value = draftProfitPercentText,
+                    onValueChange = { draftProfitPercentText = it.take(8) },
+                    label = { Text("Item Profit %") },
+                    placeholder = { Text("0-100%") },
+                    suffix = { Text("%") },
+                    supportingText = if (draftProfitPct > 0.0 && draftPrice > 0.0) {
+                        {
+                            val unitPctProfit = draftPrice * (draftProfitPct / 100.0)
+                            Text(
+                                text = "+${DateKeyUtils.formatCurrency(unitPctProfit)}/u",
+                                fontFamily = JetBrainsMonoFamily,
+                                color = NeonEmerald
+                            )
+                        }
+                    } else null,
+                    enabled = !isCancelled,
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("order_profit_percent_input")
                 )
             }
 
@@ -1072,6 +2033,23 @@ fun OrderEditorSheet(
                                         fontFamily = JetBrainsMonoFamily,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                    if (item.profitPercent > 0.0) {
+                                        val linePctProfit = item.lineTotal * (item.profitPercent / 100.0)
+                                        Text(
+                                            text = "Item Profit ${DateKeyUtils.formatQty(item.profitPercent)}% • +${DateKeyUtils.formatCurrency(linePctProfit)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            color = NeonEmerald
+                                        )
+                                    } else if (item.costPrice > 0.0) {
+                                        val lineProfit = item.lineTotal - item.costTotal
+                                        Text(
+                                            text = "Cost ${DateKeyUtils.formatCurrency(item.costPrice)}/u (Total ${DateKeyUtils.formatCurrency(item.costTotal)}) • Profit ${DateKeyUtils.formatCurrency(lineProfit)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            color = if (lineProfit >= 0.0) NeonEmerald else NeonRose
+                                        )
+                                    }
                                 }
                                 if (!isCancelled) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1084,6 +2062,8 @@ fun OrderEditorSheet(
                                                 draftQtyText = DateKeyUtils.formatQty(item.quantity)
                                                 draftUnit = item.unit.ifBlank { "pcs" }
                                                 draftUnitPriceText = DateKeyUtils.formatQty(item.unitPrice)
+                                                draftCostPriceText = if (item.costPrice > 0.0) DateKeyUtils.formatQty(item.costPrice) else ""
+                                                draftProfitPercentText = if (item.profitPercent > 0.0) DateKeyUtils.formatQty(item.profitPercent) else ""
                                                 suppressSuggestionsForName = item.itemName
                                                 presetBannerText = "Editing item #${index + 1} — updated details will be saved"
                                                 validationError = null
@@ -1123,27 +2103,354 @@ fun OrderEditorSheet(
                 }
             }
 
+            // VAT & Tax Section
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("order_vat_tax_card")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ReceiptLong,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "VAT & Tax",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(
+                                selected = taxInputModeIsPercent,
+                                onClick = {
+                                    if (!isCancelled && !taxInputModeIsPercent) {
+                                        val convertedVat = previewBreakdown.vatPercent
+                                        val convertedTax = previewBreakdown.taxPercent
+                                        taxInputModeIsPercent = true
+                                        vatInputText = if (convertedVat > 0.0) DateKeyUtils.formatQty(convertedVat) else ""
+                                        taxInputText = if (convertedTax > 0.0) DateKeyUtils.formatQty(convertedTax) else ""
+                                    }
+                                },
+                                label = { Text("% Rate") },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("order_vat_tax_mode_percent")
+                            )
+                            FilterChip(
+                                selected = !taxInputModeIsPercent,
+                                onClick = {
+                                    if (!isCancelled && taxInputModeIsPercent) {
+                                        val convertedVat = previewBreakdown.vatAmount
+                                        val convertedTax = previewBreakdown.taxAmount
+                                        taxInputModeIsPercent = false
+                                        vatInputText = if (convertedVat > 0.0) DateKeyUtils.formatQty(convertedVat) else ""
+                                        taxInputText = if (convertedTax > 0.0) DateKeyUtils.formatQty(convertedTax) else ""
+                                    }
+                                },
+                                label = { Text("৳ Fixed") },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("order_vat_tax_mode_fixed")
+                            )
+                        }
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedTextField(
+                            value = vatInputText,
+                            onValueChange = { raw ->
+                                vatInputText = raw.take(12)
+                                validationError = null
+                            },
+                            label = { Text(if (taxInputModeIsPercent) "VAT (%)" else "VAT (৳)") },
+                            placeholder = { Text("0") },
+                            suffix = { Text(if (taxInputModeIsPercent) "%" else "৳") },
+                            supportingText = {
+                                val text = if (taxInputModeIsPercent) {
+                                    "VAT: ${DateKeyUtils.formatCurrency(previewBreakdown.vatAmount)}"
+                                } else {
+                                    "≈ ${DateKeyUtils.formatQty(previewBreakdown.vatPercent)}%"
+                                }
+                                Text(text, fontFamily = JetBrainsMonoFamily)
+                            },
+                            enabled = !isCancelled,
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("order_vat_input")
+                        )
+                        OutlinedTextField(
+                            value = taxInputText,
+                            onValueChange = { raw ->
+                                taxInputText = raw.take(12)
+                                validationError = null
+                            },
+                            label = { Text(if (taxInputModeIsPercent) "Tax (%)" else "Tax (৳)") },
+                            placeholder = { Text("0") },
+                            suffix = { Text(if (taxInputModeIsPercent) "%" else "৳") },
+                            supportingText = {
+                                val text = if (taxInputModeIsPercent) {
+                                    "Tax: ${DateKeyUtils.formatCurrency(previewBreakdown.taxAmount)}"
+                                } else {
+                                    "≈ ${DateKeyUtils.formatQty(previewBreakdown.taxPercent)}%"
+                                }
+                                Text(text, fontFamily = JetBrainsMonoFamily)
+                            },
+                            enabled = !isCancelled,
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("order_tax_input")
+                        )
+                    }
+
+                    if (!isCancelled && taxInputModeIsPercent) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                        ) {
+                            listOf(5, 10, 15).forEach { rate ->
+                                val isSelected = previewBreakdown.vatPercent == rate.toDouble()
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = {
+                                        vatInputText = if (isSelected) "" else rate.toString()
+                                        validationError = null
+                                    },
+                                    label = { Text("VAT $rate%") },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("order_vat_preset_${rate}")
+                                )
+                            }
+                            listOf(5, 10).forEach { rate ->
+                                val isSelected = previewBreakdown.taxPercent == rate.toDouble()
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = {
+                                        taxInputText = if (isSelected) "" else rate.toString()
+                                        validationError = null
+                                    },
+                                    label = { Text("Tax $rate%") },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("order_tax_preset_${rate}")
+                                )
+                            }
+                            if (vatInputText.isNotBlank() || taxInputText.isNotBlank()) {
+                                FilterChip(
+                                    selected = false,
+                                    onClick = {
+                                        vatInputText = ""
+                                        taxInputText = ""
+                                        validationError = null
+                                    },
+                                    label = { Text("Clear") },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("order_clear_vat_tax_chip")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = orderProfitPercentText,
+                onValueChange = { raw ->
+                    orderProfitPercentText = raw.take(8)
+                    validationError = null
+                },
+                label = { Text("Order Profit % Override (Optional)") },
+                placeholder = {
+                    Text(
+                        if (globalSellProfitPercent > 0.0) {
+                            "Leave blank to use item / customer / global (${DateKeyUtils.formatQty(globalSellProfitPercent)}%)"
+                        } else {
+                            "Optional % profit on this whole order's sell amount"
+                        }
+                    )
+                },
+                suffix = { Text("%") },
+                supportingText = if (previewProfitResolution.hasProfitBasis) {
+                    {
+                        Text(
+                            text = "Active profit basis: ${previewProfitResolution.primarySource.label} (${DateKeyUtils.formatQty(previewProfitResolution.effectiveProfitPercent)}%)",
+                            fontFamily = JetBrainsMonoFamily,
+                            color = NeonCyan
+                        )
+                    }
+                } else null,
+                enabled = !isCancelled,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("order_level_profit_percent_input")
+            )
+
             // Summary + Payment Status & Partial Paid Input
             Surface(
                 shape = MaterialTheme.shapes.small,
                 color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("order_total_summary_card")
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text("Order Total", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        text = DateKeyUtils.formatCurrency(previewTotal),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontFamily = JetBrainsMonoFamily,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                    if (previewBreakdown.vatAmount > 0.0 || previewBreakdown.taxAmount > 0.0 ||
+                        previewBreakdown.vatPercent > 0.0 || previewBreakdown.taxPercent > 0.0
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Subtotal",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = DateKeyUtils.formatCurrency(previewBreakdown.subtotalAmount),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = JetBrainsMonoFamily
+                            )
+                        }
+                        if (previewBreakdown.vatAmount > 0.0 || previewBreakdown.vatPercent > 0.0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "VAT (${DateKeyUtils.formatQty(previewBreakdown.vatPercent)}%)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "+ ${DateKeyUtils.formatCurrency(previewBreakdown.vatAmount)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    color = PrestigeGold
+                                )
+                            }
+                        }
+                        if (previewBreakdown.taxAmount > 0.0 || previewBreakdown.taxPercent > 0.0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Tax (${DateKeyUtils.formatQty(previewBreakdown.taxPercent)}%)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "+ ${DateKeyUtils.formatCurrency(previewBreakdown.taxAmount)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    color = PrestigeGold
+                                )
+                            }
+                        }
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                            modifier = Modifier.padding(vertical = 2.dp)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Order Total", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = DateKeyUtils.formatCurrency(previewTotal),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    if (previewProfitResolution.hasProfitBasis || previewTotalCost > 0.0) {
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                            modifier = Modifier.padding(vertical = 2.dp)
+                        )
+                        if (previewProfitResolution.explicitCostAmount > 0.0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Est. Item Cost",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "- ${DateKeyUtils.formatCurrency(previewProfitResolution.explicitCostAmount)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    color = NeonRose
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Est. Gross Profit (${previewProfitResolution.primarySource.label})",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (previewProfitResolution.grossProfitAmount >= 0.0) NeonEmerald else NeonRose
+                            )
+                            Text(
+                                text = DateKeyUtils.formatCurrency(previewProfitResolution.grossProfitAmount),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = if (previewProfitResolution.grossProfitAmount >= 0.0) NeonEmerald else NeonRose
+                            )
+                        }
+                    }
                 }
             }
 
@@ -1571,6 +2878,24 @@ fun OrderEditorSheet(
                 }
             }
 
+            if (isDuplicateBlocked) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.7f)),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("duplicate_save_blocked_notice")
+                ) {
+                    Text(
+                        text = "Duplicate blocked: ${customerName.trim()} already has an order on ${DateKeyUtils.formatDisplay(normalizedDateForDup)}. Select their previous details above to edit that order or unlock a new entry.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+
             Row(
                 horizontalArrangement = Arrangement.End,
                 modifier = Modifier
@@ -1588,8 +2913,13 @@ fun OrderEditorSheet(
                         if (draftItemName.isNotBlank()) {
                             val qty = DateKeyUtils.parseNumber(draftQtyText)
                             val price = DateKeyUtils.parseNumber(draftUnitPriceText) ?: 0.0
-                            if (qty == null || qty <= 0.0 || qty > 1_000_000.0 || price < 0.0) {
-                                validationError = "Check your pending item quantity and price."
+                            val costPrice = if (draftCostPriceText.isBlank()) 0.0 else DateKeyUtils.parseNumber(draftCostPriceText)
+                            val linePct = if (draftProfitPercentText.isBlank()) 0.0 else DateKeyUtils.parseNumber(draftProfitPercentText)
+                            if (qty == null || qty <= 0.0 || qty > 1_000_000.0 || price < 0.0 ||
+                                costPrice == null || costPrice < 0.0 || costPrice > 10_000_000.0 ||
+                                linePct == null || linePct < 0.0 || linePct > 100.0
+                            ) {
+                                validationError = "Check your pending item quantity, unit price, cost price, and profit %."
                                 return@Button
                             }
                             val pendingLine = OrderLineItem(
@@ -1599,6 +2929,8 @@ fun OrderEditorSheet(
                                 quantity = qty,
                                 unit = draftUnit.trim().ifBlank { "pcs" }.take(20),
                                 unitPrice = price,
+                                costPrice = costPrice,
+                                profitPercent = linePct,
                                 lineTotal = qty * price
                             )
                             val editIdx = editingItemIndex?.takeIf { it in finalItems.indices }
@@ -1608,7 +2940,33 @@ fun OrderEditorSheet(
                                 finalItems.add(pendingLine)
                             }
                         }
-                        val finalTotal = finalItems.sumOf { it.lineTotal }
+                        val parsedOrderPct = if (orderProfitPercentText.isBlank()) 0.0 else DateKeyUtils.parseNumber(orderProfitPercentText)
+                        val invalidOrderPct = parsedOrderPct == null || parsedOrderPct < 0.0 || parsedOrderPct > 100.0
+                        val rawVatParsed = if (vatInputText.isBlank()) 0.0 else DateKeyUtils.parseNumber(vatInputText)
+                        val rawTaxParsed = if (taxInputText.isBlank()) 0.0 else DateKeyUtils.parseNumber(taxInputText)
+                        val invalidVat = rawVatParsed == null || rawVatParsed < 0.0 ||
+                            (taxInputModeIsPercent && rawVatParsed > 100.0) ||
+                            (!taxInputModeIsPercent && rawVatParsed > OrderPricingCalculator.MAX_ORDER_AMOUNT)
+                        val invalidTax = rawTaxParsed == null || rawTaxParsed < 0.0 ||
+                            (taxInputModeIsPercent && rawTaxParsed > 100.0) ||
+                            (!taxInputModeIsPercent && rawTaxParsed > OrderPricingCalculator.MAX_ORDER_AMOUNT)
+
+                        val finalSubtotal = finalItems.sumOf { it.lineTotal }
+                        val finalTotalCost = finalItems.sumOf { it.costTotal }
+                        val finalBreakdown = if (taxInputModeIsPercent) {
+                            OrderPricingCalculator.calculate(
+                                itemsSubtotal = finalSubtotal,
+                                vatPercent = (rawVatParsed ?: 0.0).coerceAtLeast(0.0),
+                                taxPercent = (rawTaxParsed ?: 0.0).coerceAtLeast(0.0)
+                            )
+                        } else {
+                            OrderPricingCalculator.calculateFromAmounts(
+                                itemsSubtotal = finalSubtotal,
+                                vatAmount = (rawVatParsed ?: 0.0).coerceAtLeast(0.0),
+                                taxAmount = (rawTaxParsed ?: 0.0).coerceAtLeast(0.0)
+                            )
+                        }
+                        val finalTotal = finalBreakdown.grandTotal
                         val partialPaid = DateKeyUtils.parseNumber(paidAmountText)
                         val normalizedDate = DateKeyUtils.normalizeDateKey(dateKey)
                         val parsedWithinDays = if (deliveryWithinDaysText.isBlank()) {
@@ -1626,11 +2984,43 @@ fun OrderEditorSheet(
                             else -> ""
                         }
 
+                        val sameDateMatchesOnSave = if (normalizedDate != null) {
+                            OrderDuplicateLookup.findSameDateCustomerOrders(
+                                existingOrders = existingOrders,
+                                dateKey = normalizedDate,
+                                customerId = selectedCustomerId,
+                                customerName = customerName,
+                                customerPhone = customerPhone,
+                                excludeOrderId = activeTargetOrder?.id
+                            )
+                        } else emptyList()
+                        val saveDupSig = if (normalizedDate != null) {
+                            OrderDuplicateLookup.buildMatchSignature(
+                                dateKey = normalizedDate,
+                                customerId = selectedCustomerId,
+                                customerName = customerName,
+                                customerPhone = customerPhone
+                            )
+                        } else ""
+
                         when {
                             customerName.isBlank() -> validationError = "Please enter or select a customer name."
                             finalItems.isEmpty() -> validationError = "Please add at least one item to the order."
+                            invalidOrderPct -> validationError = "Order profit % must be between 0 and 100."
+                            invalidVat -> validationError = if (taxInputModeIsPercent) {
+                                "VAT (%) must be between 0 and 100."
+                            } else {
+                                "Enter a valid VAT amount."
+                            }
+                            invalidTax -> validationError = if (taxInputModeIsPercent) {
+                                "Tax (%) must be between 0 and 100."
+                            } else {
+                                "Enter a valid Tax amount."
+                            }
                             normalizedDate == null ->
                                 validationError = "Date must match YYYY-MM-DD."
+                            sameDateMatchesOnSave.isNotEmpty() && allowDuplicateOverrideSig != saveDupSig ->
+                                validationError = "Duplicate blocked: ${customerName.trim()} already has an order on $normalizedDate. Select their previous order details above to edit or allow a new entry."
                             invalidDays ->
                                 validationError = "Deliver Within (Days) must be between 0 and 3650."
                             normalizedEstDelivery == null ->
@@ -1653,12 +3043,20 @@ fun OrderEditorSheet(
                                     PaymentStatus.PARTIAL -> partialPaid ?: 0.0
                                 }
                                 onSave(
+                                    activeTargetOrder,
                                     normalizedDate,
                                     selectedCustomerId,
                                     customerName,
                                     customerPhone,
                                     finalItems,
+                                    finalBreakdown.subtotalAmount,
+                                    finalBreakdown.vatPercent,
+                                    finalBreakdown.vatAmount,
+                                    finalBreakdown.taxPercent,
+                                    finalBreakdown.taxAmount,
                                     finalTotal,
+                                    finalTotalCost,
+                                    parsedOrderPct ?: 0.0,
                                     resolvedPaid,
                                     deliveryAddress,
                                     normalizedEstDelivery,
@@ -1679,7 +3077,7 @@ fun OrderEditorSheet(
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                         Spacer(modifier = Modifier.width(8.dp))
                     }
-                    Text(if (existingOrder == null) "Save Order" else "Update Order")
+                    Text(if (activeTargetOrder == null) "Save Order" else "Update Order")
                 }
             }
         }
@@ -1741,34 +3139,67 @@ fun CustomerEditorSheet(
     isSaving: Boolean,
     saveError: String? = null,
     onDismiss: () -> Unit,
-    onSave: (name: String, businessType: String, phone: String, address: String, notes: String) -> Unit
+    onSave: (
+        name: String,
+        businessType: String,
+        phone: String,
+        address: String,
+        notes: String,
+        defaultProfitPercent: Double
+    ) -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden }
+    )
     var name by remember(existingCustomer) { mutableStateOf(existingCustomer?.name ?: "") }
     var businessType by remember(existingCustomer) { mutableStateOf(existingCustomer?.businessType ?: "") }
     var phone by remember(existingCustomer) { mutableStateOf(existingCustomer?.phone ?: "") }
     var address by remember(existingCustomer) { mutableStateOf(existingCustomer?.address ?: "") }
     var notes by remember(existingCustomer) { mutableStateOf(existingCustomer?.notes ?: "") }
+    var defaultProfitPercentText by remember(existingCustomer) {
+        mutableStateOf(
+            existingCustomer?.defaultProfitPercent?.takeIf { it > 0.0 }?.let { DateKeyUtils.formatQty(it) } ?: ""
+        )
+    }
     var validationError by remember { mutableStateOf<String?>(null) }
     val displayedError = validationError?.takeIf { it.isNotBlank() } ?: saveError?.takeIf { it.isNotBlank() }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState
+        sheetState = sheetState,
+        sheetGesturesEnabled = false,
+        dragHandle = null
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
+                .padding(start = 20.dp, end = 20.dp, top = 16.dp)
                 .navigationBarsPadding()
                 .imePadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = if (existingCustomer == null) "New Customer Details" else "Edit Customer Details",
-                style = MaterialTheme.typography.headlineSmall
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (existingCustomer == null) "New Customer Details" else "Edit Customer Details",
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("close_customer_sheet_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Close customer editor"
+                    )
+                }
+            }
 
             if (!displayedError.isNullOrBlank()) {
                 Surface(
@@ -1841,6 +3272,22 @@ fun CustomerEditorSheet(
             )
 
             OutlinedTextField(
+                value = defaultProfitPercentText,
+                onValueChange = {
+                    defaultProfitPercentText = it.take(8)
+                    validationError = null
+                },
+                label = { Text("Default Profit % on Sell (Optional)") },
+                placeholder = { Text("0 to 100% applied when item has no cost/item %") },
+                suffix = { Text("%") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("customer_dir_profit_percent_input")
+            )
+
+            OutlinedTextField(
                 value = notes,
                 onValueChange = { notes = it.take(300) },
                 label = { Text("Customer Notes") },
@@ -1878,11 +3325,18 @@ fun CustomerEditorSheet(
                 Button(
                     enabled = !isSaving,
                     onClick = {
-                        if (name.isBlank()) {
-                            validationError = "Please enter customer name."
-                        } else {
-                            validationError = null
-                            onSave(name, businessType, phone, address, notes)
+                        val parsedPct = if (defaultProfitPercentText.isBlank()) 0.0 else DateKeyUtils.parseNumber(defaultProfitPercentText)
+                        when {
+                            name.isBlank() -> {
+                                validationError = "Please enter customer name."
+                            }
+                            parsedPct == null || parsedPct < 0.0 || parsedPct > 100.0 -> {
+                                validationError = "Default profit % must be between 0 and 100."
+                            }
+                            else -> {
+                                validationError = null
+                                onSave(name, businessType, phone, address, notes, parsedPct)
+                            }
                         }
                     },
                     modifier = Modifier.testTag("save_customer_button")
@@ -1897,3 +3351,77 @@ fun CustomerEditorSheet(
         }
     }
 }
+
+@Composable
+internal fun CatalogSuggestionRow(
+    suggestion: CatalogItemSuggestion,
+    accentColor: Color,
+    subtitlePrefix: String = "",
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val detailParts = buildList {
+        if (suggestion.itemSize.isNotBlank()) add("Size: ${suggestion.itemSize}")
+        if (suggestion.itemColor.isNotBlank()) add(suggestion.itemColor)
+        if (suggestion.brandType.isNotBlank()) add(suggestion.brandType)
+        add(suggestion.unit.ifBlank { "pcs" })
+    }
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = suggestion.itemName,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "$subtitlePrefix${detailParts.joinToString(" • ")}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (suggestion.unitPrice > 0.0 || suggestion.isFromRegularPrice || suggestion.isFromCustomerPreset) {
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = DateKeyUtils.formatCurrency(suggestion.unitPrice),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.Bold,
+                        color = accentColor
+                    )
+                    if (suggestion.costPrice > 0.0) {
+                        Text(
+                            text = "Cost ${DateKeyUtils.formatCurrency(suggestion.costPrice)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFamily,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            Icon(
+                imageVector = Icons.Outlined.CheckCircle,
+                contentDescription = "Select ${suggestion.itemName}",
+                tint = accentColor,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+

@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.LocalShipping
 import androidx.compose.material.icons.outlined.PersonSearch
@@ -47,6 +48,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -70,6 +72,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.CourierChargePayer
+import com.example.data.model.CustomerItemPreset
 import com.example.data.model.CustomerProductionDueSummary
 import com.example.data.model.CustomerProfile
 import com.example.data.model.DailyProductionConsumption
@@ -81,12 +84,15 @@ import com.example.data.model.DeliveryLineItem
 import com.example.data.model.DeliveryMedia
 import com.example.data.model.DeliveryRecord
 import com.example.data.model.DeliveryStatus
+import com.example.data.model.ExcessProductionCarryoverCalculator
+import com.example.data.model.ItemCatalogSuggestionBuilder
 import com.example.data.model.ItemCatalogUtils
 import com.example.data.model.ProductionBatch
 import com.example.data.model.ProductionLineItem
 import com.example.data.model.ProductionPriceCalculator
 import com.example.data.model.ProductionRunEntry
 import com.example.data.model.ProductionStatus
+import com.example.data.model.RegularPriceItem
 import com.example.data.model.SavedItem
 import com.example.ui.components.BarcodeQrScannerDialog
 import com.example.ui.theme.CyberPurple
@@ -140,6 +146,8 @@ fun ProductionEditorSheet(
     activeDateKey: String = DateKeyUtils.todayKey(),
     prevDueSummary: CustomerProductionDueSummary? = null,
     savedItems: List<SavedItem> = emptyList(),
+    customerItemPresets: List<CustomerItemPreset> = emptyList(),
+    allRegularPrices: List<RegularPriceItem> = emptyList(),
     dailyProductionPools: List<DailyProductionPoolSummary> = emptyList(),
     defaultDateKey: String,
     isSaving: Boolean,
@@ -179,7 +187,10 @@ fun ProductionEditorSheet(
         deliveryDraft: ProductionDeliveryDraft?
     ) -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden }
+    )
     var dateKey by remember(existingBatch, defaultDateKey) {
         mutableStateOf(existingBatch?.dateKey ?: defaultDateKey)
     }
@@ -237,8 +248,34 @@ fun ProductionEditorSheet(
     var suppressProdSuggestionsForName by remember(existingBatch) {
         mutableStateOf(existingBatch?.productName?.takeIf { it.isNotBlank() })
     }
-    val matchedProdSuggestions = remember(productName, savedItems) {
-        ItemCatalogUtils.filterByFirstWordPrefix(savedItems, productName)
+    var prodBrandFilter by remember { mutableStateOf("") }
+    var showProdItemPicker by remember { mutableStateOf(false) }
+    val prodNameInteraction = remember { MutableInteractionSource() }
+    LaunchedEffect(prodNameInteraction, lineItems.isEmpty()) {
+        if (lineItems.isEmpty()) {
+            prodNameInteraction.interactions.collect { interaction ->
+                if (interaction is PressInteraction.Release) {
+                    showProdItemPicker = true
+                    suppressProdSuggestionsForName = null
+                }
+            }
+        }
+    }
+    val prodCustomerSuggestions = remember(customerItemPresets, batchCustomerName, productName) {
+        ItemCatalogSuggestionBuilder.buildCustomerSuggestions(
+            customerItemPresets = customerItemPresets,
+            customerName = batchCustomerName,
+            customerPhone = "",
+            query = productName
+        )
+    }
+    val prodCatalogSuggestions = remember(allRegularPrices, savedItems, prodBrandFilter, productName) {
+        ItemCatalogSuggestionBuilder.buildBrandedCatalogSuggestions(
+            regularPrices = allRegularPrices,
+            savedItems = savedItems,
+            selectedBrandFilter = prodBrandFilter,
+            query = productName
+        )
     }
     val allCustomerNameOptions = remember(savedCustomers, dailyProductionPools) {
         (savedCustomers.map { it.name.trim() } +
@@ -436,25 +473,43 @@ fun ProductionEditorSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState
+        sheetState = sheetState,
+        sheetGesturesEnabled = false,
+        dragHandle = null
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
+                .padding(start = 20.dp, end = 20.dp, top = 16.dp)
                 .navigationBarsPadding()
                 .imePadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = when {
-                    existingBatch == null -> "New Production Batch"
-                    existingBatch.isLinkedToOrder -> "Order Production Details"
-                    else -> "Edit Production Batch"
-                },
-                style = MaterialTheme.typography.headlineSmall
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = when {
+                        existingBatch == null -> "New Production Batch"
+                        existingBatch.isLinkedToOrder -> "Order Production Details"
+                        else -> "Edit Production Batch"
+                    },
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("close_production_sheet_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Close production editor"
+                    )
+                }
+            }
 
             if (existingBatch != null && (existingBatch.customerName.isNotBlank() || existingBatch.urgentDelivery || existingBatch.deliveryDeadlineSummary.isNotBlank() || existingBatch.deliveredQty > 0.0 || existingBatch.productionRuns.isNotEmpty())) {
                 Surface(
@@ -638,6 +693,41 @@ fun ProductionEditorSheet(
                 }
             }
 
+            if (lineItems.isEmpty()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    FilterChip(
+                        selected = prodBrandFilter.isBlank(),
+                        onClick = {
+                            prodBrandFilter = ""
+                            if (allRegularPrices.isNotEmpty() || savedItems.isNotEmpty()) {
+                                showProdItemPicker = true
+                                suppressProdSuggestionsForName = null
+                            }
+                        },
+                        label = { Text("All Items") },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
+                    ItemCatalogUtils.BRAND_TYPES.forEach { option ->
+                        val isSel = prodBrandFilter == option
+                        FilterChip(
+                            selected = isSel,
+                            onClick = {
+                                prodBrandFilter = if (isSel) "" else option
+                                showProdItemPicker = true
+                                suppressProdSuggestionsForName = null
+                            },
+                            label = { Text(option) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
+                    }
+                }
+            }
+
             OutlinedTextField(
                 value = productName,
                 onValueChange = {
@@ -646,27 +736,58 @@ fun ProductionEditorSheet(
                     if (suppressProdSuggestionsForName != next) {
                         suppressProdSuggestionsForName = null
                     }
+                    if (next.isNotBlank()) {
+                        showProdItemPicker = true
+                    }
                 },
                 label = { Text("Product Name *") },
-                supportingText = if (savedItems.isNotEmpty() && productName.isBlank()) {
-                    { Text("Type 1st letter to pick from ${savedItems.size} saved items") }
+                supportingText = if ((allRegularPrices.isNotEmpty() || savedItems.isNotEmpty() || prodCustomerSuggestions.isNotEmpty()) && productName.isBlank()) {
+                    { Text("Tap or type to pick from Customer, Branded & Non Branded items") }
                 } else {
                     null
                 },
+                interactionSource = prodNameInteraction,
+                trailingIcon = if (lineItems.isEmpty() && (allRegularPrices.isNotEmpty() || savedItems.isNotEmpty() || customerItemPresets.isNotEmpty())) {
+                    {
+                        IconButton(
+                            onClick = {
+                                val nextOpen = !showProdItemPicker
+                                showProdItemPicker = nextOpen
+                                suppressProdSuggestionsForName = if (nextOpen) null else productName
+                            },
+                            modifier = Modifier.testTag("prod_item_picker_toggle_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ArrowDropDown,
+                                contentDescription = "Browse saved products"
+                            )
+                        }
+                    }
+                } else null,
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("prod_product_name_input")
             )
 
-            if (productName.trim().isNotEmpty() &&
-                productName != suppressProdSuggestionsForName &&
-                matchedProdSuggestions.isNotEmpty()
-            ) {
+            val shouldShowProdSuggestions = lineItems.isEmpty() &&
+                (showProdItemPicker ||
+                    (productName.trim().isNotEmpty() &&
+                        productName != suppressProdSuggestionsForName &&
+                        (prodCustomerSuggestions.isNotEmpty() || prodCatalogSuggestions.isNotEmpty())))
+
+            if (shouldShowProdSuggestions) {
                 Surface(
                     shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f),
+                    border = BorderStroke(
+                        1.dp,
+                        when (prodBrandFilter) {
+                            ItemCatalogUtils.BRANDED -> NeonCyan.copy(alpha = 0.65f)
+                            ItemCatalogUtils.NON_BRANDED -> PrestigeGold.copy(alpha = 0.65f)
+                            else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                        }
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("prod_item_suggestions_card")
@@ -674,57 +795,119 @@ fun ProductionEditorSheet(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 200.dp)
+                            .heightIn(max = 260.dp)
                             .verticalScroll(rememberScrollState())
                     ) {
-                        Text(
-                            text = "Saved Items (${matchedProdSuggestions.size}) — Tap to select",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                        )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        matchedProdSuggestions.forEachIndexed { idx, suggestion ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .clickable {
-                                        productName = suggestion.name
-                                        unit = suggestion.unit.ifBlank { "pcs" }
-                                        unitPriceText = DateKeyUtils.formatQty(suggestion.unitPrice)
-                                        suppressProdSuggestionsForName = suggestion.name
-                                        validationError = null
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = suggestion.name,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "${suggestion.unit} • ${DateKeyUtils.formatCurrency(suggestion.unitPrice)}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = JetBrainsMonoFamily,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = when (prodBrandFilter) {
+                                    ItemCatalogUtils.BRANDED -> "Customer + Branded Saved Items"
+                                    ItemCatalogUtils.NON_BRANDED -> "Customer + Non Branded Items"
+                                    else -> "Saved Customer & Catalog Items"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                color = when (prodBrandFilter) {
+                                    ItemCatalogUtils.BRANDED -> NeonCyan
+                                    ItemCatalogUtils.NON_BRANDED -> PrestigeGold
+                                    else -> MaterialTheme.colorScheme.primary
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = {
+                                    showProdItemPicker = false
+                                    suppressProdSuggestionsForName = productName
                                 }
-                                Spacer(modifier = Modifier.width(8.dp))
+                            ) {
                                 Icon(
-                                    imageVector = Icons.Outlined.CheckCircle,
-                                    contentDescription = "Select ${suggestion.name}",
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Close item suggestions",
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
-                            if (idx < matchedProdSuggestions.lastIndex) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        }
+
+                        if (prodCustomerSuggestions.isNotEmpty()) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            Text(
+                                text = "Saved for ${batchCustomerName.trim()} (${prodCustomerSuggestions.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                            prodCustomerSuggestions.forEachIndexed { idx, suggestion ->
+                                CatalogSuggestionRow(
+                                    suggestion = suggestion,
+                                    accentColor = MaterialTheme.colorScheme.primary,
+                                    subtitlePrefix = "Customer Saved • ",
+                                    onClick = {
+                                        productName = suggestion.itemName
+                                        unit = suggestion.unit.ifBlank { "pcs" }
+                                        unitPriceText = DateKeyUtils.formatQty(suggestion.unitPrice)
+                                        suppressProdSuggestionsForName = suggestion.itemName
+                                        showProdItemPicker = false
+                                        validationError = null
+                                    }
+                                )
+                                if (idx < prodCustomerSuggestions.lastIndex) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Text(
+                            text = when (prodBrandFilter) {
+                                ItemCatalogUtils.BRANDED -> "Saved Branded Items & Prices (${prodCatalogSuggestions.size})"
+                                ItemCatalogUtils.NON_BRANDED -> "Saved Non Branded Items & Prices (${prodCatalogSuggestions.size})"
+                                else -> "Saved Catalog & Regular Prices (${prodCatalogSuggestions.size})"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = when (prodBrandFilter) {
+                                ItemCatalogUtils.BRANDED -> NeonCyan
+                                ItemCatalogUtils.NON_BRANDED -> PrestigeGold
+                                else -> MaterialTheme.colorScheme.primary
+                            },
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                        if (prodCatalogSuggestions.isEmpty()) {
+                            Text(
+                                text = "No matching saved items found.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        } else {
+                            prodCatalogSuggestions.forEachIndexed { idx, suggestion ->
+                                val rowAccent = when (suggestion.brandType) {
+                                    ItemCatalogUtils.BRANDED -> NeonCyan
+                                    ItemCatalogUtils.NON_BRANDED -> PrestigeGold
+                                    else -> MaterialTheme.colorScheme.primary
+                                }
+                                CatalogSuggestionRow(
+                                    suggestion = suggestion,
+                                    accentColor = rowAccent,
+                                    subtitlePrefix = if (suggestion.isFromRegularPrice) "Regular Price • " else "",
+                                    onClick = {
+                                        productName = suggestion.itemName
+                                        unit = suggestion.unit.ifBlank { "pcs" }
+                                        unitPriceText = DateKeyUtils.formatQty(suggestion.unitPrice)
+                                        suppressProdSuggestionsForName = suggestion.itemName
+                                        showProdItemPicker = false
+                                        validationError = null
+                                    }
+                                )
+                                if (idx < prodCatalogSuggestions.lastIndex) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                }
                             }
                         }
                     }
@@ -1156,6 +1339,53 @@ fun ProductionEditorSheet(
                                         pendingDailyConsumptions.values.forEach { cons ->
                                             Text(
                                                 text = "• ${cons.itemName}: ${DateKeyUtils.formatQty(cons.qtyToUse)} (${cons.brandType.ifBlank { "Pool" }})",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = JetBrainsMonoFamily,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            val liveExcessEntries = ExcessProductionCarryoverCalculator.calculateEntries(
+                                batchId = existingBatch?.id.orEmpty(),
+                                productName = productName,
+                                customerName = batchCustomerName,
+                                targetQty = parsedTarget.coerceAtLeast(0.0),
+                                producedQty = effectiveProducedQty,
+                                deliveredQty = existingBatch?.deliveredQty ?: 0.0,
+                                unit = unit.ifBlank { "pcs" },
+                                items = effectiveLineItems
+                            )
+                            if (liveExcessEntries.isNotEmpty()) {
+                                val totalExcess = liveExcessEntries.sumOf { it.excessQty }
+                                Surface(
+                                    shape = MaterialTheme.shapes.small,
+                                    color = CyberPurple.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, CyberPurple.copy(alpha = 0.55f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("prod_editor_excess_carryover_banner")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Text(
+                                            text = "Extra Production -> Daily Stock (+${DateKeyUtils.formatQty(totalExcess)} ${unit.ifBlank { "pcs" }})",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = CyberPurple
+                                        )
+                                        liveExcessEntries.forEach { entry ->
+                                            val dest = if (entry.isNonBranded) {
+                                                "Non Branded Pool"
+                                            } else {
+                                                "${entry.customerName} (Branded)"
+                                            }
+                                            Text(
+                                                text = "• ${entry.itemName}: +${DateKeyUtils.formatQty(entry.excessQty)} ${entry.unit} -> $dest",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontFamily = JetBrainsMonoFamily,
                                                 color = MaterialTheme.colorScheme.onSurface
@@ -2051,7 +2281,10 @@ fun LogProductionRunSheet(
         dispatchAfterSave: Boolean
     ) -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden }
+    )
     var runDate by remember(batch, defaultDateKey) {
         mutableStateOf(DateKeyUtils.normalizeDateKey(defaultDateKey) ?: DateKeyUtils.todayKey())
     }
@@ -2106,13 +2339,15 @@ fun LogProductionRunSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState
+        sheetState = sheetState,
+        sheetGesturesEnabled = false,
+        dragHandle = null
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
+                .padding(start = 20.dp, end = 20.dp, top = 16.dp)
                 .navigationBarsPadding()
                 .imePadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -2126,10 +2361,26 @@ fun LogProductionRunSheet(
                 batch.producedQtyOnDate(runDate)
             }
 
-            Text(
-                text = "Log Production Run #${batch.productionRuns.size + 1}",
-                style = MaterialTheme.typography.headlineSmall
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Log Production Run #${batch.productionRuns.size + 1}",
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("close_log_run_sheet_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Close log run editor"
+                    )
+                }
+            }
             Text(
                 text = "${batch.productName}${if (batch.customerName.isNotBlank()) " • ${batch.customerName}" else ""}",
                 style = MaterialTheme.typography.bodyMedium,
@@ -2476,6 +2727,61 @@ fun LogProductionRunSheet(
                 }
             }
 
+            val projectedExcessItems = if (batch.items.isNotEmpty()) {
+                batch.items.mapIndexed { idx, line ->
+                    val add = DateKeyUtils.parseNumber(itemRunTexts.getOrNull(idx) ?: "")?.coerceAtLeast(0.0) ?: 0.0
+                    line.copy(producedQty = (line.producedQty + add).coerceAtLeast(0.0))
+                }
+            } else {
+                emptyList()
+            }
+            val projectedExcessEntries = ExcessProductionCarryoverCalculator.calculateEntries(
+                batchId = batch.id,
+                productName = batch.productName,
+                customerName = batch.customerName,
+                targetQty = batch.targetQty,
+                producedQty = projectedProduced,
+                deliveredQty = batch.deliveredQty,
+                unit = batch.unit,
+                items = projectedExcessItems
+            )
+            if (projectedExcessEntries.isNotEmpty()) {
+                val totalExcess = projectedExcessEntries.sumOf { it.excessQty }
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = CyberPurple.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, CyberPurple.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("log_run_excess_carryover_banner")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Extra Above Order -> Auto Daily Production (+${DateKeyUtils.formatQty(totalExcess)} ${batch.unit})",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = CyberPurple
+                        )
+                        projectedExcessEntries.forEach { entry ->
+                            val dest = if (entry.isNonBranded) {
+                                "Non Branded Pool"
+                            } else {
+                                "${entry.customerName} (Branded)"
+                            }
+                            Text(
+                                text = "• ${entry.itemName}: +${DateKeyUtils.formatQty(entry.excessQty)} ${entry.unit} -> $dest",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFamily,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -2739,7 +3045,10 @@ fun SubmitProductionToDeliverySheet(
         notes: String
     ) -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden }
+    )
     val sortedDispatches = remember(existingDeliveries) {
         existingDeliveries.sortedWith(
             compareBy<DeliveryRecord> { it.dispatchNumber }
@@ -2845,25 +3154,43 @@ fun SubmitProductionToDeliverySheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState
+        sheetState = sheetState,
+        sheetGesturesEnabled = false,
+        dragHandle = null
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
+                .padding(start = 20.dp, end = 20.dp, top = 16.dp)
                 .navigationBarsPadding()
                 .imePadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = if (selectedExistingDeliv != null) {
-                    "Update Dispatch #${selectedExistingDeliv.dispatchNumber}"
-                } else {
-                    "New Delivery Dispatch #$nextDispatchNumber"
-                },
-                style = MaterialTheme.typography.headlineSmall
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (selectedExistingDeliv != null) {
+                        "Update Dispatch #${selectedExistingDeliv.dispatchNumber}"
+                    } else {
+                        "New Delivery Dispatch #$nextDispatchNumber"
+                    },
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("close_dispatch_sheet_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Close dispatch editor"
+                    )
+                }
+            }
             Text(
                 text = "Order: ${DateKeyUtils.formatQty(batch.targetQty)} • Produced: ${DateKeyUtils.formatQty(batch.producedQty)} • Prev Deliv: ${DateKeyUtils.formatQty(batch.deliveredQty)} • Due: ${DateKeyUtils.formatQty(batch.orderRemainingDueQty)} ${batch.unit}",
                 style = MaterialTheme.typography.bodySmall,
@@ -3410,7 +3737,10 @@ fun DeliveryEditorSheet(
         status: DeliveryStatus
     ) -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden }
+    )
     var dispatchDateKey by remember(existingDelivery) {
         mutableStateOf(DateKeyUtils.normalizeDateKey(existingDelivery.dateKey) ?: DateKeyUtils.todayKey())
     }
@@ -3452,21 +3782,39 @@ fun DeliveryEditorSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState
+        sheetState = sheetState,
+        sheetGesturesEnabled = false,
+        dragHandle = null
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
+                .padding(start = 20.dp, end = 20.dp, top = 16.dp)
                 .navigationBarsPadding()
                 .imePadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = "Full Delivery Details",
-                style = MaterialTheme.typography.headlineSmall
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Full Delivery Details",
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("close_delivery_sheet_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Close delivery details editor"
+                    )
+                }
+            }
 
             Surface(
                 shape = MaterialTheme.shapes.small,
@@ -4560,6 +4908,8 @@ fun DailyProductionEditorSheet(
     prefillUnit: String = "pcs",
     savedCustomers: List<CustomerProfile> = emptyList(),
     savedItems: List<SavedItem> = emptyList(),
+    customerItemPresets: List<CustomerItemPreset> = emptyList(),
+    allRegularPrices: List<RegularPriceItem> = emptyList(),
     existingPools: List<DailyProductionPoolSummary> = emptyList(),
     defaultDateKey: String,
     isSaving: Boolean,
@@ -4578,7 +4928,10 @@ fun DailyProductionEditorSheet(
         notes: String
     ) -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden }
+    )
     var dateKey by remember(existingLog, defaultDateKey) {
         mutableStateOf(existingLog?.dateKey ?: defaultDateKey)
     }
@@ -4613,8 +4966,31 @@ fun DailyProductionEditorSheet(
     var suppressSuggestionsForName by remember(existingLog, prefillItemName) {
         mutableStateOf((existingLog?.itemName ?: prefillItemName).takeIf { it.isNotBlank() })
     }
-    val matchedItemSuggestions = remember(itemName, savedItems) {
-        ItemCatalogUtils.filterByFirstWordPrefix(savedItems, itemName)
+    var showItemSuggestionsPicker by remember { mutableStateOf(false) }
+    val dailyItemInteraction = remember { MutableInteractionSource() }
+    LaunchedEffect(dailyItemInteraction) {
+        dailyItemInteraction.interactions.collect { interaction ->
+            if (interaction is PressInteraction.Release) {
+                showItemSuggestionsPicker = true
+                suppressSuggestionsForName = null
+            }
+        }
+    }
+    val customerItemSuggestions = remember(customerItemPresets, customerName, itemName) {
+        ItemCatalogSuggestionBuilder.buildCustomerSuggestions(
+            customerItemPresets = customerItemPresets,
+            customerName = customerName,
+            customerPhone = "",
+            query = itemName
+        )
+    }
+    val catalogItemSuggestions = remember(allRegularPrices, savedItems, brandType, itemName) {
+        ItemCatalogSuggestionBuilder.buildBrandedCatalogSuggestions(
+            regularPrices = allRegularPrices,
+            savedItems = savedItems,
+            selectedBrandFilter = brandType,
+            query = itemName
+        )
     }
     // Strictly Customer Name only options (no phone/address exposed or added)
     val customerNameOptions = remember(savedCustomers, existingPools) {
@@ -4655,21 +5031,39 @@ fun DailyProductionEditorSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState
+        sheetState = sheetState,
+        sheetGesturesEnabled = false,
+        dragHandle = null
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
+                .padding(start = 20.dp, end = 20.dp, top = 16.dp)
                 .navigationBarsPadding()
                 .imePadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = if (existingLog == null) "Add Daily Production" else "Edit Daily Production",
-                style = MaterialTheme.typography.headlineSmall
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (existingLog == null) "Add Daily Production" else "Edit Daily Production",
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("close_daily_prod_sheet_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Close daily production editor"
+                    )
+                }
+            }
 
             Text(
                 text = "Production Type *",
@@ -4748,10 +5142,31 @@ fun DailyProductionEditorSheet(
                     if (suppressSuggestionsForName != next) {
                         suppressSuggestionsForName = null
                     }
+                    if (next.isNotBlank()) {
+                        showItemSuggestionsPicker = true
+                    }
                 },
                 label = { Text("Item Name *") },
-                supportingText = if (savedItems.isNotEmpty() && itemName.isBlank()) {
-                    { Text("Type to pick from ${savedItems.size} saved items") }
+                supportingText = if ((allRegularPrices.isNotEmpty() || savedItems.isNotEmpty() || customerItemSuggestions.isNotEmpty()) && itemName.isBlank()) {
+                    { Text("Tap or type to pick from Customer & $brandType saved items") }
+                } else null,
+                interactionSource = dailyItemInteraction,
+                trailingIcon = if (allRegularPrices.isNotEmpty() || savedItems.isNotEmpty() || customerItemPresets.isNotEmpty()) {
+                    {
+                        IconButton(
+                            onClick = {
+                                val nextOpen = !showItemSuggestionsPicker
+                                showItemSuggestionsPicker = nextOpen
+                                suppressSuggestionsForName = if (nextOpen) null else itemName
+                            },
+                            modifier = Modifier.testTag("daily_prod_item_picker_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ArrowDropDown,
+                                contentDescription = "Browse saved items"
+                            )
+                        }
+                    }
                 } else null,
                 singleLine = true,
                 modifier = Modifier
@@ -4759,14 +5174,19 @@ fun DailyProductionEditorSheet(
                     .testTag("daily_prod_item_input")
             )
 
-            if (itemName.trim().isNotEmpty() &&
-                itemName != suppressSuggestionsForName &&
-                matchedItemSuggestions.isNotEmpty()
-            ) {
+            val shouldShowDailySuggestions = showItemSuggestionsPicker ||
+                (itemName.trim().isNotEmpty() &&
+                    itemName != suppressSuggestionsForName &&
+                    (customerItemSuggestions.isNotEmpty() || catalogItemSuggestions.isNotEmpty()))
+
+            if (shouldShowDailySuggestions) {
                 Surface(
                     shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isNonBranded) PrestigeGold.copy(alpha = 0.65f) else NeonCyan.copy(alpha = 0.65f)
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("daily_prod_item_suggestions_card")
@@ -4774,47 +5194,102 @@ fun DailyProductionEditorSheet(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 180.dp)
+                            .heightIn(max = 260.dp)
                             .verticalScroll(rememberScrollState())
                     ) {
-                        Text(
-                            text = "Saved Items (${matchedItemSuggestions.size})",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        matchedItemSuggestions.forEach { suggestion ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .clickable {
-                                        itemName = suggestion.name
-                                        if (suggestion.defaultSize.isNotBlank()) itemSize = suggestion.defaultSize
-                                        if (suggestion.defaultBrandType.isNotBlank()) {
-                                            brandType = ItemCatalogUtils.normalizeBrandType(suggestion.defaultBrandType)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Saved Items ($brandType)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (isNonBranded) PrestigeGold else NeonCyan,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = {
+                                    showItemSuggestionsPicker = false
+                                    suppressSuggestionsForName = itemName
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Close item suggestions",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        if (customerItemSuggestions.isNotEmpty()) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            Text(
+                                text = "Saved for ${customerName.trim()} (${customerItemSuggestions.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                            customerItemSuggestions.forEachIndexed { idx, suggestion ->
+                                CatalogSuggestionRow(
+                                    suggestion = suggestion,
+                                    accentColor = MaterialTheme.colorScheme.primary,
+                                    subtitlePrefix = "Customer Saved • ",
+                                    onClick = {
+                                        itemName = suggestion.itemName
+                                        if (suggestion.itemSize.isNotBlank()) itemSize = suggestion.itemSize
+                                        if (suggestion.brandType.isNotBlank()) {
+                                            brandType = ItemCatalogUtils.normalizeBrandType(suggestion.brandType)
                                         }
                                         if (suggestion.unit.isNotBlank()) unit = suggestion.unit
-                                        suppressSuggestionsForName = suggestion.name
+                                        suppressSuggestionsForName = suggestion.itemName
+                                        showItemSuggestionsPicker = false
                                     }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = suggestion.name +
-                                        if (suggestion.defaultSize.isNotBlank()) " (${suggestion.defaultSize})" else "",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.weight(1f)
                                 )
-                                Text(
-                                    text = suggestion.unit,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = JetBrainsMonoFamily,
-                                    color = NeonCyan
+                                if (idx < customerItemSuggestions.lastIndex) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Text(
+                            text = "Saved $brandType Items & Prices (${catalogItemSuggestions.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isNonBranded) PrestigeGold else NeonCyan,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                        if (catalogItemSuggestions.isEmpty()) {
+                            Text(
+                                text = "No saved $brandType items matching.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        } else {
+                            catalogItemSuggestions.forEachIndexed { idx, suggestion ->
+                                CatalogSuggestionRow(
+                                    suggestion = suggestion,
+                                    accentColor = if (isNonBranded) PrestigeGold else NeonCyan,
+                                    subtitlePrefix = if (suggestion.isFromRegularPrice) "Regular Price • " else "",
+                                    onClick = {
+                                        itemName = suggestion.itemName
+                                        if (suggestion.itemSize.isNotBlank()) itemSize = suggestion.itemSize
+                                        if (suggestion.brandType.isNotBlank()) {
+                                            brandType = ItemCatalogUtils.normalizeBrandType(suggestion.brandType)
+                                        }
+                                        if (suggestion.unit.isNotBlank()) unit = suggestion.unit
+                                        suppressSuggestionsForName = suggestion.itemName
+                                        showItemSuggestionsPicker = false
+                                    }
                                 )
+                                if (idx < catalogItemSuggestions.lastIndex) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                }
                             }
                         }
                     }

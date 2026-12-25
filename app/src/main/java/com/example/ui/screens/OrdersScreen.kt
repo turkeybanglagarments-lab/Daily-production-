@@ -49,10 +49,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.CustomerItemPreset
 import com.example.data.model.CustomerOrder
+import com.example.data.model.CustomerProfile
 import com.example.data.model.DateKeyUtils
+import com.example.data.model.OrderProfitResolution
+import com.example.data.model.OrderProfitResolver
 import com.example.data.model.OrderStatus
 import com.example.data.model.PaymentStatus
+import com.example.data.model.ProfitSettings
+import com.example.data.model.RegularPriceItem
+import com.example.data.model.SavedItem
 import com.example.ui.components.EmptyLedgerCard
 import com.example.ui.components.GlassNeonCard
 import com.example.ui.components.StatusBadge
@@ -83,11 +90,32 @@ fun OrdersScreen(
     onCollectPayment: (CustomerOrder) -> Unit,
     onUpdateOrderStatus: (CustomerOrder, OrderStatus, PaymentStatus) -> Unit,
     onDeleteOrder: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    allCustomers: List<CustomerProfile> = emptyList(),
+    savedItems: List<SavedItem> = emptyList(),
+    allRegularPrices: List<RegularPriceItem> = emptyList(),
+    customerItemPresets: List<CustomerItemPreset> = emptyList(),
+    profitSettings: ProfitSettings = ProfitSettings()
 ) {
     var statusFilter by remember { mutableStateOf<OrderStatus?>(null) }
     var onlyUrgent by remember { mutableStateOf(false) }
     var orderPendingDelete by remember { mutableStateOf<CustomerOrder?>(null) }
+
+    val profitLookupIndex = remember(
+        allCustomers,
+        savedItems,
+        allRegularPrices,
+        customerItemPresets,
+        profitSettings
+    ) {
+        OrderProfitResolver.LookupIndex(
+            allCustomers = allCustomers,
+            savedItems = savedItems,
+            regularPrices = allRegularPrices,
+            customerItemPresets = customerItemPresets,
+            profitSettings = profitSettings
+        )
+    }
 
     val filtered = remember(orders, statusFilter, onlyUrgent) {
         orders.filter { order ->
@@ -192,8 +220,12 @@ fun OrdersScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 items(filtered, key = { it.id }) { order ->
+                    val profitResolution = remember(order, profitLookupIndex) {
+                        OrderProfitResolver.resolveOrderWithIndex(order, profitLookupIndex)
+                    }
                     CustomerOrderCard(
                         order = order,
+                        profitResolution = profitResolution,
                         showDateBadge = showDateBadge,
                         onEdit = { onEditOrder(order) },
                         onCollectPayment = { onCollectPayment(order) },
@@ -261,6 +293,7 @@ private fun CyberFilterChip(
 @Composable
 private fun CustomerOrderCard(
     order: CustomerOrder,
+    profitResolution: OrderProfitResolution,
     showDateBadge: Boolean,
     onEdit: () -> Unit,
     onCollectPayment: () -> Unit,
@@ -404,6 +437,61 @@ private fun CustomerOrderCard(
                                 color = NeonCyan
                             )
                         }
+                    }
+                    if (order.hasVatOrTax) {
+                        HorizontalDivider(
+                            color = GlassNavyElevated,
+                            modifier = Modifier.padding(vertical = 2.dp)
+                        )
+                        val taxParts = buildList {
+                            add("Sub ${DateKeyUtils.formatCurrency(order.effectiveSubtotalAmount)}")
+                            if (order.vatAmount > 0.0 || order.vatPercent > 0.0) {
+                                add("VAT ${DateKeyUtils.formatQty(order.vatPercent)}% (${DateKeyUtils.formatCurrency(order.vatAmount)})")
+                            }
+                            if (order.taxAmount > 0.0 || order.taxPercent > 0.0) {
+                                add("Tax ${DateKeyUtils.formatQty(order.taxPercent)}% (${DateKeyUtils.formatCurrency(order.taxAmount)})")
+                            }
+                        }
+                        Text(
+                            text = taxParts.joinToString(" • "),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFamily,
+                            color = PrestigeGold
+                        )
+                    }
+                    if (profitResolution.hasProfitBasis || order.effectiveCostAmount > 0.0) {
+                        if (!order.hasVatOrTax) {
+                            HorizontalDivider(
+                                color = GlassNavyElevated,
+                                modifier = Modifier.padding(vertical = 2.dp)
+                            )
+                        }
+                        val grossProfit = if (profitResolution.hasProfitBasis) {
+                            profitResolution.grossProfitAmount
+                        } else {
+                            order.grossProfitAmount
+                        }
+                        val profitColor = if (grossProfit >= 0.0) NeonEmerald else NeonRose
+                        val exclNote = if (order.hasVatOrTax) " (Excl. VAT/Tax)" else ""
+                        val sourceSuffix = if (profitResolution.hasProfitBasis) {
+                            " [${profitResolution.primarySource.label}]"
+                        } else {
+                            ""
+                        }
+                        val costPrefix = if (profitResolution.explicitCostAmount > 0.0) {
+                            "Cost ${DateKeyUtils.formatCurrency(profitResolution.explicitCostAmount)} • "
+                        } else if (order.effectiveCostAmount > 0.0) {
+                            "Cost ${DateKeyUtils.formatCurrency(order.effectiveCostAmount)} • "
+                        } else {
+                            ""
+                        }
+                        Text(
+                            text = "${costPrefix}Gross Profit ${DateKeyUtils.formatCurrency(grossProfit)}$sourceSuffix$exclNote",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Medium,
+                            color = profitColor
+                        )
                     }
                 }
             }

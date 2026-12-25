@@ -54,8 +54,10 @@ import com.example.ui.components.GlassNeonCard
 import com.example.ui.theme.CosmicNavySurface
 import com.example.ui.theme.CyberPurple
 import com.example.ui.theme.GlassNavyElevated
+import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.NeonBlue
 import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.NeonEmerald
 import com.example.ui.theme.NeonRose
 import com.example.ui.theme.PrestigeGold
 import com.example.ui.theme.TextIcePrimary
@@ -175,29 +177,52 @@ private fun CustomerDirectoryCard(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
-                        if (customer.businessType.isNotBlank()) {
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Surface(
-                                shape = RoundedCornerShape(100.dp),
-                                color = CyberPurple.copy(alpha = 0.22f),
-                                border = BorderStroke(0.9.dp, NeonCyan.copy(alpha = 0.5f))
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    }
+                    if (customer.businessType.isNotBlank() || customer.defaultProfitPercent > 0.0) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(top = 4.dp)
+                        ) {
+                            if (customer.businessType.isNotBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(100.dp),
+                                    color = CyberPurple.copy(alpha = 0.22f),
+                                    border = BorderStroke(0.9.dp, NeonCyan.copy(alpha = 0.5f))
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Storefront,
-                                        contentDescription = null,
-                                        tint = NeonCyan,
-                                        modifier = Modifier.size(12.dp)
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Storefront,
+                                            contentDescription = null,
+                                            tint = NeonCyan,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Text(
+                                            text = customer.businessType,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = NeonCyan,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                            if (customer.defaultProfitPercent > 0.0) {
+                                Surface(
+                                    shape = RoundedCornerShape(100.dp),
+                                    color = NeonEmerald.copy(alpha = 0.16f),
+                                    border = BorderStroke(0.9.dp, NeonEmerald.copy(alpha = 0.55f))
+                                ) {
                                     Text(
-                                        text = customer.businessType,
+                                        text = "Sell Profit: ${com.example.data.model.DateKeyUtils.formatQty(customer.defaultProfitPercent)}%",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = NeonCyan,
-                                        maxLines = 1
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = NeonEmerald,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                     )
                                 }
                             }

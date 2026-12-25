@@ -494,6 +494,44 @@ private fun RegularPriceItemCard(
                     )
                 }
             }
+
+            if (item.costPrice > 0.0) {
+                val margin = item.unitPrice - item.costPrice
+                val marginPct = if (item.unitPrice > 0.0) ((margin / item.unitPrice) * 100.0).toInt() else 0
+                val marginAccent = if (margin >= 0.0) NeonEmerald else NeonRose
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = marginAccent.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, marginAccent.copy(alpha = 0.45f))
+                ) {
+                    Text(
+                        text = "Cost ${DateKeyUtils.formatCurrency(item.costPrice)} • Margin ${DateKeyUtils.formatCurrency(margin)} ($marginPct%)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.Medium,
+                        color = marginAccent,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                    )
+                }
+            }
+
+            if (item.profitPercent > 0.0) {
+                val unitProfit = item.unitPrice * (item.profitPercent / 100.0)
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = NeonEmerald.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, NeonEmerald.copy(alpha = 0.5f))
+                ) {
+                    Text(
+                        text = "Sell Profit ${DateKeyUtils.formatQty(item.profitPercent)}% (${DateKeyUtils.formatCurrency(unitProfit)}/u)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.Medium,
+                        color = NeonEmerald,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                    )
+                }
+            }
         }
 
         if (item.notes.isNotBlank()) {

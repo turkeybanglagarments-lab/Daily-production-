@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.DailyProductionLog
 import com.example.data.model.DailyProductionPoolSummary
 import com.example.data.model.DateKeyUtils
+import com.example.data.model.ExcessProductionCarryoverCalculator
 import com.example.data.model.ItemCatalogUtils
 import com.example.ui.components.EmptyLedgerCard
 import com.example.ui.components.GlassNeonCard
@@ -626,6 +627,13 @@ private fun DailyProductionLogCard(
                             bgColor = if (log.isNonBranded) CyberPurple.copy(alpha = 0.24f) else StatusInfoBg,
                             fgColor = if (log.isNonBranded) CyberPurple else StatusInfoFg
                         )
+                        if (ExcessProductionCarryoverCalculator.isAutoExcessLogId(log.id)) {
+                            StatusBadge(
+                                label = "Auto Excess",
+                                bgColor = PrestigeGold.copy(alpha = 0.22f),
+                                fgColor = PrestigeGold
+                            )
+                        }
                         if (showDateBadge) {
                             Text(
                                 text = DateKeyUtils.formatDisplay(log.dateKey),

@@ -34,6 +34,24 @@ service cloud.firestore {
              dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
     }
 
+    function isValidOrderItem0(item) {
+      return item is map &&
+             item.itemName is string && item.itemName.size() >= 1 && item.itemName.size() <= 100 &&
+             (!('itemSize' in item) || (item.itemSize is string && item.itemSize.size() <= 60)) &&
+             (!('brandType' in item) || item.brandType in ['', 'Branded', 'Non Branded']) &&
+             (!('costPrice' in item) || (item.costPrice is number && item.costPrice >= 0 && item.costPrice <= 10000000)) &&
+             (!('profitPercent' in item) || (item.profitPercent is number && item.profitPercent >= 0 && item.profitPercent <= 100));
+    }
+
+    function isValidPaymentEntry0(entry) {
+      return entry is map &&
+             entry.amount is number && entry.amount > 0 && entry.amount <= 100000000 &&
+             isValidDateKey(entry.paidDate) &&
+             entry.paymentMethod is string && entry.paymentMethod.size() >= 1 && entry.paymentMethod.size() <= 60 &&
+             (!('collectedBy' in entry) || (entry.collectedBy is string && entry.collectedBy.size() <= 80)) &&
+             (!('referenceNote' in entry) || (entry.referenceNote is string && entry.referenceNote.size() <= 150));
+    }
+
     // --- Entity Validation Helpers ---
     function isValidCustomer(data, userId) {
       return data.userId == userId &&
@@ -42,6 +60,7 @@ service cloud.firestore {
              data.phone is string && data.phone.size() <= 30 &&
              data.address is string && data.address.size() <= 200 &&
              data.notes is string && data.notes.size() <= 300 &&
+             (!('defaultProfitPercent' in data) || (data.defaultProfitPercent is number && data.defaultProfitPercent >= 0 && data.defaultProfitPercent <= 100)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -54,6 +73,8 @@ service cloud.firestore {
              (!('defaultBrandType' in data) || data.defaultBrandType in ['', 'Branded', 'Non Branded']) &&
              data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 20 &&
              data.unitPrice is number && data.unitPrice >= 0 && data.unitPrice <= 10000000 &&
+             (!('defaultCostPrice' in data) || (data.defaultCostPrice is number && data.defaultCostPrice >= 0 && data.defaultCostPrice <= 10000000)) &&
+             (!('defaultProfitPercent' in data) || (data.defaultProfitPercent is number && data.defaultProfitPercent >= 0 && data.defaultProfitPercent <= 100)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -68,6 +89,8 @@ service cloud.firestore {
              (!('brandType' in data) || data.brandType in ['', 'Branded', 'Non Branded']) &&
              data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 20 &&
              data.unitPrice is number && data.unitPrice >= 0 && data.unitPrice <= 10000000 &&
+             (!('costPrice' in data) || (data.costPrice is number && data.costPrice >= 0 && data.costPrice <= 10000000)) &&
+             (!('profitPercent' in data) || (data.profitPercent is number && data.profitPercent >= 0 && data.profitPercent <= 100)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -81,6 +104,8 @@ service cloud.firestore {
              (!('itemColor' in data) || (data.itemColor is string && data.itemColor.size() <= 40)) &&
              data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 20 &&
              data.unitPrice is number && data.unitPrice >= 0 && data.unitPrice <= 10000000 &&
+             (!('costPrice' in data) || (data.costPrice is number && data.costPrice >= 0 && data.costPrice <= 10000000)) &&
+             (!('profitPercent' in data) || (data.profitPercent is number && data.profitPercent >= 0 && data.profitPercent <= 100)) &&
              (!('notes' in data) || (data.notes is string && data.notes.size() <= 200)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
@@ -89,26 +114,24 @@ service cloud.firestore {
     function isValidOrder(data, userId) {
       return data.userId == userId &&
              isValidDateKey(data.dateKey) &&
-             (!('customerId' in data) || (data.customerId is string && data.customerId.size() <= 128)) &&
+             data.customerId is string && data.customerId.size() <= 128 &&
              data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 80 &&
              data.customerPhone is string && data.customerPhone.size() <= 30 &&
              data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 100 &&
-             (!('items' in data) || (
-               data.items is list &&
-               data.items.size() >= 1 &&
-               data.items.size() <= 50 &&
-               data.items[0] is map &&
-               data.items[0].itemName is string &&
-               data.items[0].itemName.size() >= 1 &&
-               data.items[0].itemName.size() <= 100 &&
-               (!('itemSize' in data.items[0]) || (data.items[0].itemSize is string && data.items[0].itemSize.size() <= 60)) &&
-               (!('brandType' in data.items[0]) || data.items[0].brandType in ['', 'Branded', 'Non Branded'])
-             )) &&
+             data.items is list && data.items.size() >= 1 && data.items.size() <= 50 &&
+             isValidOrderItem0(data.items[0]) &&
              data.quantity is number && data.quantity > 0 && data.quantity <= 1000000 &&
              data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 20 &&
              data.unitPrice is number && data.unitPrice >= 0 && data.unitPrice <= 10000000 &&
+             (!('subtotalAmount' in data) || (data.subtotalAmount is number && data.subtotalAmount >= 0 && data.subtotalAmount <= 100000000)) &&
+             (!('vatPercent' in data) || (data.vatPercent is number && data.vatPercent >= 0 && data.vatPercent <= 100)) &&
+             (!('vatAmount' in data) || (data.vatAmount is number && data.vatAmount >= 0 && data.vatAmount <= 100000000)) &&
+             (!('taxPercent' in data) || (data.taxPercent is number && data.taxPercent >= 0 && data.taxPercent <= 100)) &&
+             (!('taxAmount' in data) || (data.taxAmount is number && data.taxAmount >= 0 && data.taxAmount <= 100000000)) &&
              data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 100000000 &&
-             (!('paidAmount' in data) || (data.paidAmount is number && data.paidAmount >= 0 && data.paidAmount <= 100000000)) &&
+             (!('totalCostAmount' in data) || (data.totalCostAmount is number && data.totalCostAmount >= 0 && data.totalCostAmount <= 100000000)) &&
+             (!('profitPercent' in data) || (data.profitPercent is number && data.profitPercent >= 0 && data.profitPercent <= 100)) &&
+             data.paidAmount is number && data.paidAmount >= 0 && data.paidAmount <= 100000000 &&
              data.deliveryAddress is string && data.deliveryAddress.size() <= 200 &&
              (!('estimatedDeliveryDate' in data) || data.estimatedDeliveryDate == '' || isValidDateKey(data.estimatedDeliveryDate)) &&
              (!('urgentDelivery' in data) || data.urgentDelivery is bool) &&
@@ -120,20 +143,8 @@ service cloud.firestore {
              (!('lastPaymentMethod' in data) || (data.lastPaymentMethod is string && data.lastPaymentMethod.size() <= 60)) &&
              (!('lastCollectedBy' in data) || (data.lastCollectedBy is string && data.lastCollectedBy.size() <= 80)) &&
              (!('paymentHistory' in data) || (
-               data.paymentHistory is list &&
-               data.paymentHistory.size() <= 50 &&
-               (data.paymentHistory.size() == 0 || (
-                 data.paymentHistory[0] is map &&
-                 data.paymentHistory[0].amount is number &&
-                 data.paymentHistory[0].amount > 0 &&
-                 data.paymentHistory[0].amount <= 100000000 &&
-                 isValidDateKey(data.paymentHistory[0].paidDate) &&
-                 data.paymentHistory[0].paymentMethod is string &&
-                 data.paymentHistory[0].paymentMethod.size() >= 1 &&
-                 data.paymentHistory[0].paymentMethod.size() <= 60 &&
-                 (!('collectedBy' in data.paymentHistory[0]) || (data.paymentHistory[0].collectedBy is string && data.paymentHistory[0].collectedBy.size() <= 80)) &&
-                 (!('referenceNote' in data.paymentHistory[0]) || (data.paymentHistory[0].referenceNote is string && data.paymentHistory[0].referenceNote.size() <= 150))
-               ))
+               data.paymentHistory is list && data.paymentHistory.size() <= 50 &&
+               (data.paymentHistory.size() == 0 || isValidPaymentEntry0(data.paymentHistory[0]))
              )) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
@@ -262,6 +273,27 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidExpense(data, userId) {
+      return data.userId == userId &&
+             isValidDateKey(data.dateKey) &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+             data.amount is number && data.amount > 0 && data.amount <= 100000000 &&
+             (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 40)) &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 300)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidProfitSettings(data, userId) {
+      return data.userId == userId &&
+             data.defaultSellProfitPercent is number &&
+             data.defaultSellProfitPercent >= 0 &&
+             data.defaultSellProfitPercent <= 100 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     // --- User-Scoped Collections ---
     match /users/{userId} {
       allow read, write: if false;
@@ -278,7 +310,7 @@ service cloud.firestore {
                          ]) &&
                          incoming().keys().hasOnly([
                            'userId', 'name', 'businessType', 'phone', 'address', 'notes',
-                           'createdAt', 'updatedAt'
+                           'defaultProfitPercent', 'createdAt', 'updatedAt'
                          ]) &&
                          isValidCustomer(incoming(), userId);
 
@@ -288,7 +320,7 @@ service cloud.firestore {
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
                          incoming().diff(existing()).affectedKeys().hasOnly([
-                           'name', 'businessType', 'phone', 'address', 'notes', 'updatedAt'
+                           'name', 'businessType', 'phone', 'address', 'notes', 'defaultProfitPercent', 'updatedAt'
                          ]);
 
         allow delete: if isOwner(userId) && isValidId(customerId);
@@ -306,7 +338,7 @@ service cloud.firestore {
                          ]) &&
                          incoming().keys().hasOnly([
                            'userId', 'name', 'nameLower', 'defaultSize', 'defaultBrandType', 'unit', 'unitPrice',
-                           'createdAt', 'updatedAt'
+                           'defaultCostPrice', 'defaultProfitPercent', 'createdAt', 'updatedAt'
                          ]) &&
                          isValidSavedItem(incoming(), userId);
 
@@ -316,7 +348,8 @@ service cloud.firestore {
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
                          incoming().diff(existing()).affectedKeys().hasOnly([
-                           'name', 'nameLower', 'defaultSize', 'defaultBrandType', 'unit', 'unitPrice', 'updatedAt'
+                           'name', 'nameLower', 'defaultSize', 'defaultBrandType', 'unit', 'unitPrice',
+                           'defaultCostPrice', 'defaultProfitPercent', 'updatedAt'
                          ]);
 
         allow delete: if isOwner(userId) && isValidId(itemId);
@@ -334,7 +367,7 @@ service cloud.firestore {
                          ]) &&
                          incoming().keys().hasOnly([
                            'userId', 'customerKey', 'customerName', 'itemName', 'itemNameLower',
-                           'itemSize', 'brandType', 'unit', 'unitPrice', 'createdAt', 'updatedAt'
+                           'itemSize', 'brandType', 'unit', 'unitPrice', 'costPrice', 'profitPercent', 'createdAt', 'updatedAt'
                          ]) &&
                          isValidCustomerItemPreset(incoming(), userId);
 
@@ -345,7 +378,7 @@ service cloud.firestore {
                          incoming().createdAt == existing().createdAt &&
                          incoming().diff(existing()).affectedKeys().hasOnly([
                            'customerKey', 'customerName', 'itemName', 'itemNameLower',
-                           'itemSize', 'brandType', 'unit', 'unitPrice', 'updatedAt'
+                           'itemSize', 'brandType', 'unit', 'unitPrice', 'costPrice', 'profitPercent', 'updatedAt'
                          ]);
 
         allow delete: if isOwner(userId) && isValidId(presetId);
@@ -363,7 +396,7 @@ service cloud.firestore {
                          ]) &&
                          incoming().keys().hasOnly([
                            'userId', 'brandType', 'itemName', 'itemNameLower',
-                           'itemSize', 'itemColor', 'unit', 'unitPrice', 'notes',
+                           'itemSize', 'itemColor', 'unit', 'unitPrice', 'costPrice', 'profitPercent', 'notes',
                            'createdAt', 'updatedAt'
                          ]) &&
                          isValidRegularPrice(incoming(), userId);
@@ -375,7 +408,7 @@ service cloud.firestore {
                          incoming().createdAt == existing().createdAt &&
                          incoming().diff(existing()).affectedKeys().hasOnly([
                            'brandType', 'itemName', 'itemNameLower',
-                           'itemSize', 'itemColor', 'unit', 'unitPrice', 'notes',
+                           'itemSize', 'itemColor', 'unit', 'unitPrice', 'costPrice', 'profitPercent', 'notes',
                            'updatedAt'
                          ]);
 
@@ -388,16 +421,11 @@ service cloud.firestore {
 
         allow create: if isOwner(userId) &&
                          isValidId(orderId) &&
-                         incoming().keys().hasAll([
-                           'userId', 'dateKey', 'customerId', 'customerName', 'customerPhone',
-                           'itemName', 'items', 'quantity', 'unit', 'unitPrice',
-                           'totalAmount', 'paidAmount', 'deliveryAddress', 'notes',
-                           'status', 'paymentStatus', 'createdAt', 'updatedAt'
-                         ]) &&
                          incoming().keys().hasOnly([
                            'userId', 'dateKey', 'customerId', 'customerName', 'customerPhone',
                            'itemName', 'items', 'quantity', 'unit', 'unitPrice',
-                           'totalAmount', 'paidAmount', 'deliveryAddress', 'estimatedDeliveryDate',
+                           'subtotalAmount', 'vatPercent', 'vatAmount', 'taxPercent', 'taxAmount',
+                           'totalAmount', 'totalCostAmount', 'profitPercent', 'paidAmount', 'deliveryAddress', 'estimatedDeliveryDate',
                            'urgentDelivery', 'deliveryWithinDays',
                            'notes', 'status', 'paymentStatus',
                            'lastPaidDate', 'lastPaymentMethod', 'lastCollectedBy', 'paymentHistory',
@@ -425,7 +453,8 @@ service cloud.firestore {
                            (incoming().diff(existing()).affectedKeys().hasOnly([
                              'dateKey', 'customerId', 'customerName', 'customerPhone',
                              'itemName', 'items', 'quantity', 'unit', 'unitPrice',
-                             'totalAmount', 'paidAmount', 'deliveryAddress', 'estimatedDeliveryDate',
+                             'subtotalAmount', 'vatPercent', 'vatAmount', 'taxPercent', 'taxAmount',
+                             'totalAmount', 'totalCostAmount', 'profitPercent', 'paidAmount', 'deliveryAddress', 'estimatedDeliveryDate',
                              'urgentDelivery', 'deliveryWithinDays',
                              'notes', 'status', 'paymentStatus',
                              'lastPaidDate', 'lastPaymentMethod', 'lastCollectedBy', 'paymentHistory',
@@ -584,6 +613,61 @@ service cloud.firestore {
                          );
 
         allow delete: if isOwner(userId) && isValidId(deliveryId);
+      }
+
+      match /expenses/{expenseId} {
+        allow get: if isOwner(userId) && isValidId(expenseId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(expenseId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'dateKey', 'category', 'title', 'amount',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'dateKey', 'category', 'title', 'amount',
+                           'paymentMethod', 'notes', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidExpense(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(expenseId) &&
+                         isValidExpense(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'dateKey', 'category', 'title', 'amount',
+                           'paymentMethod', 'notes', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(expenseId);
+      }
+
+      match /settings/{settingId} {
+        allow get: if isOwner(userId) && settingId == 'profitConfig';
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         settingId == 'profitConfig' &&
+                         incoming().keys().hasAll([
+                           'userId', 'defaultSellProfitPercent', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'defaultSellProfitPercent', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidProfitSettings(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         settingId == 'profitConfig' &&
+                         isValidProfitSettings(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'defaultSellProfitPercent', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && settingId == 'profitConfig';
       }
     }
   }

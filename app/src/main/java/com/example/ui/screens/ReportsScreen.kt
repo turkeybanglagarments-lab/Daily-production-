@@ -1,9 +1,12 @@
 package com.example.ui.screens
 
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
+import android.graphics.pdf.PdfRenderer
+import android.os.ParcelFileDescriptor
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.CalendarMonth
@@ -41,7 +46,12 @@ import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Print
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.TableChart
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -52,17 +62,21 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -70,15 +84,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.DateKeyUtils
 import com.example.reports.ReportCustomerOption
 import com.example.reports.ReportDataBuilder
+import com.example.reports.ReportDownloadOutcome
 import com.example.reports.ReportExportFormat
 import com.example.reports.ReportItemOption
 import com.example.reports.ReportMode
@@ -142,6 +162,8 @@ fun ReportsScreen(
     var showItemPickerSheet by remember { mutableStateOf(false) }
     var isExporting by remember { mutableStateOf(false) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
+    var downloadedOutcome by remember { mutableStateOf<ReportDownloadOutcome?>(null) }
+    var previewPdfOutcome by remember { mutableStateOf<ReportDownloadOutcome?>(null) }
 
     LaunchedEffect(initialCustomerKey, initialItemKey, initialMode) {
         if (initialCustomerKey != null) {
@@ -158,29 +180,6 @@ fun ReportsScreen(
     }
 
     var activeDateField by remember { mutableStateOf<DateTargetField?>(null) }
-    var pendingSafSourceFile by remember { mutableStateOf<File?>(null) }
-
-    val safCreateDocLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("*/*")
-    ) { uri: Uri? ->
-        val src = pendingSafSourceFile
-        pendingSafSourceFile = null
-        if (uri != null && src != null) {
-            scope.launch {
-                val res = withContext(Dispatchers.IO) {
-                    ReportShareAndSaveHelper.copyFileToSafUri(context, src, uri)
-                }
-                res.onSuccess { msg ->
-                    statusBanner = msg
-                    onShowMessage(msg)
-                }.onFailure { err ->
-                    val errMsg = err.localizedMessage ?: "Failed to save file"
-                    statusBanner = errMsg
-                    onShowMessage(errMsg)
-                }
-            }
-        }
-    }
 
     val customerOptions = remember(
         dashboard.allCustomers,
@@ -203,12 +202,22 @@ fun ReportsScreen(
     val itemOptions = remember(
         dashboard.allOrders,
         dashboard.allProductions,
-        dashboard.allDeliveries
+        dashboard.allDeliveries,
+        dashboard.allCustomers,
+        dashboard.savedItems,
+        dashboard.allRegularPrices,
+        dashboard.customerItemPresets,
+        dashboard.profitSettings
     ) {
         ReportDataBuilder.collectItemOptions(
             allOrders = dashboard.allOrders,
             allProductions = dashboard.allProductions,
-            allDeliveries = dashboard.allDeliveries
+            allDeliveries = dashboard.allDeliveries,
+            allCustomers = dashboard.allCustomers,
+            savedItems = dashboard.savedItems,
+            allRegularPrices = dashboard.allRegularPrices,
+            customerItemPresets = dashboard.customerItemPresets,
+            profitSettings = dashboard.profitSettings
         )
     }
 
@@ -230,7 +239,13 @@ fun ReportsScreen(
         itemUseDateRange,
         dashboard.allOrders,
         dashboard.allProductions,
-        dashboard.allDeliveries
+        dashboard.allDeliveries,
+        dashboard.allExpenses,
+        dashboard.allCustomers,
+        dashboard.savedItems,
+        dashboard.allRegularPrices,
+        dashboard.customerItemPresets,
+        dashboard.profitSettings
     ) {
         ReportDataBuilder.build(
             mode = selectedMode,
@@ -246,7 +261,13 @@ fun ReportsScreen(
             customerUseDateRange = customerUseDateRange,
             selectedItemKey = selectedItemKey,
             selectedItemOption = selectedItemOption,
-            itemUseDateRange = itemUseDateRange
+            itemUseDateRange = itemUseDateRange,
+            allExpenses = dashboard.allExpenses,
+            allCustomers = dashboard.allCustomers,
+            savedItems = dashboard.savedItems,
+            allRegularPrices = dashboard.allRegularPrices,
+            customerItemPresets = dashboard.customerItemPresets,
+            profitSettings = dashboard.profitSettings
         )
     }
 
@@ -260,23 +281,31 @@ fun ReportsScreen(
                     ReportShareAndSaveHelper.downloadReport(
                         context = context,
                         sourceFile = file,
-                        mimeType = format.mimeType,
-                        onRequireSafPicker = { src, _ ->
-                            pendingSafSourceFile = src
-                            safCreateDocLauncher.launch(src.name)
-                        }
+                        format = format
                     ).getOrThrow()
                 }
             }
             isExporting = false
-            result.onSuccess { msg ->
-                statusBanner = msg
-                onShowMessage(msg)
+            result.onSuccess { outcome ->
+                downloadedOutcome = outcome
+                statusBanner = outcome.message
+                onShowMessage("${outcome.message} — Tap Open to view")
             }.onFailure { err ->
                 val msg = err.localizedMessage ?: "Download failed"
                 statusBanner = msg
                 onShowMessage(msg)
             }
+        }
+    }
+
+    fun openOutcomeExternal(outcome: ReportDownloadOutcome) {
+        ReportShareAndSaveHelper.openExternalFile(
+            context = context,
+            file = outcome.sourceFile,
+            savedUri = outcome.savedUri,
+            mimeType = outcome.mimeType
+        ).onFailure { err ->
+            onShowMessage(err.localizedMessage ?: "No external app found to open ${outcome.format.label}")
         }
     }
 
@@ -1122,7 +1151,111 @@ fun ReportsScreen(
                         }
                     }
 
-                    statusBanner?.let { banner ->
+                    downloadedOutcome?.let { outcome ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = NeonEmerald.copy(alpha = 0.14f),
+                            border = BorderStroke(1.2.dp, NeonEmerald.copy(alpha = 0.65f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("download_ready_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.CheckCircle,
+                                        contentDescription = null,
+                                        tint = NeonEmerald,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (outcome.format == ReportExportFormat.PDF) "PDF Downloaded — Ready to Open" else "Excel Downloaded — Ready to Open",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = NeonEmerald
+                                        )
+                                        Text(
+                                            text = outcome.message,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextIcePrimary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            downloadedOutcome = null
+                                            statusBanner = null
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Close,
+                                            contentDescription = "Dismiss download notice",
+                                            tint = TextNebulaMuted
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Button(
+                                        onClick = {
+                                            if (outcome.format == ReportExportFormat.PDF) {
+                                                previewPdfOutcome = outcome
+                                            } else {
+                                                openOutcomeExternal(outcome)
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = NeonEmerald,
+                                            contentColor = Color(0xFF04141D)
+                                        ),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("open_downloaded_report_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Visibility,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (outcome.format == ReportExportFormat.PDF) "Open PDF" else "Open Excel",
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { openOutcomeExternal(outcome) },
+                                        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.65f)),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = NeonCyan),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("open_external_report_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text("Other App")
+                                    }
+                                }
+                            }
+                        }
+                    } ?: statusBanner?.let { banner ->
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = NeonEmerald.copy(alpha = 0.14f),
@@ -1241,6 +1374,7 @@ fun ReportsScreen(
         } else {
             itemsIndexed(reportDoc.rows) { idx, row ->
                 val drillKey = row.drillItemKey
+                val isConsolidatedCustomerView = (reportDoc.mode == ReportMode.CUSTOMER_WISE || reportDoc.mode == ReportMode.DAILY_WISE) && row.cells.size >= 7
                 GlassNeonCard(
                     cornerRadius = 16.dp,
                     borderStart = if (row.highlightWarning) PrestigeGold.copy(0.65f) else NeonCyan.copy(0.42f),
@@ -1254,7 +1388,7 @@ fun ReportsScreen(
                     } else null,
                     contentPadding = PaddingValues(12.dp)
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1263,8 +1397,9 @@ fun ReportsScreen(
                             Text(
                                 text = "${idx + 1}. ${row.cells.firstOrNull().orEmpty()}",
                                 style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
                                 color = TextIcePrimary,
-                                maxLines = 4,
+                                maxLines = 5,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
@@ -1289,47 +1424,162 @@ fun ReportsScreen(
 
                         HorizontalDivider(color = GlassNavyElevated)
 
-                        // Remaining columns as clean label-value pairs
-                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            for (c in 1 until row.cells.size step 2) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        if (isConsolidatedCustomerView) {
+                            // Full-width consolidated All Items & Orders block
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = CosmicNavySurface.copy(alpha = 0.72f),
+                                border = BorderStroke(0.8.dp, NeonCyan.copy(alpha = 0.25f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = reportDoc.columnHeaders.getOrElse(c) { "" },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = TextNebulaMuted
-                                        )
-                                        Text(
-                                            text = row.cells[c],
-                                            style = MaterialTheme.typography.bodySmall,
-                                            fontFamily = JetBrainsMonoFamily,
-                                            color = TextIcePrimary,
-                                            maxLines = 20,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    if (c + 1 < row.cells.size) {
+                                    Text(
+                                        text = reportDoc.columnHeaders.getOrElse(1) { "All Items & Orders" },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = NeonCyan
+                                    )
+                                    Text(
+                                        text = row.cells[1],
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = TextIcePrimary
+                                    )
+                                }
+                            }
+
+                            // 2x2 Summary Metrics Grid (Qty, Billed, Paid, Due)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = reportDoc.columnHeaders.getOrElse(2) { "Order Qty" },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextNebulaMuted
+                                    )
+                                    Text(
+                                        text = row.cells[2],
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = TextIcePrimary
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = reportDoc.columnHeaders.getOrElse(3) { "Total" },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextNebulaMuted
+                                    )
+                                    Text(
+                                        text = row.cells[3],
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = NeonCyan
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = reportDoc.columnHeaders.getOrElse(4) { "Paid (Details)" },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextNebulaMuted
+                                    )
+                                    Text(
+                                        text = row.cells[4],
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = NeonEmerald
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = reportDoc.columnHeaders.getOrElse(5) { "Pay Due" },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextNebulaMuted
+                                    )
+                                    Text(
+                                        text = row.cells[5],
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = if (row.highlightWarning) PrestigeGold else NeonCyan
+                                    )
+                                }
+                            }
+
+                            // Full-width consolidated Production & Delivery Details block
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = CosmicNavySurface.copy(alpha = 0.65f),
+                                border = BorderStroke(0.8.dp, CyberPurple.copy(alpha = 0.28f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = reportDoc.columnHeaders.getOrElse(6) { "Prod & Delivery Details" },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = PrestigeGold
+                                    )
+                                    Text(
+                                        text = row.cells[6],
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = TextIcePrimary
+                                    )
+                                }
+                            }
+                        } else {
+                            // Remaining columns as clean label-value pairs
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                for (c in 1 until row.cells.size step 2) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = reportDoc.columnHeaders.getOrElse(c + 1) { "" },
+                                                text = reportDoc.columnHeaders.getOrElse(c) { "" },
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = TextNebulaMuted
                                             )
                                             Text(
-                                                text = row.cells[c + 1],
+                                                text = row.cells[c],
                                                 style = MaterialTheme.typography.bodySmall,
                                                 fontFamily = JetBrainsMonoFamily,
-                                                color = if (row.highlightWarning && (c + 1 == 5 || c + 1 == 4 || c + 1 == 6)) {
-                                                    PrestigeGold
-                                                } else {
-                                                    NeonCyan
-                                                },
-                                                maxLines = 20,
-                                                overflow = TextOverflow.Ellipsis
+                                                color = TextIcePrimary
                                             )
+                                        }
+                                        if (c + 1 < row.cells.size) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = reportDoc.columnHeaders.getOrElse(c + 1) { "" },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = TextNebulaMuted
+                                                )
+                                                Text(
+                                                    text = row.cells[c + 1],
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontFamily = JetBrainsMonoFamily,
+                                                    color = if (row.highlightWarning && (c + 1 == 5 || c + 1 == 4 || c + 1 == 6)) {
+                                                        PrestigeGold
+                                                    } else {
+                                                        NeonCyan
+                                                    }
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1421,6 +1671,265 @@ fun ReportsScreen(
             onDismiss = { showItemPickerSheet = false }
         )
     }
+
+    previewPdfOutcome?.let { outcome ->
+        InAppPdfViewerDialog(
+            pdfFile = outcome.sourceFile,
+            onOpenExternal = { openOutcomeExternal(outcome) },
+            onPrint = {
+                ReportShareAndSaveHelper.printPdf(
+                    context = context,
+                    pdfFile = outcome.sourceFile,
+                    jobTitle = "DailyOps - ${reportDoc.title}"
+                ).onFailure { err ->
+                    onShowMessage(err.localizedMessage ?: "Print failed")
+                }
+            },
+            onShare = {
+                ReportShareAndSaveHelper.sendViaWhatsApp(
+                    context = context,
+                    file = outcome.sourceFile,
+                    mimeType = outcome.mimeType,
+                    summaryText = reportDoc.textSummary
+                ).onFailure { err ->
+                    onShowMessage(err.localizedMessage ?: "Share failed")
+                }
+            },
+            onDismiss = { previewPdfOutcome = null }
+        )
+    }
+}
+
+@Composable
+private fun InAppPdfViewerDialog(
+    pdfFile: File,
+    onOpenExternal: () -> Unit,
+    onPrint: () -> Unit,
+    onShare: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val lock = remember { Any() }
+    var isDisposed by remember(pdfFile) { mutableStateOf(false) }
+
+    val rendererHolder = remember(pdfFile) {
+        runCatching {
+            val pfd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
+            val renderer = PdfRenderer(pfd)
+            pfd to renderer
+        }.getOrNull()
+    }
+
+    DisposableEffect(pdfFile, rendererHolder) {
+        isDisposed = false
+        onDispose {
+            synchronized(lock) {
+                isDisposed = true
+                runCatching { rendererHolder?.second?.close() }
+                runCatching { rendererHolder?.first?.close() }
+            }
+        }
+    }
+
+    val pageCount = rendererHolder?.second?.pageCount ?: 0
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            color = DeepNavyBg,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("in_app_pdf_viewer_dialog")
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Header toolbar
+                Surface(
+                    color = CosmicNavySurface,
+                    border = BorderStroke(0.8.dp, GlassNavyElevated),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.PictureAsPdf,
+                                    contentDescription = null,
+                                    tint = NeonRose,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = pdfFile.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = TextIcePrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "$pageCount page(s) • Saved in Downloads/DailyOps",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = NeonCyan
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = onDismiss,
+                                modifier = Modifier.testTag("close_pdf_preview_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Close PDF preview",
+                                    tint = TextIcePrimary
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ReportActionTile(
+                                icon = Icons.AutoMirrored.Outlined.OpenInNew,
+                                label = "Open App",
+                                accent = NeonCyan,
+                                enabled = true,
+                                onClick = onOpenExternal,
+                                modifier = Modifier.weight(1f)
+                            )
+                            ReportActionTile(
+                                icon = Icons.Outlined.Print,
+                                label = "Print",
+                                accent = PrestigeGold,
+                                enabled = true,
+                                onClick = onPrint,
+                                modifier = Modifier.weight(1f)
+                            )
+                            ReportActionTile(
+                                icon = Icons.Outlined.Share,
+                                label = "Share",
+                                accent = NeonEmerald,
+                                enabled = true,
+                                onClick = onShare,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+
+                if (rendererHolder == null || pageCount <= 0) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text(
+                                text = "Could not render PDF preview in-app.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextIcePrimary
+                            )
+                            Button(
+                                onClick = onOpenExternal,
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Open in External Viewer")
+                            }
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 12.dp),
+                        contentPadding = PaddingValues(vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(pageCount) { pageIndex ->
+                            val pageBitmap by produceState<ImageBitmap?>(
+                                initialValue = null,
+                                key1 = pdfFile,
+                                key2 = pageIndex
+                            ) {
+                                value = withContext(Dispatchers.IO) {
+                                    synchronized(lock) {
+                                        if (isDisposed) return@synchronized null
+                                        runCatching {
+                                            rendererHolder.second.openPage(pageIndex).use { page ->
+                                                val scale = 2
+                                                val width = (page.width * scale).coerceAtLeast(595)
+                                                val height = (page.height * scale).coerceAtLeast(842)
+                                                val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                                                bmp.eraseColor(AndroidColor.WHITE)
+                                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                                bmp.asImageBitmap()
+                                            }
+                                        }.getOrNull()
+                                    }
+                                }
+                            }
+
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "Page ${pageIndex + 1} of $pageCount",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextNebulaMuted
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color.White,
+                                    border = BorderStroke(1.dp, GlassNavyElevated),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    val bmp = pageBitmap
+                                    if (bmp != null) {
+                                        Image(
+                                            bitmap = bmp,
+                                            contentDescription = "PDF Page ${pageIndex + 1}",
+                                            contentScale = ContentScale.FillWidth,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .aspectRatio(595f / 842f)
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .aspectRatio(595f / 842f)
+                                                .background(Color.White),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            CircularProgressIndicator(color = NeonCyan)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1432,7 +1941,10 @@ private fun ReportItemPickerSheet(
     onSelectItem: (ReportItemOption) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden }
+    )
     var search by remember { mutableStateOf("") }
     val filtered = remember(items, search) {
         val q = search.trim().lowercase()
@@ -1448,13 +1960,14 @@ private fun ReportItemPickerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        sheetGesturesEnabled = false,
+        dragHandle = null,
         containerColor = DeepNavyBg
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
@@ -1639,7 +2152,10 @@ private fun ReportCustomerPickerSheet(
     onSelectCustomer: (ReportCustomerOption) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden }
+    )
     var search by remember { mutableStateOf("") }
     val filtered = remember(customers, search) {
         val q = search.trim().lowercase()
@@ -1657,13 +2173,14 @@ private fun ReportCustomerPickerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        sheetGesturesEnabled = false,
+        dragHandle = null,
         containerColor = DeepNavyBg
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(

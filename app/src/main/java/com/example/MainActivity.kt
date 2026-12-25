@@ -63,6 +63,7 @@ import com.example.auth.signOut
 import com.example.data.model.CustomerIdentityUtils
 import com.example.data.model.CustomerOrder
 import com.example.data.model.CustomerProfile
+import com.example.data.model.DailyExpense
 import com.example.data.model.DailyProductionLog
 import com.example.data.model.DateKeyUtils
 import com.example.data.model.DeliveryRecord
@@ -104,6 +105,7 @@ import com.example.ui.sheets.DailyProductionEditorSheet
 import com.example.ui.sheets.DeliveryEditorSheet
 import com.example.ui.sheets.DeliveryNotificationsSheet
 import com.example.ui.sheets.DeliveryReminderBanner
+import com.example.ui.sheets.ExpenseEditorSheet
 import com.example.ui.sheets.LogProductionRunSheet
 import com.example.ui.sheets.OrderEditorSheet
 import com.example.ui.sheets.ProductionEditorSheet
@@ -166,6 +168,9 @@ private sealed interface ActiveEditor {
         val existing: RegularPriceItem? = null,
         val defaultBrandType: String = ItemCatalogUtils.BRANDED
     ) : ActiveEditor
+
+    data class Expense(val existing: DailyExpense? = null) : ActiveEditor
+    data object GlobalProfitSettings : ActiveEditor
 }
 
 class MainActivity : ComponentActivity() {
@@ -420,13 +425,23 @@ private fun DailyOpsMainFeature(
     val trackedItemsCount = remember(
         loadedDashboard?.allOrders,
         loadedDashboard?.allProductions,
-        loadedDashboard?.allDeliveries
+        loadedDashboard?.allDeliveries,
+        loadedDashboard?.allCustomers,
+        loadedDashboard?.savedItems,
+        loadedDashboard?.allRegularPrices,
+        loadedDashboard?.customerItemPresets,
+        loadedDashboard?.profitSettings
     ) {
         val data = loadedDashboard ?: return@remember 0
         ReportDataBuilder.collectItemOptions(
             allOrders = data.allOrders,
             allProductions = data.allProductions,
-            allDeliveries = data.allDeliveries
+            allDeliveries = data.allDeliveries,
+            allCustomers = data.allCustomers,
+            savedItems = data.savedItems,
+            allRegularPrices = data.allRegularPrices,
+            customerItemPresets = data.customerItemPresets,
+            profitSettings = data.profitSettings
         ).size
     }
 
@@ -512,6 +527,10 @@ private fun DailyOpsMainFeature(
                         onAddCustomer = {
                             scope.launch { drawerState.close() }
                             activeEditor = ActiveEditor.Customer()
+                        },
+                        onAddExpense = {
+                            scope.launch { drawerState.close() }
+                            activeEditor = ActiveEditor.Expense()
                         },
                         onAddRegularPrice = { brandType ->
                             scope.launch { drawerState.close() }
@@ -755,6 +774,11 @@ private fun DailyOpsMainFeature(
                                                     onAddOrderClick = { activeEditor = ActiveEditor.Order() },
                                                     onAddProductionClick = { activeEditor = ActiveEditor.Production() },
                                                     onAddCustomerClick = { activeEditor = ActiveEditor.Customer() },
+                                                    onAddExpenseClick = { activeEditor = ActiveEditor.Expense() },
+                                                    onEditProfitSettingsClick = {
+                                                        viewModel.clearSaveError()
+                                                        activeEditor = ActiveEditor.GlobalProfitSettings
+                                                    },
                                                     onOpenReports = {
                                                         reportInitialCustomerKey = null
                                                         reportInitialItemKey = null
@@ -770,6 +794,7 @@ private fun DailyOpsMainFeature(
                                                     onNavigateCustomers = { currentTab = DailyOpsTab.CUSTOMERS },
                                                     onNavigateItems = { currentTab = DailyOpsTab.ITEMS },
                                                     onEditOrder = { order -> activeEditor = ActiveEditor.Order(existing = order) },
+                                                    onEditExpense = { expense -> activeEditor = ActiveEditor.Expense(existing = expense) },
                                                     onEditProduction = { batch -> activeEditor = ActiveEditor.Production(batch) },
                                                     onSubmitProductionToDelivery = { batch ->
                                                         activeEditor = ActiveEditor.SubmitToDelivery(batch)
@@ -798,6 +823,11 @@ private fun DailyOpsMainFeature(
                                                         viewModel.updateOrderStatus(order, status, pay)
                                                     },
                                                     onDeleteOrder = { orderId -> viewModel.deleteOrder(orderId) },
+                                                    allCustomers = data.allCustomers,
+                                                    savedItems = data.savedItems,
+                                                    allRegularPrices = data.allRegularPrices,
+                                                    customerItemPresets = data.customerItemPresets,
+                                                    profitSettings = data.profitSettings,
                                                     modifier = Modifier.weight(1f)
                                                 )
 
@@ -969,6 +999,7 @@ private fun DailyOpsMainFeature(
     val savedCustomers = successData?.allCustomers.orEmpty()
     val savedItems = successData?.savedItems.orEmpty()
     val customerItemPresets = successData?.customerItemPresets.orEmpty()
+    val allRegularPrices = successData?.allRegularPrices.orEmpty()
     val collectorSuggestions = remember(
         userName,
         successData?.allOrders,
@@ -1001,7 +1032,10 @@ private fun DailyOpsMainFeature(
                 savedCustomers = savedCustomers,
                 savedItems = savedItems,
                 customerItemPresets = customerItemPresets,
+                allRegularPrices = allRegularPrices,
+                existingOrders = successData?.allOrders.orEmpty(),
                 collectorSuggestions = collectorSuggestions,
+                globalSellProfitPercent = successData?.profitSettings?.defaultSellProfitPercent ?: 0.0,
                 defaultDateKey = currentDateKey,
                 isSaving = isSaving,
                 saveError = saveError,
@@ -1009,10 +1043,18 @@ private fun DailyOpsMainFeature(
                     viewModel.clearSaveError()
                     activeEditor = null
                 },
-                onSaveItemToCatalog = { name, defaultSize, defaultBrandType, unit, unitPrice ->
-                    viewModel.saveItemToCatalog(name, defaultSize, defaultBrandType, unit, unitPrice)
+                onSaveItemToCatalog = { name, defaultSize, defaultBrandType, unit, unitPrice, defaultCostPrice, defaultProfitPercent ->
+                    viewModel.saveItemToCatalog(
+                        name = name,
+                        defaultSize = defaultSize,
+                        defaultBrandType = defaultBrandType,
+                        unit = unit,
+                        unitPrice = unitPrice,
+                        defaultCostPrice = defaultCostPrice,
+                        defaultProfitPercent = defaultProfitPercent
+                    )
                 },
-                onSaveCustomerItemPreset = { custName, custPhone, itemName, itemSize, brandType, unit, unitPrice ->
+                onSaveCustomerItemPreset = { custName, custPhone, itemName, itemSize, brandType, unit, unitPrice, costPrice, profitPercent ->
                     viewModel.saveCustomerItemPreset(
                         customerName = custName,
                         customerPhone = custPhone,
@@ -1020,21 +1062,31 @@ private fun DailyOpsMainFeature(
                         itemSize = itemSize,
                         brandType = brandType,
                         unit = unit,
-                        unitPrice = unitPrice
+                        unitPrice = unitPrice,
+                        costPrice = costPrice,
+                        profitPercent = profitPercent
                     )
                 },
-                onSave = { dateKey, customerId, customerName, customerPhone, items,
-                           totalAmount, paidAmount, deliveryAddress, estimatedDeliveryDate,
+                onSave = { targetExistingOrder, dateKey, customerId, customerName, customerPhone, items,
+                           subtotalAmount, vatPercent, vatAmount, taxPercent, taxAmount,
+                           totalAmount, totalCostAmount, profitPercent, paidAmount, deliveryAddress, estimatedDeliveryDate,
                            urgentDelivery, deliveryWithinDays, notes, status,
                            paymentStatus, collectedBy, saveCustomerToDirectory ->
                     viewModel.saveOrder(
-                        existingOrder = editor.existing,
+                        existingOrder = targetExistingOrder ?: editor.existing,
                         dateKey = dateKey,
                         customerId = customerId,
                         customerName = customerName,
                         customerPhone = customerPhone,
                         items = items,
+                        subtotalAmount = subtotalAmount,
+                        vatPercent = vatPercent,
+                        vatAmount = vatAmount,
+                        taxPercent = taxPercent,
+                        taxAmount = taxAmount,
                         totalAmount = totalAmount,
+                        totalCostAmount = totalCostAmount,
+                        profitPercent = profitPercent,
                         paidAmount = paidAmount,
                         deliveryAddress = deliveryAddress,
                         estimatedDeliveryDate = estimatedDeliveryDate,
@@ -1070,6 +1122,8 @@ private fun DailyOpsMainFeature(
                 activeDateKey = currentDateKey,
                 prevDueSummary = editor.existing?.let { successData?.customerPrevDueMap?.get(it.id) },
                 savedItems = savedItems,
+                customerItemPresets = customerItemPresets,
+                allRegularPrices = allRegularPrices,
                 dailyProductionPools = successData?.dailyProductionPools.orEmpty(),
                 defaultDateKey = currentDateKey,
                 isSaving = isSaving,
@@ -1147,6 +1201,8 @@ private fun DailyOpsMainFeature(
                 prefillUnit = editor.prefillUnit,
                 savedCustomers = savedCustomers,
                 savedItems = savedItems,
+                customerItemPresets = customerItemPresets,
+                allRegularPrices = allRegularPrices,
                 existingPools = successData?.dailyProductionPools.orEmpty(),
                 defaultDateKey = currentDateKey,
                 isSaving = isSaving,
@@ -1324,7 +1380,7 @@ private fun DailyOpsMainFeature(
                     viewModel.clearSaveError()
                     activeEditor = null
                 },
-                onSave = { name, businessType, phone, address, notes ->
+                onSave = { name, businessType, phone, address, notes, defaultProfitPercent ->
                     viewModel.saveCustomer(
                         existingCustomer = editor.existing,
                         name = name,
@@ -1332,6 +1388,7 @@ private fun DailyOpsMainFeature(
                         phone = phone,
                         address = address,
                         notes = notes,
+                        defaultProfitPercent = defaultProfitPercent,
                         onSaved = { activeEditor = null }
                     )
                 }
@@ -1385,7 +1442,7 @@ private fun DailyOpsMainFeature(
                     viewModel.clearSaveError()
                     activeEditor = null
                 },
-                onSave = { brandType, itemName, itemSize, itemColor, unit, unitPrice, notes ->
+                onSave = { brandType, itemName, itemSize, itemColor, unit, unitPrice, costPrice, profitPercent, notes ->
                     viewModel.saveRegularPrice(
                         existingPrice = editor.existing,
                         brandType = brandType,
@@ -1394,6 +1451,8 @@ private fun DailyOpsMainFeature(
                         itemColor = itemColor,
                         unit = unit,
                         unitPrice = unitPrice,
+                        costPrice = costPrice,
+                        profitPercent = profitPercent,
                         notes = notes,
                         onSaved = {
                             activePriceBrandTab = brandType
@@ -1411,6 +1470,74 @@ private fun DailyOpsMainFeature(
                             }
                             activeEditor = null
                         }
+                    )
+                }
+            )
+        }
+
+        is ActiveEditor.Expense -> {
+            ExpenseEditorSheet(
+                existingExpense = editor.existing,
+                defaultDateKey = currentDateKey,
+                isSaving = isSaving,
+                saveError = saveError,
+                onDismiss = {
+                    viewModel.clearSaveError()
+                    activeEditor = null
+                },
+                onSave = { dateKey, category, title, amount, paymentMethod, notes ->
+                    viewModel.saveExpense(
+                        existingExpense = editor.existing,
+                        dateKey = dateKey,
+                        category = category,
+                        title = title,
+                        amount = amount,
+                        paymentMethod = paymentMethod,
+                        notes = notes,
+                        onSaved = { activeEditor = null }
+                    )
+                },
+                onDelete = { expenseId ->
+                    viewModel.deleteExpense(
+                        expenseId = expenseId,
+                        onDeleted = { activeEditor = null }
+                    )
+                }
+            )
+        }
+
+        is ActiveEditor.GlobalProfitSettings -> {
+            val allTimeProfitStats = remember(successData) {
+                if (successData != null) {
+                    com.example.data.model.DashboardProfitCalculator.compute(
+                        allOrders = successData.allOrders,
+                        allDeliveries = successData.allDeliveries,
+                        allExpenses = successData.allExpenses,
+                        selectedDateKey = successData.selectedDateKey,
+                        allCustomers = successData.allCustomers,
+                        savedItems = successData.savedItems,
+                        regularPrices = successData.allRegularPrices,
+                        customerItemPresets = successData.customerItemPresets,
+                        profitSettings = successData.profitSettings
+                    ).allTime
+                } else {
+                    com.example.data.model.PeriodProfitStats()
+                }
+            }
+            com.example.ui.components.GlobalProfitPercentDialog(
+                currentPercent = successData?.profitSettings?.defaultSellProfitPercent ?: 0.0,
+                totalRevenueExclTax = allTimeProfitStats.revenueExclTax,
+                totalOperatingExpenses = allTimeProfitStats.totalOperatingExpenses,
+                isSaving = isSaving,
+                saveError = saveError,
+                onDismiss = {
+                    viewModel.clearSaveError()
+                    activeEditor = null
+                },
+                onSave = { percent ->
+                    viewModel.saveProfitSettings(
+                        defaultSellProfitPercent = percent,
+                        onSaved = { activeEditor = null }
                     )
                 }
             )

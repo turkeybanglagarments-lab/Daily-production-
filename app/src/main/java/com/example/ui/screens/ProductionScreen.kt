@@ -1017,6 +1017,15 @@ private fun ProductionBatchCard(
                                         color = TextIcePrimary
                                     )
                                 }
+                                if (line.excessProducedQty > 0.001) {
+                                    Text(
+                                        text = "Extra -> Daily Stock: +${DateKeyUtils.formatQty(line.excessProducedQty)} ${line.unit}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = PrestigeGold
+                                    )
+                                }
                             }
                             if (idx < batch.items.lastIndex) {
                                 HorizontalDivider(color = GlassNavyElevated.copy(alpha = 0.6f))
@@ -1054,6 +1063,15 @@ private fun ProductionBatchCard(
                             style = MaterialTheme.typography.labelSmall,
                             fontFamily = JetBrainsMonoFamily,
                             color = PrestigeGold
+                        )
+                    }
+                    if (batch.excessProducedQty > 0.001) {
+                        Text(
+                            text = "Extra -> Daily Stock: +${DateKeyUtils.formatQty(batch.excessProducedQty)} ${batch.unit}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            color = CyberPurple
                         )
                     }
                 }

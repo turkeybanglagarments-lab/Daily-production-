@@ -116,8 +116,10 @@ object ReportPdfGenerator {
 
         var pageNum = 1
         var rowIndex = 0
+        var lineOffset = 0
         val totalRows = doc.rows.size
         var totalsDrawn = false
+        val wrappedCache = HashMap<Int, List<List<String>>>()
 
         while (true) {
             val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNum).create()
@@ -172,44 +174,104 @@ object ReportPdfGenerator {
                 y += 28f
             }
 
-            // Rows loop with dynamic multi-line wrapping per cell
+            val maxContentY = PAGE_HEIGHT - MARGIN_BOTTOM - 8f
+            val freshPageBodyHeight = (PAGE_HEIGHT - MARGIN_BOTTOM - 8f) - (MARGIN_TOP + 36f + 10f + tableHeaderHeight)
+            var hasDrawnRowOnPage = false
+
+            // Rows loop with dynamic multi-line wrapping and safe multi-page slicing for large customer records
             while (rowIndex < totalRows) {
                 val row = doc.rows[rowIndex]
-                val wrappedCells = row.cells.mapIndexed { colIdx, cellVal ->
-                    val cw = colWidths.getOrElse(colIdx) { 60f }
-                    wrapLines(cellVal, rowTextPaint, (cw - 8f).coerceAtLeast(16f))
-                }
-                val maxLines = (wrappedCells.maxOfOrNull { it.size } ?: 1).coerceAtLeast(1)
-                val dynamicRowHeight = (maxLines * 11f + 8f).coerceAtLeast(rowHeight)
-
-                if (y + dynamicRowHeight + 16f > PAGE_HEIGHT - MARGIN_BOTTOM) {
-                    break
-                }
-
-                if (row.highlightWarning) {
-                    canvas.drawRect(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y + dynamicRowHeight, rowWarnPaint)
-                } else if (rowIndex % 2 == 1) {
-                    canvas.drawRect(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y + dynamicRowHeight, rowAltPaint)
-                }
-                canvas.drawLine(MARGIN_X, y + dynamicRowHeight, PAGE_WIDTH - MARGIN_X, y + dynamicRowHeight, gridPaint)
-
-                var cellX = MARGIN_X
-                wrappedCells.forEachIndexed { colIdx, lines ->
-                    if (colIdx < colWidths.size) {
-                        val cw = colWidths[colIdx]
-                        lines.forEachIndexed { lineIdx, lineStr ->
-                            canvas.drawText(
-                                lineStr,
-                                cellX + 4f,
-                                y + 12.5f + lineIdx * 11f,
-                                rowTextPaint
-                            )
-                        }
-                        cellX += cw
+                val wrappedCells = wrappedCache.getOrPut(rowIndex) {
+                    row.cells.mapIndexed { colIdx, cellVal ->
+                        val cw = colWidths.getOrElse(colIdx) { 60f }
+                        val paintForCol = if (colIdx == 0) rowBoldPaint else rowTextPaint
+                        wrapLines(cellVal, paintForCol, (cw - 8f).coerceAtLeast(16f))
                     }
                 }
-                y += dynamicRowHeight
-                rowIndex++
+                val maxLines = (wrappedCells.maxOfOrNull { it.size } ?: 1).coerceAtLeast(1)
+                val remainingLines = (maxLines - lineOffset).coerceAtLeast(1)
+                val remainingRowHeight = (remainingLines * 11f + 8f).coerceAtLeast(rowHeight)
+                val availableHeight = maxContentY - y
+
+                if (remainingRowHeight > availableHeight) {
+                    // If we already drew rows on this page and haven't started this row yet,
+                    // start a fresh page first so a normal customer card stays together.
+                    if (hasDrawnRowOnPage && lineOffset == 0 && remainingRowHeight <= freshPageBodyHeight) {
+                        break
+                    }
+                    val maxFitLines = ((availableHeight - 8f) / 11f).toInt()
+                    if (maxFitLines < 2) {
+                        if (hasDrawnRowOnPage) break
+                    }
+                    val linesToDraw = maxFitLines.coerceIn(1, remainingLines)
+                    val sliceHeight = (linesToDraw * 11f + 8f).coerceAtLeast(rowHeight)
+
+                    if (row.highlightWarning) {
+                        canvas.drawRect(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y + sliceHeight, rowWarnPaint)
+                    } else if (rowIndex % 2 == 1) {
+                        canvas.drawRect(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y + sliceHeight, rowAltPaint)
+                    }
+
+                    var cellX = MARGIN_X
+                    wrappedCells.forEachIndexed { colIdx, lines ->
+                        if (colIdx < colWidths.size) {
+                            val cw = colWidths[colIdx]
+                            val sliceEnd = (lineOffset + linesToDraw).coerceAtMost(lines.size)
+                            for (i in lineOffset until sliceEnd) {
+                                val drawIdx = i - lineOffset
+                                val paint = if (colIdx == 0 && i == 0) rowBoldPaint else rowTextPaint
+                                canvas.drawText(
+                                    lines[i],
+                                    cellX + 4f,
+                                    y + 12.5f + drawIdx * 11f,
+                                    paint
+                                )
+                            }
+                            cellX += cw
+                        }
+                    }
+
+                    lineOffset += linesToDraw
+                    y += sliceHeight
+                    hasDrawnRowOnPage = true
+
+                    if (lineOffset >= maxLines) {
+                        canvas.drawLine(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y, gridPaint)
+                        rowIndex++
+                        lineOffset = 0
+                    } else {
+                        break
+                    }
+                } else {
+                    if (row.highlightWarning) {
+                        canvas.drawRect(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y + remainingRowHeight, rowWarnPaint)
+                    } else if (rowIndex % 2 == 1) {
+                        canvas.drawRect(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y + remainingRowHeight, rowAltPaint)
+                    }
+                    canvas.drawLine(MARGIN_X, y + remainingRowHeight, PAGE_WIDTH - MARGIN_X, y + remainingRowHeight, gridPaint)
+
+                    var cellX = MARGIN_X
+                    wrappedCells.forEachIndexed { colIdx, lines ->
+                        if (colIdx < colWidths.size) {
+                            val cw = colWidths[colIdx]
+                            for (i in lineOffset until lines.size) {
+                                val drawIdx = i - lineOffset
+                                val paint = if (colIdx == 0 && i == 0) rowBoldPaint else rowTextPaint
+                                canvas.drawText(
+                                    lines[i],
+                                    cellX + 4f,
+                                    y + 12.5f + drawIdx * 11f,
+                                    paint
+                                )
+                            }
+                            cellX += cw
+                        }
+                    }
+                    y += remainingRowHeight
+                    rowIndex++
+                    lineOffset = 0
+                    hasDrawnRowOnPage = true
+                }
             }
 
             // Totals Row if all rows are drawn and there's room
@@ -236,7 +298,7 @@ object ReportPdfGenerator {
             pdf.finishPage(page)
 
             if (rowIndex >= totalRows && totalsDrawn) break
-            if (pageNum >= 40) break
+            if (pageNum >= 100) break
             pageNum++
         }
 
@@ -473,6 +535,14 @@ object ReportExcelGenerator {
 </styleSheet>"""
 }
 
+data class ReportDownloadOutcome(
+    val sourceFile: File,
+    val savedUri: Uri?,
+    val mimeType: String,
+    val format: ReportExportFormat,
+    val message: String
+)
+
 object ReportShareAndSaveHelper {
 
     fun getFileUri(context: Context, file: File): Uri {
@@ -491,21 +561,20 @@ object ReportShareAndSaveHelper {
     }
 
     /**
-     * Zero-permission download using MediaStore.Downloads on API 29+
-     * and SAF CreateDocument callback on API 24-28.
+     * Zero-permission download that saves locally without jumping straight into File Manager,
+     * returning the saved URI and source file so the UI can immediately offer an "Open" button.
      */
     fun downloadReport(
         context: Context,
         sourceFile: File,
-        mimeType: String,
-        onRequireSafPicker: (sourceFile: File, mimeType: String) -> Unit
-    ): Result<String> {
+        format: ReportExportFormat
+    ): Result<ReportDownloadOutcome> {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             runCatching {
                 val resolver = context.contentResolver
                 val values = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, sourceFile.name)
-                    put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                    put(MediaStore.Downloads.MIME_TYPE, format.mimeType)
                     put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/DailyOps")
                     put(MediaStore.Downloads.IS_PENDING, 1)
                 }
@@ -520,11 +589,53 @@ object ReportShareAndSaveHelper {
                 values.clear()
                 values.put(MediaStore.Downloads.IS_PENDING, 0)
                 resolver.update(uri, values, null, null)
-                "Saved to Downloads/DailyOps/${sourceFile.name}"
+                ReportDownloadOutcome(
+                    sourceFile = sourceFile,
+                    savedUri = uri,
+                    mimeType = format.mimeType,
+                    format = format,
+                    message = "Downloaded to Downloads/DailyOps/${sourceFile.name}"
+                )
             }
         } else {
-            onRequireSafPicker(sourceFile, mimeType)
-            Result.success("Choose save location for ${sourceFile.name}")
+            runCatching {
+                val baseDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                    ?: context.filesDir
+                val targetDir = File(baseDir, "DailyOps").apply { mkdirs() }
+                val destFile = File(targetDir, sourceFile.name)
+                FileInputStream(sourceFile).use { input ->
+                    FileOutputStream(destFile).use { out ->
+                        input.copyTo(out)
+                    }
+                }
+                ReportDownloadOutcome(
+                    sourceFile = sourceFile,
+                    savedUri = getFileUri(context, sourceFile),
+                    mimeType = format.mimeType,
+                    format = format,
+                    message = "Downloaded ${sourceFile.name}"
+                )
+            }
+        }
+    }
+
+    fun openExternalFile(
+        context: Context,
+        file: File,
+        savedUri: Uri?,
+        mimeType: String
+    ): Result<Unit> {
+        return runCatching {
+            val providerUri = runCatching { getFileUri(context, file) }.getOrNull() ?: savedUri
+                ?: error("File URI unavailable")
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(providerUri, mimeType)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val chooser = Intent.createChooser(viewIntent, "Open ${file.name}").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooser)
         }
     }
 

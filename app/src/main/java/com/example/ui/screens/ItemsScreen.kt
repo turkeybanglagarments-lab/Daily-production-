@@ -135,11 +135,25 @@ fun ItemsScreen(
         else dashboard.allDeliveries.filter { it.dateKey == customDateKey }
     }
 
-    val allScopedItems = remember(scopedOrders, scopedProductions, scopedDeliveries) {
+    val allScopedItems = remember(
+        scopedOrders,
+        scopedProductions,
+        scopedDeliveries,
+        dashboard.allCustomers,
+        dashboard.savedItems,
+        dashboard.allRegularPrices,
+        dashboard.customerItemPresets,
+        dashboard.profitSettings
+    ) {
         ReportDataBuilder.collectItemOptions(
             allOrders = scopedOrders,
             allProductions = scopedProductions,
-            allDeliveries = scopedDeliveries
+            allDeliveries = scopedDeliveries,
+            allCustomers = dashboard.allCustomers,
+            savedItems = dashboard.savedItems,
+            allRegularPrices = dashboard.allRegularPrices,
+            customerItemPresets = dashboard.customerItemPresets,
+            profitSettings = dashboard.profitSettings
         )
     }
 
@@ -208,6 +222,9 @@ fun ItemsScreen(
     val aggregateDueTaka = remember(displayedItems) { displayedItems.sumOf { it.dueAmount } }
     val aggregateCompanyCourier = remember(displayedItems) { displayedItems.sumOf { it.companyCourierCharge } }
     val aggregateNetBalance = remember(displayedItems) { displayedItems.sumOf { it.netAccountBalance } }
+    val aggregateCost = remember(displayedItems) { displayedItems.sumOf { it.totalCostAmount } }
+    val aggregateGrossProfit = remember(displayedItems) { displayedItems.sumOf { it.grossProfitAmount } }
+    val aggregateNetProfit = remember(displayedItems) { displayedItems.sumOf { it.netProfitAfterCourier } }
 
     Column(
         modifier = modifier
@@ -395,6 +412,32 @@ fun ItemsScreen(
                                 accent = if (aggregateDueTaka > 0.01) NeonRose else NeonEmerald,
                                 modifier = Modifier.weight(1f)
                             )
+                        }
+
+                        if (aggregateCost > 0.01 || aggregateGrossProfit != 0.0 || aggregateNetProfit != 0.0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                SummaryMetricPill(
+                                    label = "Item Cost",
+                                    value = DateKeyUtils.formatCurrency(aggregateCost),
+                                    accent = PrestigeGold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                SummaryMetricPill(
+                                    label = "Gross Profit",
+                                    value = DateKeyUtils.formatCurrency(aggregateGrossProfit),
+                                    accent = if (aggregateGrossProfit >= 0.0) NeonEmerald else NeonRose,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                SummaryMetricPill(
+                                    label = "Net Profit",
+                                    value = DateKeyUtils.formatCurrency(aggregateNetProfit),
+                                    accent = if (aggregateNetProfit >= 0.0) NeonCyan else NeonRose,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                         }
 
                         if (aggregateCompanyCourier > 0.01) {
@@ -811,6 +854,43 @@ private fun ItemDetailSummaryCard(
                             color = if (hasPayDue) NeonRose else NeonEmerald,
                             modifier = Modifier.weight(1f)
                         )
+                    }
+
+                    if (item.hasProfitData) {
+                        HorizontalDivider(color = GlassNavyElevated.copy(alpha = 0.7f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val leftLabel = buildString {
+                                if (item.totalCostAmount > 0.01) {
+                                    append("Cost: ${DateKeyUtils.formatCurrency(item.totalCostAmount)}")
+                                }
+                                if (item.percentBasedGrossProfit > 0.009) {
+                                    if (isNotEmpty()) append(" • ")
+                                    append("Sell %: +${DateKeyUtils.formatCurrency(item.percentBasedGrossProfit)}")
+                                }
+                                if (isNotEmpty()) append(" • ")
+                                append("Gross: ${DateKeyUtils.formatCurrency(item.grossProfitAmount)}")
+                            }
+                            Text(
+                                text = leftLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = PrestigeGold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Profit: ${DateKeyUtils.formatCurrency(item.netProfitAfterCourier)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = if (item.netProfitAfterCourier >= 0.0) NeonEmerald else NeonRose
+                            )
+                        }
                     }
 
                     if (item.companyCourierCharge > 0.01 || item.customerCourierCharge > 0.01) {

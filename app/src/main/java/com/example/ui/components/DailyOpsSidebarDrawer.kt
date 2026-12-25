@@ -115,6 +115,7 @@ fun DailyOpsSidebarContent(
     onAddProduction: () -> Unit,
     onAddDailyProduction: () -> Unit = {},
     onAddCustomer: () -> Unit,
+    onAddExpense: () -> Unit = {},
     onAddRegularPrice: (brandType: String) -> Unit,
     onOpenNotifications: () -> Unit,
     onToggleAllDates: () -> Unit,
@@ -312,6 +313,14 @@ fun DailyOpsSidebarContent(
                 accent = PrestigeGold,
                 onClick = onAddCustomer,
                 testTag = "drawer_action_add_customer"
+            )
+            SidebarMenuItem(
+                label = "+ New Daily Expense",
+                icon = Icons.Outlined.Payments,
+                selected = false,
+                accent = NeonRose,
+                onClick = onAddExpense,
+                testTag = "drawer_action_add_expense"
             )
             SidebarMenuItem(
                 label = "+ Add Branded Price",

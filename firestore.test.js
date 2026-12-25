@@ -115,6 +115,11 @@ function validOrderPayload(uid, overrides = {}) {
     quantity: 25,
     unit: "box",
     unitPrice: 120,
+    subtotalAmount: 3000,
+    vatPercent: 0,
+    vatAmount: 0,
+    taxPercent: 0,
+    taxAmount: 0,
     totalAmount: 3000,
     paidAmount: 1000,
     deliveryAddress: "House 12, Road 4, Banani",
@@ -250,6 +255,22 @@ function validDailyProductionPayload(uid, overrides = {}) {
   };
 }
 
+function validExpensePayload(uid, overrides = {}) {
+  const now = new Date(Date.now() - 2000);
+  return {
+    userId: uid,
+    dateKey: "2026-12-24",
+    category: "Raw Material",
+    title: "Kraft Paper Purchase",
+    amount: 4500,
+    paymentMethod: "Cash",
+    notes: "100 kg roll",
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
 before(async () => {
   const rules = fs.readFileSync("./firestore.rules", "utf8");
   testEnv = await initializeTestEnvironment({
@@ -284,6 +305,7 @@ test("Unauthenticated access is denied across customers, items, customerItemPric
   await assertFails(unauthDb.collection(`users/${ALICE_UID}/productions`).get());
   await assertFails(unauthDb.collection(`users/${ALICE_UID}/dailyProductions`).get());
   await assertFails(unauthDb.collection(`users/${ALICE_UID}/deliveries`).get());
+  await assertFails(unauthDb.collection(`users/${ALICE_UID}/expenses`).get());
   await assertFails(
     unauthDb.doc(`users/${ALICE_UID}/customers/cust_1`).set(validCustomerPayload(ALICE_UID))
   );
@@ -298,6 +320,9 @@ test("Unauthenticated access is denied across customers, items, customerItemPric
   );
   await assertFails(
     unauthDb.doc(`users/${ALICE_UID}/orders/order_1`).set(validOrderPayload(ALICE_UID))
+  );
+  await assertFails(
+    unauthDb.doc(`users/${ALICE_UID}/expenses/exp_1`).set(validExpensePayload(ALICE_UID))
   );
 });
 
@@ -595,7 +620,7 @@ test("Owner customer & multi-item order CRUD: valid Kotlin-aligned payloads succ
     )
   );
 
-  // Full order update with new estimatedDeliveryDate, urgentDelivery, and deliveryWithinDays succeeds
+  // Full order update with VAT, Tax, estimatedDeliveryDate, urgentDelivery, and deliveryWithinDays succeeds
   await assertSucceeds(
     orderRef.update({
       dateKey: "2026-12-18",
@@ -607,7 +632,12 @@ test("Owner customer & multi-item order CRUD: valid Kotlin-aligned payloads succ
       quantity: 25,
       unit: "box",
       unitPrice: 120,
-      totalAmount: 3000,
+      subtotalAmount: 3000,
+      vatPercent: 15,
+      vatAmount: 450,
+      taxPercent: 5,
+      taxAmount: 150,
+      totalAmount: 3600,
       paidAmount: 1500,
       deliveryAddress: "House 12, Road 4, Banani",
       estimatedDeliveryDate: "2026-12-25",
@@ -618,6 +648,18 @@ test("Owner customer & multi-item order CRUD: valid Kotlin-aligned payloads succ
       paymentStatus: "PARTIAL",
       updatedAt: new Date(Date.now() - 400),
     })
+  );
+
+  // Invalid VAT / Tax bounds rejected
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/orders/order_bad_vat`).set(
+      validOrderPayload(ALICE_UID, { vatPercent: 150 })
+    )
+  );
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/orders/order_bad_tax`).set(
+      validOrderPayload(ALICE_UID, { taxAmount: -25 })
+    )
   );
 
   // Ghost field / @DocumentId `id` field rejected
@@ -990,3 +1032,220 @@ test("Daily Production: Branded requires customerName, Non Branded allows pool e
 
   await assertSucceeds(nonBrandedRef.delete());
 });
+
+test("DailyExpense CRUD, cross-user isolation, and Cost Price fields on items, presets, regularPrices, and orders", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  // Expense create, list, update, delete
+  const expRef = aliceDb.doc(`users/${ALICE_UID}/expenses/exp_1`);
+  await assertSucceeds(expRef.set(validExpensePayload(ALICE_UID)));
+  await assertSucceeds(aliceDb.collection(`users/${ALICE_UID}/expenses`).get());
+  await assertSucceeds(
+    expRef.update({
+      dateKey: "2026-12-25",
+      category: "Transport",
+      title: "Van Fuel & Toll",
+      amount: 1200,
+      paymentMethod: "bKash",
+      notes: "Night delivery",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Negative/zero expense amount & bad dateKey & missing title rejected
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/expenses/exp_zero`).set(validExpensePayload(ALICE_UID, { amount: 0 }))
+  );
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/expenses/exp_neg`).set(validExpensePayload(ALICE_UID, { amount: -100 }))
+  );
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/expenses/exp_bad_date`).set(validExpensePayload(ALICE_UID, { dateKey: "24-12-2026" }))
+  );
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/expenses/exp_no_title`).set(validExpensePayload(ALICE_UID, { title: "" }))
+  );
+
+  // Cross-user isolation on expenses
+  await assertFails(bobDb.collection(`users/${ALICE_UID}/expenses`).get());
+  await assertFails(bobDb.doc(`users/${ALICE_UID}/expenses/exp_1`).get());
+  await assertFails(
+    bobDb.doc(`users/${ALICE_UID}/expenses/exp_1`).update({ amount: 10, updatedAt: new Date(Date.now() - 200) })
+  );
+  await assertFails(bobDb.doc(`users/${ALICE_UID}/expenses/exp_1`).delete());
+  await assertSucceeds(expRef.delete());
+
+  // Cost price fields on SavedItem, CustomerItemPreset, RegularPriceItem, and CustomerOrder
+  await assertSucceeds(
+    aliceDb.doc(`users/${ALICE_UID}/items/item_cost_1`).set(validSavedItemPayload(ALICE_UID, { defaultCostPrice: 80 }))
+  );
+  await assertSucceeds(
+    aliceDb.doc(`users/${ALICE_UID}/customerItemPrices/cip_cost_1`).set(validCustomerItemPresetPayload(ALICE_UID, { costPrice: 82 }))
+  );
+  await assertSucceeds(
+    aliceDb.doc(`users/${ALICE_UID}/regularPrices/rp_cost_1`).set(validRegularPricePayload(ALICE_UID, { costPrice: 85 }))
+  );
+  await assertSucceeds(
+    aliceDb.doc(`users/${ALICE_UID}/orders/order_cost_1`).set(
+      validOrderPayload(ALICE_UID, {
+        totalCostAmount: 1950,
+        items: [
+          {
+            itemName: "Artisan Bakery Box",
+            itemSize: "12x12",
+            brandType: "Branded",
+            quantity: 20,
+            unit: "box",
+            unitPrice: 120,
+            costPrice: 80,
+            lineTotal: 2400,
+          },
+          {
+            itemName: "Butter Loaf",
+            itemSize: "500g",
+            brandType: "Non Branded",
+            quantity: 5,
+            unit: "pcs",
+            unitPrice: 120,
+            costPrice: 70,
+            lineTotal: 600,
+          },
+        ],
+      })
+    )
+  );
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/orders/order_bad_cost`).set(validOrderPayload(ALICE_UID, { totalCostAmount: -50 }))
+  );
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/regularPrices/rp_bad_cost`).set(validRegularPricePayload(ALICE_UID, { costPrice: -1 }))
+  );
+});
+
+test("ProfitSettings (profitConfig) & percentage-based profit fields across customers, items, presets, regularPrices, and orders", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const now = new Date(Date.now() - 2000);
+
+  const settingsRef = aliceDb.doc(`users/${ALICE_UID}/settings/profitConfig`);
+  await assertSucceeds(
+    settingsRef.set({
+      userId: ALICE_UID,
+      defaultSellProfitPercent: 18.5,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(settingsRef.get());
+  await assertSucceeds(
+    settingsRef.update({
+      defaultSellProfitPercent: 22,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Invalid settings ID, out-of-range %, cross-user, and unauthenticated rejected
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/settings/otherConfig`).set({
+      userId: ALICE_UID,
+      defaultSellProfitPercent: 20,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    settingsRef.update({
+      defaultSellProfitPercent: 120,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertFails(
+    settingsRef.update({
+      defaultSellProfitPercent: -5,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertFails(bobDb.doc(`users/${ALICE_UID}/settings/profitConfig`).get());
+  await assertFails(
+    bobDb.doc(`users/${ALICE_UID}/settings/profitConfig`).update({
+      defaultSellProfitPercent: 10,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+  await assertFails(unauthDb.doc(`users/${ALICE_UID}/settings/profitConfig`).get());
+
+  // Valid customer, item, preset, regularPrice, and order percentage profit fields succeed
+  await assertSucceeds(
+    aliceDb.doc(`users/${ALICE_UID}/customers/cust_pct_1`).set(
+      validCustomerPayload(ALICE_UID, { defaultProfitPercent: 15 })
+    )
+  );
+  await assertSucceeds(
+    aliceDb.doc(`users/${ALICE_UID}/items/item_pct_1`).set(
+      validSavedItemPayload(ALICE_UID, { defaultProfitPercent: 25 })
+    )
+  );
+  await assertSucceeds(
+    aliceDb.doc(`users/${ALICE_UID}/customerItemPrices/cip_pct_1`).set(
+      validCustomerItemPresetPayload(ALICE_UID, { profitPercent: 12.5 })
+    )
+  );
+  await assertSucceeds(
+    aliceDb.doc(`users/${ALICE_UID}/regularPrices/rp_pct_1`).set(
+      validRegularPricePayload(ALICE_UID, { profitPercent: 30 })
+    )
+  );
+  await assertSucceeds(
+    aliceDb.doc(`users/${ALICE_UID}/orders/order_pct_1`).set(
+      validOrderPayload(ALICE_UID, {
+        profitPercent: 20,
+        items: [
+          {
+            itemName: "Artisan Bakery Box",
+            itemSize: "12x12",
+            brandType: "Branded",
+            quantity: 10,
+            unit: "box",
+            unitPrice: 120,
+            costPrice: 0,
+            profitPercent: 25,
+            lineTotal: 1200,
+          },
+        ],
+      })
+    )
+  );
+
+  // Out-of-bounds percentage (>100 or <0) rejected across entities
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/customers/cust_pct_bad`).set(
+      validCustomerPayload(ALICE_UID, { defaultProfitPercent: 105 })
+    )
+  );
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/orders/order_pct_bad`).set(
+      validOrderPayload(ALICE_UID, { profitPercent: -1 })
+    )
+  );
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/orders/order_line_pct_bad`).set(
+      validOrderPayload(ALICE_UID, {
+        items: [
+          {
+            itemName: "Artisan Bakery Box",
+            itemSize: "12x12",
+            brandType: "Branded",
+            quantity: 10,
+            unit: "box",
+            unitPrice: 120,
+            profitPercent: 150,
+            lineTotal: 1200,
+          },
+        ],
+      })
+    )
+  );
+});
+

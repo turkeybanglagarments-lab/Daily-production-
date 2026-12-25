@@ -8,14 +8,18 @@ import com.example.data.model.CustomerIdentityUtils
 import com.example.data.model.CustomerItemPreset
 import com.example.data.model.CustomerOrder
 import com.example.data.model.CustomerProfile
+import com.example.data.model.DailyExpense
 import com.example.data.model.DailyProductionConsumption
 import com.example.data.model.DailyProductionLog
 import com.example.data.model.DailyProductionPoolCalculator
 import com.example.data.model.DateKeyUtils
+import com.example.data.model.ExpenseCategory
 import com.example.data.model.DeliveryLineItem
 import com.example.data.model.DeliveryMedia
 import com.example.data.model.DeliveryRecord
 import com.example.data.model.DeliveryStatus
+import com.example.data.model.ExcessProductionCarryoverCalculator
+import com.example.data.model.ExcessProductionEntry
 import com.example.data.model.ItemCatalogUtils
 import com.example.data.model.OrderLineItem
 import com.example.data.model.OrderStatus
@@ -25,6 +29,7 @@ import com.example.data.model.ProductionBatch
 import com.example.data.model.ProductionLineItem
 import com.example.data.model.ProductionRunEntry
 import com.example.data.model.ProductionStatus
+import com.example.data.model.ProfitSettings
 import com.example.data.model.RegularPriceItem
 import com.example.data.model.SavedItem
 import com.google.android.gms.tasks.Task
@@ -374,6 +379,194 @@ class DailyOpsRepository(
         )
     }
 
+    fun observeExpenses(userId: String): Flow<List<DailyExpense>> = flow {
+        val uid = requireMatchingUser(userId)
+        val path = "users/$uid/expenses"
+        emitAll(
+            db.collection("users").document(uid).collection("expenses")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        DailyExpense::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedWith(
+                        compareByDescending<DailyExpense> { it.dateKey }
+                            .thenByDescending { it.updatedAt?.seconds ?: it.createdAt?.seconds ?: 0L }
+                            .thenByDescending { it.amount }
+                    )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeProfitSettings(userId: String): Flow<ProfitSettings> = flow {
+        val uid = requireMatchingUser(userId)
+        val docRef = db.collection("users").document(uid).collection("settings").document("profitConfig")
+        val path = docRef.path
+        emitAll(
+            docRef.snapshots()
+                .map { snapshot ->
+                    if (snapshot.exists()) {
+                        snapshot.toObject(
+                            ProfitSettings::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        ) ?: ProfitSettings(userId = uid)
+                    } else {
+                        ProfitSettings(userId = uid)
+                    }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.GET, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    // --- Profit Settings & Daily Operating Expenses CRUD ---
+
+    suspend fun saveExpense(
+        userId: String,
+        existingExpenseId: String?,
+        dateKey: String,
+        category: String,
+        title: String,
+        amount: Double,
+        paymentMethod: String,
+        notes: String,
+        onDelayedFailure: ((Throwable) -> Unit)? = null
+    ): Result<Boolean> {
+        var docPath = "users/$userId/expenses"
+        return try {
+            val uid = requireMatchingUser(userId)
+            val normalizedDateKey = validateDateKey(dateKey)
+            val cleanCategory = ExpenseCategory.fromRaw(category).label.take(40)
+            val cleanTitle = title.trim().replace(Regex("\\s+"), " ").take(100)
+            require(cleanTitle.isNotEmpty()) { "Expense title is required." }
+            require(amount.isFinite() && amount > 0.0 && amount <= 100_000_000.0) {
+                "Expense amount must be greater than 0."
+            }
+            val cleanMethod = paymentMethod.trim().ifBlank { "Cash" }.take(40)
+            val cleanNotes = notes.trim().take(300)
+
+            val col = db.collection("users").document(uid).collection("expenses")
+            val synced = if (existingExpenseId.isNullOrBlank()) {
+                val docRef = col.document()
+                docPath = docRef.path
+                docRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "dateKey" to normalizedDateKey,
+                        "category" to cleanCategory,
+                        "title" to cleanTitle,
+                        "amount" to amount,
+                        "paymentMethod" to cleanMethod,
+                        "notes" to cleanNotes,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).awaitWrite(OperationType.CREATE, docPath, onDelayedFailure)
+            } else {
+                val docRef = col.document(existingExpenseId)
+                docPath = docRef.path
+                docRef.update(
+                    mapOf(
+                        "dateKey" to normalizedDateKey,
+                        "category" to cleanCategory,
+                        "title" to cleanTitle,
+                        "amount" to amount,
+                        "paymentMethod" to cleanMethod,
+                        "notes" to cleanNotes,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).awaitWrite(OperationType.UPDATE, docPath, onDelayedFailure)
+            }
+            Result.success(synced)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(
+                e,
+                if (existingExpenseId.isNullOrBlank()) OperationType.CREATE else OperationType.UPDATE,
+                docPath
+            )
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteExpense(userId: String, expenseId: String): Result<Unit> {
+        var docPath = "users/$userId/expenses/$expenseId"
+        return try {
+            val uid = requireMatchingUser(userId)
+            require(expenseId.isNotBlank()) { "Expense ID is required." }
+            val docRef = db.collection("users").document(uid).collection("expenses").document(expenseId)
+            docPath = docRef.path
+            docRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveProfitSettings(
+        userId: String,
+        defaultSellProfitPercent: Double,
+        onDelayedFailure: ((Throwable) -> Unit)? = null
+    ): Result<Boolean> {
+        var docPath = "users/$userId/settings/profitConfig"
+        return try {
+            val uid = requireMatchingUser(userId)
+            require(defaultSellProfitPercent.isFinite() && defaultSellProfitPercent in 0.0..100.0) {
+                "Sell profit percentage must be between 0% and 100%."
+            }
+            val docRef = db.collection("users").document(uid).collection("settings").document("profitConfig")
+            docPath = docRef.path
+            val existingDoc = getDocumentSafe(docRef)
+            val synced = if (existingDoc != null && existingDoc.exists()) {
+                docRef.update(
+                    mapOf(
+                        "defaultSellProfitPercent" to defaultSellProfitPercent,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).awaitWrite(OperationType.UPDATE, docPath, onDelayedFailure)
+            } else {
+                docRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "defaultSellProfitPercent" to defaultSellProfitPercent,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).awaitWrite(OperationType.CREATE, docPath, onDelayedFailure)
+            }
+            Result.success(synced)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
     // --- Saved Customers CRUD ---
 
     suspend fun saveCustomer(
@@ -384,6 +577,7 @@ class DailyOpsRepository(
         phone: String,
         address: String,
         notes: String,
+        defaultProfitPercent: Double = 0.0,
         onDelayedFailure: ((Throwable) -> Unit)? = null
     ): Result<String> {
         var docPath = "users/$userId/customers"
@@ -394,6 +588,9 @@ class DailyOpsRepository(
             val cleanPhone = phone.trim().take(30)
             val cleanAddress = address.trim().take(200)
             val cleanNotes = notes.trim().take(300)
+            require(defaultProfitPercent.isFinite() && defaultProfitPercent in 0.0..100.0) {
+                "Customer profit percentage must be between 0% and 100%."
+            }
 
             require(cleanName.isNotEmpty()) { "Customer name is required." }
 
@@ -409,6 +606,7 @@ class DailyOpsRepository(
                         "phone" to cleanPhone,
                         "address" to cleanAddress,
                         "notes" to cleanNotes,
+                        "defaultProfitPercent" to defaultProfitPercent,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -424,6 +622,7 @@ class DailyOpsRepository(
                         "phone" to cleanPhone,
                         "address" to cleanAddress,
                         "notes" to cleanNotes,
+                        "defaultProfitPercent" to defaultProfitPercent,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).awaitWrite(OperationType.UPDATE, docPath, onDelayedFailure)
@@ -465,7 +664,9 @@ class DailyOpsRepository(
         val defaultSize: String,
         val defaultBrandType: String,
         val unit: String,
-        val unitPrice: Double
+        val unitPrice: Double,
+        val defaultCostPrice: Double = 0.0,
+        val defaultProfitPercent: Double = 0.0
     )
 
     private suspend fun upsertSavedItemsInBatch(
@@ -481,9 +682,21 @@ class DailyOpsRepository(
                 val cleanSize = ItemCatalogUtils.normalizeItemSize(entry.defaultSize)
                 val cleanBrandType = ItemCatalogUtils.normalizeBrandType(entry.defaultBrandType)
                 val cleanUnit = entry.unit.trim().ifBlank { "pcs" }.take(20)
-                val cleanPrice = entry.unitPrice.coerceIn(0.0, 10_000_000.0)
+                val cleanPrice = entry.unitPrice.takeIf { it.isFinite() }?.coerceIn(0.0, 10_000_000.0) ?: 0.0
+                val cleanCost = entry.defaultCostPrice.takeIf { it.isFinite() }?.coerceIn(0.0, 10_000_000.0) ?: 0.0
+                val cleanProfitPct = entry.defaultProfitPercent.takeIf { it.isFinite() }?.coerceIn(0.0, 100.0) ?: 0.0
                 val docId = ItemCatalogUtils.catalogDocId(cleanName)
-                deduped[docId] = CatalogItemDraft(cleanName, cleanSize, cleanBrandType, cleanUnit, cleanPrice)
+                val prevCost = deduped[docId]?.defaultCostPrice ?: 0.0
+                val prevProfitPct = deduped[docId]?.defaultProfitPercent ?: 0.0
+                deduped[docId] = CatalogItemDraft(
+                    name = cleanName,
+                    defaultSize = cleanSize,
+                    defaultBrandType = cleanBrandType,
+                    unit = cleanUnit,
+                    unitPrice = cleanPrice,
+                    defaultCostPrice = if (cleanCost > 0.0) cleanCost else prevCost,
+                    defaultProfitPercent = if (cleanProfitPct > 0.0) cleanProfitPct else prevProfitPct
+                )
             }
         }
         val itemsCol = userDoc.collection("items")
@@ -504,6 +717,12 @@ class DailyOpsRepository(
                 if (itemDraft.defaultBrandType.isNotEmpty()) {
                     updateFields["defaultBrandType"] = itemDraft.defaultBrandType
                 }
+                if (itemDraft.defaultCostPrice > 0.0) {
+                    updateFields["defaultCostPrice"] = itemDraft.defaultCostPrice
+                }
+                if (itemDraft.defaultProfitPercent > 0.0) {
+                    updateFields["defaultProfitPercent"] = itemDraft.defaultProfitPercent
+                }
                 batch.update(itemRef, updateFields)
             } else {
                 batch.set(
@@ -516,6 +735,8 @@ class DailyOpsRepository(
                         "defaultBrandType" to itemDraft.defaultBrandType,
                         "unit" to itemDraft.unit,
                         "unitPrice" to itemDraft.unitPrice,
+                        "defaultCostPrice" to itemDraft.defaultCostPrice,
+                        "defaultProfitPercent" to itemDraft.defaultProfitPercent,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -540,12 +761,19 @@ class DailyOpsRepository(
         items.forEach { line ->
             val cleanItem = ItemCatalogUtils.normalizeItemName(line.itemName)
             if (cleanItem.isNotEmpty()) {
-                deduped[cleanItem.lowercase()] = line.copy(
+                val iLower = cleanItem.lowercase()
+                val cleanCost = line.costPrice.takeIf { it.isFinite() }?.coerceIn(0.0, 10_000_000.0) ?: 0.0
+                val cleanProfitPct = line.profitPercent.takeIf { it.isFinite() }?.coerceIn(0.0, 100.0) ?: 0.0
+                val prevCost = deduped[iLower]?.costPrice ?: 0.0
+                val prevProfitPct = deduped[iLower]?.profitPercent ?: 0.0
+                deduped[iLower] = line.copy(
                     itemName = cleanItem,
                     itemSize = ItemCatalogUtils.normalizeItemSize(line.itemSize),
                     brandType = ItemCatalogUtils.normalizeBrandType(line.brandType),
                     unit = line.unit.trim().ifBlank { "pcs" }.take(20),
-                    unitPrice = line.unitPrice.coerceIn(0.0, 10_000_000.0)
+                    unitPrice = line.unitPrice.takeIf { it.isFinite() }?.coerceIn(0.0, 10_000_000.0) ?: 0.0,
+                    costPrice = if (cleanCost > 0.0) cleanCost else prevCost,
+                    profitPercent = if (cleanProfitPct > 0.0) cleanProfitPct else prevProfitPct
                 )
             }
         }
@@ -556,20 +784,24 @@ class DailyOpsRepository(
             val docRef = presetsCol.document(docId)
             val existingDoc = getDocumentSafe(docRef)
             if (existingDoc != null && existingDoc.exists()) {
-                batch.update(
-                    docRef,
-                    mapOf(
-                        "customerKey" to customerKey,
-                        "customerName" to cleanCustomerName,
-                        "itemName" to line.itemName,
-                        "itemNameLower" to line.itemName.lowercase(),
-                        "itemSize" to line.itemSize,
-                        "brandType" to line.brandType,
-                        "unit" to line.unit,
-                        "unitPrice" to line.unitPrice,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
+                val updateFields = mutableMapOf<String, Any>(
+                    "customerKey" to customerKey,
+                    "customerName" to cleanCustomerName,
+                    "itemName" to line.itemName,
+                    "itemNameLower" to line.itemName.lowercase(),
+                    "itemSize" to line.itemSize,
+                    "brandType" to line.brandType,
+                    "unit" to line.unit,
+                    "unitPrice" to line.unitPrice,
+                    "updatedAt" to FieldValue.serverTimestamp()
                 )
+                if (line.costPrice > 0.0) {
+                    updateFields["costPrice"] = line.costPrice
+                }
+                if (line.profitPercent > 0.0) {
+                    updateFields["profitPercent"] = line.profitPercent
+                }
+                batch.update(docRef, updateFields)
             } else {
                 batch.set(
                     docRef,
@@ -583,6 +815,8 @@ class DailyOpsRepository(
                         "brandType" to line.brandType,
                         "unit" to line.unit,
                         "unitPrice" to line.unitPrice,
+                        "costPrice" to line.costPrice,
+                        "profitPercent" to line.profitPercent,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -598,6 +832,8 @@ class DailyOpsRepository(
         defaultBrandType: String = "",
         unit: String,
         unitPrice: Double,
+        defaultCostPrice: Double = 0.0,
+        defaultProfitPercent: Double = 0.0,
         onDelayedFailure: ((Throwable) -> Unit)? = null
     ): Result<Boolean> {
         var docPath = "users/$userId/items"
@@ -608,7 +844,9 @@ class DailyOpsRepository(
             val cleanSize = ItemCatalogUtils.normalizeItemSize(defaultSize)
             val cleanBrandType = ItemCatalogUtils.normalizeBrandType(defaultBrandType)
             val cleanUnit = unit.trim().ifBlank { "pcs" }.take(20)
-            val cleanPrice = unitPrice.coerceIn(0.0, 10_000_000.0)
+            val cleanPrice = unitPrice.takeIf { it.isFinite() }?.coerceIn(0.0, 10_000_000.0) ?: 0.0
+            val cleanCost = defaultCostPrice.takeIf { it.isFinite() }?.coerceIn(0.0, 10_000_000.0) ?: 0.0
+            val cleanProfitPct = defaultProfitPercent.takeIf { it.isFinite() }?.coerceIn(0.0, 100.0) ?: 0.0
             val docId = ItemCatalogUtils.catalogDocId(cleanName)
             val docRef = db.collection("users").document(uid).collection("items").document(docId)
             docPath = docRef.path
@@ -627,6 +865,12 @@ class DailyOpsRepository(
                 if (cleanBrandType.isNotEmpty()) {
                     updateMap["defaultBrandType"] = cleanBrandType
                 }
+                if (cleanCost > 0.0) {
+                    updateMap["defaultCostPrice"] = cleanCost
+                }
+                if (cleanProfitPct > 0.0) {
+                    updateMap["defaultProfitPercent"] = cleanProfitPct
+                }
                 docRef.update(updateMap).awaitWrite(OperationType.UPDATE, docPath, onDelayedFailure)
             } else {
                 docRef.set(
@@ -638,6 +882,8 @@ class DailyOpsRepository(
                         "defaultBrandType" to cleanBrandType,
                         "unit" to cleanUnit,
                         "unitPrice" to cleanPrice,
+                        "defaultCostPrice" to cleanCost,
+                        "defaultProfitPercent" to cleanProfitPct,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -661,6 +907,8 @@ class DailyOpsRepository(
         brandType: String = "",
         unit: String,
         unitPrice: Double,
+        costPrice: Double = 0.0,
+        profitPercent: Double = 0.0,
         onDelayedFailure: ((Throwable) -> Unit)? = null
     ): Result<Boolean> {
         var docPath = "users/$userId/customerItemPrices"
@@ -677,25 +925,32 @@ class DailyOpsRepository(
             val cleanSize = ItemCatalogUtils.normalizeItemSize(itemSize)
             val cleanBrandType = ItemCatalogUtils.normalizeBrandType(brandType)
             val cleanUnit = unit.trim().ifBlank { "pcs" }.take(20)
-            val cleanPrice = unitPrice.coerceIn(0.0, 10_000_000.0)
+            val cleanPrice = unitPrice.takeIf { it.isFinite() }?.coerceIn(0.0, 10_000_000.0) ?: 0.0
+            val cleanCost = costPrice.takeIf { it.isFinite() }?.coerceIn(0.0, 10_000_000.0) ?: 0.0
+            val cleanProfitPct = profitPercent.takeIf { it.isFinite() }?.coerceIn(0.0, 100.0) ?: 0.0
             val docId = CustomerIdentityUtils.customerItemPresetDocId(customerKey, cleanItemName)
             val docRef = db.collection("users").document(uid).collection("customerItemPrices").document(docId)
             docPath = docRef.path
             val existingDoc = getDocumentSafe(docRef)
             val synced = if (existingDoc != null && existingDoc.exists()) {
-                docRef.update(
-                    mapOf(
-                        "customerKey" to customerKey,
-                        "customerName" to cleanCustomerName,
-                        "itemName" to cleanItemName,
-                        "itemNameLower" to cleanItemName.lowercase(),
-                        "itemSize" to cleanSize,
-                        "brandType" to cleanBrandType,
-                        "unit" to cleanUnit,
-                        "unitPrice" to cleanPrice,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).awaitWrite(OperationType.UPDATE, docPath, onDelayedFailure)
+                val updateMap = mutableMapOf<String, Any>(
+                    "customerKey" to customerKey,
+                    "customerName" to cleanCustomerName,
+                    "itemName" to cleanItemName,
+                    "itemNameLower" to cleanItemName.lowercase(),
+                    "itemSize" to cleanSize,
+                    "brandType" to cleanBrandType,
+                    "unit" to cleanUnit,
+                    "unitPrice" to cleanPrice,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (cleanCost > 0.0) {
+                    updateMap["costPrice"] = cleanCost
+                }
+                if (cleanProfitPct > 0.0) {
+                    updateMap["profitPercent"] = cleanProfitPct
+                }
+                docRef.update(updateMap).awaitWrite(OperationType.UPDATE, docPath, onDelayedFailure)
             } else {
                 docRef.set(
                     mapOf(
@@ -708,6 +963,8 @@ class DailyOpsRepository(
                         "brandType" to cleanBrandType,
                         "unit" to cleanUnit,
                         "unitPrice" to cleanPrice,
+                        "costPrice" to cleanCost,
+                        "profitPercent" to cleanProfitPct,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -731,6 +988,8 @@ class DailyOpsRepository(
         itemColor: String,
         unit: String,
         unitPrice: Double,
+        costPrice: Double = 0.0,
+        profitPercent: Double = 0.0,
         notes: String,
         onDelayedFailure: ((Throwable) -> Unit)? = null
     ): Result<Boolean> {
@@ -749,6 +1008,12 @@ class DailyOpsRepository(
             require(unitPrice.isFinite() && unitPrice in 0.0..10_000_000.0) {
                 "Unit price must be between 0 and 10,000,000."
             }
+            require(costPrice.isFinite() && costPrice in 0.0..10_000_000.0) {
+                "Cost price must be between 0 and 10,000,000."
+            }
+            require(profitPercent.isFinite() && profitPercent in 0.0..100.0) {
+                "Profit percentage must be between 0% and 100%."
+            }
             val cleanNotes = notes.trim().take(200)
 
             val colRef = db.collection("users").document(uid).collection("regularPrices")
@@ -766,6 +1031,8 @@ class DailyOpsRepository(
                         "itemColor" to cleanColor,
                         "unit" to cleanUnit,
                         "unitPrice" to unitPrice,
+                        "costPrice" to costPrice,
+                        "profitPercent" to profitPercent,
                         "notes" to cleanNotes,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -781,6 +1048,8 @@ class DailyOpsRepository(
                         "itemColor" to cleanColor,
                         "unit" to cleanUnit,
                         "unitPrice" to unitPrice,
+                        "costPrice" to costPrice,
+                        "profitPercent" to profitPercent,
                         "notes" to cleanNotes,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -825,6 +1094,12 @@ class DailyOpsRepository(
                 require(entry.unitPrice.isFinite() && entry.unitPrice in 0.0..10_000_000.0) {
                     "$rowLabel: Unit price must be between 0 and 10,000,000."
                 }
+                require(entry.costPrice.isFinite() && entry.costPrice in 0.0..10_000_000.0) {
+                    "$rowLabel: Cost price must be between 0 and 10,000,000."
+                }
+                require(entry.profitPercent.isFinite() && entry.profitPercent in 0.0..100.0) {
+                    "$rowLabel: Profit percentage must be between 0% and 100%."
+                }
                 val cleanNotes = entry.notes.trim().take(200)
 
                 val docRef = colRef.document()
@@ -839,6 +1114,8 @@ class DailyOpsRepository(
                         "itemColor" to cleanColor,
                         "unit" to cleanUnit,
                         "unitPrice" to entry.unitPrice,
+                        "costPrice" to entry.costPrice,
+                        "profitPercent" to entry.profitPercent,
                         "notes" to cleanNotes,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -886,7 +1163,14 @@ class DailyOpsRepository(
         customerName: String,
         customerPhone: String,
         items: List<OrderLineItem>,
+        subtotalAmount: Double = items.sumOf { (it.quantity * it.unitPrice).coerceAtLeast(0.0) },
+        vatPercent: Double = 0.0,
+        vatAmount: Double = 0.0,
+        taxPercent: Double = 0.0,
+        taxAmount: Double = 0.0,
         totalAmount: Double,
+        totalCostAmount: Double = items.sumOf { (it.quantity * it.costPrice).coerceAtLeast(0.0) },
+        profitPercent: Double = 0.0,
         paidAmount: Double,
         deliveryAddress: String,
         estimatedDeliveryDate: String = "",
@@ -925,7 +1209,9 @@ class DailyOpsRepository(
                 val itemTitle = line.itemName.trim().take(100)
                 require(itemTitle.isNotEmpty()) { "Every item must have a name." }
                 require(line.quantity > 0.0 && line.quantity <= 1_000_000.0) { "Item quantity must be greater than 0." }
-                require(line.unitPrice >= 0.0 && line.unitPrice <= 10_000_000.0) { "Unit price is out of range." }
+                require(line.unitPrice.isFinite() && line.unitPrice >= 0.0 && line.unitPrice <= 10_000_000.0) { "Unit price is out of range." }
+                require(line.costPrice.isFinite() && line.costPrice >= 0.0 && line.costPrice <= 10_000_000.0) { "Cost price is out of range." }
+                require(line.profitPercent.isFinite() && line.profitPercent in 0.0..100.0) { "Item profit % must be between 0% and 100%." }
                 val cleanSize = ItemCatalogUtils.normalizeItemSize(line.itemSize)
                 val cleanBrandType = ItemCatalogUtils.normalizeBrandType(line.brandType)
                 val cleanUnit = line.unit.trim().ifBlank { "pcs" }.take(20)
@@ -937,7 +1223,9 @@ class DailyOpsRepository(
                     quantity = line.quantity,
                     unit = cleanUnit,
                     unitPrice = line.unitPrice,
-                    lineTotal = computedLineTotal
+                    lineTotal = computedLineTotal,
+                    costPrice = line.costPrice.coerceIn(0.0, 10_000_000.0),
+                    profitPercent = line.profitPercent.coerceIn(0.0, 100.0)
                 )
             }
 
@@ -950,7 +1238,18 @@ class DailyOpsRepository(
                 "${primaryItem.itemName.take((100 - suffix.length).coerceAtLeast(10))}$suffix"
             }
 
-            require(totalAmount >= 0.0 && totalAmount <= 100_000_000.0) { "Total amount is out of range." }
+            val computedSubtotal = sanitizedItems.sumOf { it.lineTotal }.coerceIn(0.0, 100_000_000.0)
+            val cleanSubtotal = subtotalAmount.takeIf { it.isFinite() && it >= 0.0 }
+                ?.coerceIn(0.0, 100_000_000.0) ?: computedSubtotal
+            val computedTotalCost = sanitizedItems.sumOf { it.costTotal }.coerceIn(0.0, 100_000_000.0)
+            val cleanTotalCost = totalCostAmount.takeIf { it.isFinite() && it >= 0.0 }
+                ?.coerceIn(0.0, 100_000_000.0) ?: computedTotalCost
+            require(profitPercent.isFinite() && profitPercent in 0.0..100.0) { "Order profit (%) must be between 0 and 100." }
+            require(vatPercent.isFinite() && vatPercent in 0.0..100.0) { "VAT (%) must be between 0 and 100." }
+            require(taxPercent.isFinite() && taxPercent in 0.0..100.0) { "Tax (%) must be between 0 and 100." }
+            require(vatAmount.isFinite() && vatAmount in 0.0..100_000_000.0) { "VAT amount is out of range." }
+            require(taxAmount.isFinite() && taxAmount in 0.0..100_000_000.0) { "Tax amount is out of range." }
+            require(totalAmount.isFinite() && totalAmount >= 0.0 && totalAmount <= 100_000_000.0) { "Total amount is out of range." }
             val resolvedPaid = when (paymentStatus) {
                 PaymentStatus.PAID -> totalAmount
                 PaymentStatus.UNPAID -> 0.0
@@ -966,6 +1265,8 @@ class DailyOpsRepository(
                     "quantity" to line.quantity,
                     "unit" to line.unit,
                     "unitPrice" to line.unitPrice,
+                    "costPrice" to line.costPrice,
+                    "profitPercent" to line.profitPercent,
                     "lineTotal" to line.lineTotal
                 )
             }
@@ -1020,7 +1321,14 @@ class DailyOpsRepository(
                     "quantity" to totalQty,
                     "unit" to primaryItem.unit,
                     "unitPrice" to primaryItem.unitPrice,
+                    "subtotalAmount" to cleanSubtotal,
+                    "vatPercent" to vatPercent,
+                    "vatAmount" to vatAmount,
+                    "taxPercent" to taxPercent,
+                    "taxAmount" to taxAmount,
                     "totalAmount" to totalAmount,
+                    "totalCostAmount" to cleanTotalCost,
+                    "profitPercent" to profitPercent,
                     "paidAmount" to resolvedPaid,
                     "deliveryAddress" to cleanAddress,
                     "estimatedDeliveryDate" to normalizedEstDeliveryDate,
@@ -1091,7 +1399,15 @@ class DailyOpsRepository(
                     userDoc = userDoc,
                     batch = batch,
                     entries = sanitizedItems.map {
-                        CatalogItemDraft(it.itemName, it.itemSize, it.brandType, it.unit, it.unitPrice)
+                        CatalogItemDraft(
+                            it.itemName,
+                            it.itemSize,
+                            it.brandType,
+                            it.unit,
+                            it.unitPrice,
+                            it.costPrice,
+                            it.profitPercent
+                        )
                     }
                 )
                 upsertCustomerItemPresetsInBatch(
@@ -1168,7 +1484,14 @@ class DailyOpsRepository(
                     "quantity" to totalQty,
                     "unit" to primaryItem.unit,
                     "unitPrice" to primaryItem.unitPrice,
+                    "subtotalAmount" to cleanSubtotal,
+                    "vatPercent" to vatPercent,
+                    "vatAmount" to vatAmount,
+                    "taxPercent" to taxPercent,
+                    "taxAmount" to taxAmount,
                     "totalAmount" to totalAmount,
+                    "totalCostAmount" to cleanTotalCost,
+                    "profitPercent" to profitPercent,
                     "paidAmount" to resolvedPaid,
                     "deliveryAddress" to cleanAddress,
                     "estimatedDeliveryDate" to normalizedEstDeliveryDate,
@@ -1220,6 +1543,19 @@ class DailyOpsRepository(
                             "unitPrice" to line.unitPrice
                         )
                     }
+                    val syncedProdLineItems = sanitizedItems.map { line ->
+                        val prevItem = existingProdByName[line.itemName.trim().lowercase()]
+                        ProductionLineItem(
+                            itemName = line.itemName,
+                            itemSize = line.itemSize,
+                            brandType = line.brandType,
+                            targetQty = line.quantity,
+                            producedQty = (prevItem?.producedQty ?: 0.0).coerceAtLeast(0.0),
+                            deliveredQty = (prevItem?.deliveredQty ?: 0.0).coerceAtLeast(0.0),
+                            unit = line.unit,
+                            unitPrice = line.unitPrice
+                        )
+                    }
                     writeBatch.update(
                         prodDoc.reference,
                         mapOf(
@@ -1242,6 +1578,27 @@ class DailyOpsRepository(
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     )
+                    if (existingBatch != null) {
+                        syncExcessProductionToDailyPoolInBatch(
+                            uid = uid,
+                            userDoc = userDoc,
+                            writeBatch = writeBatch,
+                            batchId = prodDoc.id,
+                            dateKey = normalizedDateKey,
+                            customerName = cleanCustomer,
+                            productName = summaryTitle,
+                            batchCode = existingBatch.batchCode,
+                            targetQty = totalQty,
+                            producedQty = existingBatch.producedQty,
+                            deliveredQty = existingBatch.deliveredQty,
+                            unit = primaryItem.unit,
+                            shiftOrLine = existingBatch.shiftOrLine,
+                            supervisor = existingBatch.supervisor,
+                            items = syncedProdLineItems,
+                            previousItems = existingBatch.items,
+                            previousBatchHadExcess = existingBatch.excessProducedQty > 0.001
+                        )
+                    }
                 }
 
                 // Keep linked open DeliveryRecord COD balance synced with edited order payment
@@ -1274,7 +1631,7 @@ class DailyOpsRepository(
                     userDoc = userDoc,
                     batch = writeBatch,
                     entries = sanitizedItems.map {
-                        CatalogItemDraft(it.itemName, it.itemSize, it.brandType, it.unit, it.unitPrice)
+                        CatalogItemDraft(it.itemName, it.itemSize, it.brandType, it.unit, it.unitPrice, it.costPrice)
                     }
                 )
                 upsertCustomerItemPresetsInBatch(
@@ -1795,23 +2152,23 @@ class DailyOpsRepository(
     private suspend fun applyDailyProductionConsumptionsInBatch(
         userDoc: DocumentReference,
         writeBatch: com.google.firebase.firestore.WriteBatch,
-        consumptions: List<DailyProductionConsumption>
-    ): Double {
+        consumptions: List<DailyProductionConsumption>,
+        excludedDocIds: Set<String> = emptySet()
+    ): Set<String> {
         val valid = consumptions.filter { it.itemName.trim().isNotEmpty() && it.qtyToUse > 0.001 }
-        if (valid.isEmpty()) return 0.0
+        if (valid.isEmpty()) return emptySet()
 
-        val snap = getQuerySafe(userDoc.collection("dailyProductions")) ?: return 0.0
+        val snap = getQuerySafe(userDoc.collection("dailyProductions")) ?: return emptySet()
         val docs = snap.documents
-        if (docs.isEmpty()) return 0.0
+        if (docs.isEmpty()) return emptySet()
 
         val docSnapById = docs.associateBy { it.id }
         val logById = docs.mapNotNull { doc ->
             doc.toObject(DailyProductionLog::class.java)?.let { doc.id to it }
         }.toMap()
-        if (logById.isEmpty()) return 0.0
+        if (logById.isEmpty()) return emptySet()
 
         val addedUsedByDocId = mutableMapOf<String, Double>()
-        var totalConsumed = 0.0
 
         valid.forEach { req ->
             val targetItemLower = ItemCatalogUtils.normalizeItemName(req.itemName).lowercase()
@@ -1820,6 +2177,7 @@ class DailyOpsRepository(
             val targetCustLower = DailyProductionPoolCalculator.normalizeCustomerKey(req.customerName)
 
             val candidates = logById.values.filter { log ->
+                if (log.id in excludedDocIds) return@filter false
                 val alreadyTaken = addedUsedByDocId[log.id] ?: 0.0
                 val avail = (log.producedQty - (log.usedQty + alreadyTaken)).coerceAtLeast(0.0)
                 if (avail <= 0.001) return@filter false
@@ -1861,10 +2219,10 @@ class DailyOpsRepository(
                 val take = minOf(need, avail)
                 addedUsedByDocId[log.id] = alreadyTaken + take
                 need -= take
-                totalConsumed += take
             }
         }
 
+        val writtenIds = linkedSetOf<String>()
         addedUsedByDocId.forEach { (docId, addedTake) ->
             val log = logById[docId] ?: return@forEach
             val docSnap = docSnapById[docId] ?: return@forEach
@@ -1877,9 +2235,156 @@ class DailyOpsRepository(
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
+                writtenIds.add(docId)
             }
         }
-        return totalConsumed
+        return writtenIds
+    }
+
+    private suspend fun syncExcessProductionToDailyPoolInBatch(
+        uid: String,
+        userDoc: DocumentReference,
+        writeBatch: com.google.firebase.firestore.WriteBatch,
+        batchId: String,
+        dateKey: String,
+        customerName: String,
+        productName: String,
+        batchCode: String,
+        targetQty: Double,
+        producedQty: Double,
+        deliveredQty: Double,
+        unit: String,
+        shiftOrLine: String,
+        supervisor: String,
+        items: List<ProductionLineItem>,
+        previousItems: List<ProductionLineItem> = emptyList(),
+        previousBatchHadExcess: Boolean = false,
+        knownNewBatch: Boolean = false,
+        alreadyWrittenDocIds: Set<String> = emptySet()
+    ): List<ExcessProductionEntry> {
+        val targets = ExcessProductionCarryoverCalculator.calculateSyncTargets(
+            batchId = batchId,
+            productName = productName,
+            customerName = customerName,
+            targetQty = targetQty,
+            producedQty = producedQty,
+            deliveredQty = deliveredQty,
+            unit = unit,
+            items = items,
+            previousItems = previousItems
+        )
+        if (targets.isEmpty()) return emptyList()
+
+        val hasPositiveExcess = targets.any { it.excessQty > 0.001 }
+        if (!hasPositiveExcess && (knownNewBatch || !previousBatchHadExcess)) {
+            return emptyList()
+        }
+
+        val col = userDoc.collection("dailyProductions")
+        val cleanShift = shiftOrLine.trim().take(60)
+        val cleanSupervisor = supervisor.trim().take(60)
+        val noteHeader = if (batchCode.trim().isNotBlank()) {
+            "Auto excess from ${batchCode.trim()}"
+        } else {
+            "Auto excess from production"
+        }
+        val cleanNotes = (
+            "$noteHeader • Order ${DateKeyUtils.formatQty(targetQty)}, " +
+                "Prod ${DateKeyUtils.formatQty(producedQty)}, " +
+                "Deliv ${DateKeyUtils.formatQty(deliveredQty)}"
+            ).take(300)
+
+        targets.forEach { entry ->
+            if (entry.docId in alreadyWrittenDocIds) return@forEach
+            if (entry.excessQty <= 0.001 && (knownNewBatch || !previousBatchHadExcess)) {
+                return@forEach
+            }
+
+            val docRef = col.document(entry.docId)
+            val existingDoc = if (knownNewBatch) null else getDocumentSafe(docRef)
+            val exists = existingDoc != null && existingDoc.exists()
+            val existingUsed = if (existingDoc != null && exists) {
+                (existingDoc.getDouble("usedQty") ?: 0.0).coerceAtLeast(0.0)
+            } else {
+                0.0
+            }
+
+            if (entry.excessQty <= 0.001) {
+                if (exists) {
+                    if (existingUsed <= 0.001) {
+                        writeBatch.delete(docRef)
+                    } else {
+                        val clamped = existingUsed.coerceIn(0.001, 1_000_000.0)
+                        writeBatch.update(
+                            docRef,
+                            mapOf(
+                                "dateKey" to dateKey,
+                                "customerName" to entry.customerName,
+                                "customerNameLower" to entry.customerNameLower,
+                                "itemName" to entry.itemName,
+                                "itemNameLower" to entry.itemNameLower,
+                                "itemSize" to entry.itemSize,
+                                "brandType" to entry.brandType,
+                                "producedQty" to clamped,
+                                "usedQty" to clamped,
+                                "unit" to entry.unit,
+                                "shiftOrLine" to cleanShift,
+                                "supervisor" to cleanSupervisor,
+                                "notes" to cleanNotes,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
+            } else {
+                val finalProduced = maxOf(entry.excessQty, existingUsed).coerceIn(0.001, 1_000_000.0)
+                val safeUsed = existingUsed.coerceIn(0.0, finalProduced)
+                if (!exists) {
+                    writeBatch.set(
+                        docRef,
+                        mapOf(
+                            "userId" to uid,
+                            "dateKey" to dateKey,
+                            "customerName" to entry.customerName,
+                            "customerNameLower" to entry.customerNameLower,
+                            "itemName" to entry.itemName,
+                            "itemNameLower" to entry.itemNameLower,
+                            "itemSize" to entry.itemSize,
+                            "brandType" to entry.brandType,
+                            "producedQty" to finalProduced,
+                            "usedQty" to safeUsed,
+                            "unit" to entry.unit,
+                            "shiftOrLine" to cleanShift,
+                            "supervisor" to cleanSupervisor,
+                            "notes" to cleanNotes,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                } else {
+                    writeBatch.update(
+                        docRef,
+                        mapOf(
+                            "dateKey" to dateKey,
+                            "customerName" to entry.customerName,
+                            "customerNameLower" to entry.customerNameLower,
+                            "itemName" to entry.itemName,
+                            "itemNameLower" to entry.itemNameLower,
+                            "itemSize" to entry.itemSize,
+                            "brandType" to entry.brandType,
+                            "producedQty" to finalProduced,
+                            "usedQty" to safeUsed,
+                            "unit" to entry.unit,
+                            "shiftOrLine" to cleanShift,
+                            "supervisor" to cleanSupervisor,
+                            "notes" to cleanNotes,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
+        }
+        return targets.filter { it.excessQty > 0.001 }
     }
 
     suspend fun saveProduction(
@@ -2008,7 +2513,26 @@ class DailyOpsRepository(
                 val writeBatch = db.batch()
                 writeBatch.set(docRef, payload)
                 upsertSavedItemsInBatch(uid, userDoc, writeBatch, catalogEntries)
-                applyDailyProductionConsumptionsInBatch(userDoc, writeBatch, dailyProdConsumptions)
+                val consumedDocIds = applyDailyProductionConsumptionsInBatch(userDoc, writeBatch, dailyProdConsumptions)
+                syncExcessProductionToDailyPoolInBatch(
+                    uid = uid,
+                    userDoc = userDoc,
+                    writeBatch = writeBatch,
+                    batchId = docRef.id,
+                    dateKey = normalizedDateKey,
+                    customerName = cleanCustomerName,
+                    productName = cleanProduct,
+                    batchCode = cleanBatch,
+                    targetQty = targetQty,
+                    producedQty = producedQty,
+                    deliveredQty = 0.0,
+                    unit = cleanUnit,
+                    shiftOrLine = cleanShift,
+                    supervisor = cleanSupervisor,
+                    items = preservedItems,
+                    knownNewBatch = true,
+                    alreadyWrittenDocIds = consumedDocIds
+                )
                 val synced = writeBatch.commit().awaitWrite(OperationType.CREATE, docPath, onDelayedFailure)
                 Result.success(synced)
             } else {
@@ -2125,7 +2649,43 @@ class DailyOpsRepository(
                     )
                 )
                 upsertSavedItemsInBatch(uid, userDoc, writeBatch, catalogEntries)
-                applyDailyProductionConsumptionsInBatch(userDoc, writeBatch, dailyProdConsumptions)
+                val ownExcessIds = ExcessProductionCarryoverCalculator.calculateSyncTargets(
+                    batchId = existingBatch.id,
+                    productName = cleanProduct,
+                    customerName = resolvedCustomerName,
+                    targetQty = targetQty,
+                    producedQty = producedQty,
+                    deliveredQty = existingBatch.deliveredQty,
+                    unit = cleanUnit,
+                    items = preservedItems,
+                    previousItems = existingBatch.items
+                ).map { it.docId }.toSet()
+                val consumedDocIds = applyDailyProductionConsumptionsInBatch(
+                    userDoc = userDoc,
+                    writeBatch = writeBatch,
+                    consumptions = dailyProdConsumptions,
+                    excludedDocIds = ownExcessIds
+                )
+                syncExcessProductionToDailyPoolInBatch(
+                    uid = uid,
+                    userDoc = userDoc,
+                    writeBatch = writeBatch,
+                    batchId = existingBatch.id,
+                    dateKey = normalizedDateKey,
+                    customerName = resolvedCustomerName,
+                    productName = cleanProduct,
+                    batchCode = cleanBatch,
+                    targetQty = targetQty,
+                    producedQty = producedQty,
+                    deliveredQty = existingBatch.deliveredQty,
+                    unit = cleanUnit,
+                    shiftOrLine = cleanShift,
+                    supervisor = cleanSupervisor,
+                    items = preservedItems,
+                    previousItems = existingBatch.items,
+                    previousBatchHadExcess = existingBatch.excessProducedQty > 0.001,
+                    alreadyWrittenDocIds = consumedDocIds
+                )
                 val synced = writeBatch.commit().awaitWrite(OperationType.UPDATE, docPath, onDelayedFailure)
                 Result.success(synced)
             }
@@ -2247,7 +2807,43 @@ class DailyOpsRepository(
                 }
             }
 
-            applyDailyProductionConsumptionsInBatch(userDoc, writeBatch, dailyProdConsumptions)
+            val ownExcessIds = ExcessProductionCarryoverCalculator.calculateSyncTargets(
+                batchId = latestBatch.id,
+                productName = latestBatch.productName,
+                customerName = latestBatch.customerName,
+                targetQty = latestBatch.targetQty,
+                producedQty = newProducedQty,
+                deliveredQty = latestBatch.deliveredQty,
+                unit = latestBatch.unit,
+                items = updatedItems,
+                previousItems = latestBatch.items
+            ).map { it.docId }.toSet()
+            val consumedDocIds = applyDailyProductionConsumptionsInBatch(
+                userDoc = userDoc,
+                writeBatch = writeBatch,
+                consumptions = dailyProdConsumptions,
+                excludedDocIds = ownExcessIds
+            )
+            syncExcessProductionToDailyPoolInBatch(
+                uid = uid,
+                userDoc = userDoc,
+                writeBatch = writeBatch,
+                batchId = latestBatch.id,
+                dateKey = normalizedRunDate,
+                customerName = latestBatch.customerName,
+                productName = latestBatch.productName,
+                batchCode = latestBatch.batchCode,
+                targetQty = latestBatch.targetQty,
+                producedQty = newProducedQty,
+                deliveredQty = latestBatch.deliveredQty,
+                unit = latestBatch.unit,
+                shiftOrLine = cleanShift.ifBlank { latestBatch.shiftOrLine },
+                supervisor = cleanSupervisor.ifBlank { latestBatch.supervisor },
+                items = updatedItems,
+                previousItems = latestBatch.items,
+                previousBatchHadExcess = latestBatch.excessProducedQty > 0.001,
+                alreadyWrittenDocIds = consumedDocIds
+            )
             writeBatch.commit().awaitWrite(OperationType.UPDATE, docPath, onDelayedFailure)
             Result.success(
                 latestBatch.copy(
@@ -2321,7 +2917,10 @@ class DailyOpsRepository(
                 )
             }
 
-            val synced = docRef.update(
+            val userDoc = db.collection("users").document(uid)
+            val writeBatch = db.batch()
+            writeBatch.update(
+                docRef,
                 mapOf(
                     "producedQty" to producedQty,
                     "deliveredQty" to batch.deliveredQty.coerceIn(0.0, 1_000_000.0),
@@ -2335,7 +2934,27 @@ class DailyOpsRepository(
                     "deliveryAddress" to batch.deliveryAddress,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-            ).awaitWrite(OperationType.UPDATE, docPath, onDelayedFailure)
+            )
+            syncExcessProductionToDailyPoolInBatch(
+                uid = uid,
+                userDoc = userDoc,
+                writeBatch = writeBatch,
+                batchId = batch.id,
+                dateKey = todayRunDate,
+                customerName = batch.customerName,
+                productName = batch.productName,
+                batchCode = batch.batchCode,
+                targetQty = batch.targetQty,
+                producedQty = producedQty,
+                deliveredQty = batch.deliveredQty,
+                unit = batch.unit,
+                shiftOrLine = batch.shiftOrLine,
+                supervisor = batch.supervisor,
+                items = preservedItems,
+                previousItems = batch.items,
+                previousBatchHadExcess = batch.excessProducedQty > 0.001
+            )
+            val synced = writeBatch.commit().awaitWrite(OperationType.UPDATE, docPath, onDelayedFailure)
             Result.success(synced)
         } catch (e: CancellationException) {
             throw e
@@ -2667,7 +3286,44 @@ class DailyOpsRepository(
                 }
             }
 
-            applyDailyProductionConsumptionsInBatch(userDoc, writeBatch, dailyProdConsumptions)
+            val excessCustomerName = customerName.trim().ifBlank { latestBatch.customerName }
+            val ownExcessIds = ExcessProductionCarryoverCalculator.calculateSyncTargets(
+                batchId = batch.id,
+                productName = batch.productName,
+                customerName = excessCustomerName,
+                targetQty = batch.targetQty,
+                producedQty = nextTotalProduced,
+                deliveredQty = nextTotalDelivered,
+                unit = batch.unit,
+                items = mergedProdItems,
+                previousItems = latestBatch.items
+            ).map { it.docId }.toSet()
+            val consumedDocIds = applyDailyProductionConsumptionsInBatch(
+                userDoc = userDoc,
+                writeBatch = writeBatch,
+                consumptions = dailyProdConsumptions,
+                excludedDocIds = ownExcessIds
+            )
+            syncExcessProductionToDailyPoolInBatch(
+                uid = uid,
+                userDoc = userDoc,
+                writeBatch = writeBatch,
+                batchId = batch.id,
+                dateKey = normalizedDispatchDateKey,
+                customerName = excessCustomerName,
+                productName = batch.productName,
+                batchCode = batch.batchCode,
+                targetQty = batch.targetQty,
+                producedQty = nextTotalProduced,
+                deliveredQty = nextTotalDelivered,
+                unit = batch.unit,
+                shiftOrLine = batch.shiftOrLine,
+                supervisor = batch.supervisor,
+                items = mergedProdItems,
+                previousItems = latestBatch.items,
+                previousBatchHadExcess = latestBatch.excessProducedQty > 0.001,
+                alreadyWrittenDocIds = consumedDocIds
+            )
             val synced = writeBatch.commit().awaitWrite(OperationType.WRITE, docPath, onDelayedFailure)
             Result.success(synced)
         } catch (e: CancellationException) {
@@ -2683,9 +3339,34 @@ class DailyOpsRepository(
         return try {
             val uid = requireMatchingUser(userId)
             require(productionId.isNotBlank()) { "Production ID is required." }
-            val docRef = db.collection("users").document(uid).collection("productions").document(productionId)
+            val userDoc = db.collection("users").document(uid)
+            val docRef = userDoc.collection("productions").document(productionId)
             docPath = docRef.path
-            docRef.delete().await()
+            val existingBatch = getDocumentSafe(docRef)?.toObject(ProductionBatch::class.java)
+            val writeBatch = db.batch()
+            if (existingBatch != null && existingBatch.excessProducedQty > 0.001) {
+                syncExcessProductionToDailyPoolInBatch(
+                    uid = uid,
+                    userDoc = userDoc,
+                    writeBatch = writeBatch,
+                    batchId = existingBatch.id,
+                    dateKey = existingBatch.dateKey,
+                    customerName = existingBatch.customerName,
+                    productName = existingBatch.productName,
+                    batchCode = existingBatch.batchCode,
+                    targetQty = existingBatch.targetQty,
+                    producedQty = 0.0,
+                    deliveredQty = existingBatch.deliveredQty,
+                    unit = existingBatch.unit,
+                    shiftOrLine = existingBatch.shiftOrLine,
+                    supervisor = existingBatch.supervisor,
+                    items = existingBatch.items.map { it.copy(producedQty = 0.0) },
+                    previousItems = existingBatch.items,
+                    previousBatchHadExcess = true
+                )
+            }
+            writeBatch.delete(docRef)
+            writeBatch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -3002,6 +3683,31 @@ class DailyOpsRepository(
                             "deliveryIds" to remainingIds,
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
+                    )
+                    syncExcessProductionToDailyPoolInBatch(
+                        uid = uid,
+                        userDoc = userDoc,
+                        writeBatch = writeBatch,
+                        batchId = batch.id,
+                        dateKey = batch.dateKey,
+                        customerName = batch.customerName,
+                        productName = batch.productName,
+                        batchCode = batch.batchCode,
+                        targetQty = batch.targetQty,
+                        producedQty = batch.producedQty,
+                        deliveredQty = nextDeliveredQty,
+                        unit = batch.unit,
+                        shiftOrLine = batch.shiftOrLine,
+                        supervisor = batch.supervisor,
+                        items = updatedItems,
+                        previousItems = batch.items,
+                        previousBatchHadExcess = batch.excessProducedQty > 0.001 ||
+                            ExcessProductionCarryoverCalculator.totalExcessQty(
+                                targetQty = batch.targetQty,
+                                producedQty = batch.producedQty,
+                                deliveredQty = nextDeliveredQty,
+                                items = updatedItems
+                            ) > 0.001
                     )
                 }
             }

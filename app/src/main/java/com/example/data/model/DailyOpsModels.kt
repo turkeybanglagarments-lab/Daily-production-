@@ -90,6 +90,7 @@ data class CustomerProfile(
     val phone: String = "",
     val address: String = "",
     val notes: String = "",
+    val defaultProfitPercent: Double = 0.0,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -105,6 +106,8 @@ data class SavedItem(
     val defaultBrandType: String = "",
     val unit: String = "pcs",
     val unitPrice: Double = 0.0,
+    val defaultCostPrice: Double = 0.0,
+    val defaultProfitPercent: Double = 0.0,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -122,6 +125,8 @@ data class CustomerItemPreset(
     val brandType: String = "",
     val unit: String = "pcs",
     val unitPrice: Double = 0.0,
+    val costPrice: Double = 0.0,
+    val profitPercent: Double = 0.0,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -138,6 +143,8 @@ data class RegularPriceItem(
     val itemColor: String = "",
     val unit: String = "pcs",
     val unitPrice: Double = 0.0,
+    val costPrice: Double = 0.0,
+    val profitPercent: Double = 0.0,
     val notes: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -150,6 +157,8 @@ data class RegularPriceDraftEntry(
     val itemColor: String = "",
     val unit: String = "pcs",
     val unitPrice: Double = 0.0,
+    val costPrice: Double = 0.0,
+    val profitPercent: Double = 0.0,
     val notes: String = ""
 )
 
@@ -162,8 +171,14 @@ data class OrderLineItem(
     val quantity: Double = 1.0,
     val unit: String = "pcs",
     val unitPrice: Double = 0.0,
-    val lineTotal: Double = 0.0
-)
+    val lineTotal: Double = 0.0,
+    val costPrice: Double = 0.0,
+    val profitPercent: Double = 0.0
+) {
+    @get:Exclude
+    val costTotal: Double
+        get() = (quantity.coerceAtLeast(0.0) * costPrice.coerceAtLeast(0.0)).coerceAtLeast(0.0)
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -180,6 +195,13 @@ data class ProductionLineItem(
     val readyToDeliverQty: Double get() = (producedQty - deliveredQty).coerceAtLeast(0.0)
     val remainingToProduceQty: Double get() = (targetQty - producedQty).coerceAtLeast(0.0)
     val orderRemainingDueQty: Double get() = (targetQty - deliveredQty).coerceAtLeast(0.0)
+    @get:Exclude
+    val excessProducedQty: Double
+        get() = ExcessProductionCarryoverCalculator.calculateLineExcessQty(
+            targetQty = targetQty,
+            producedQty = producedQty,
+            deliveredQty = deliveredQty
+        )
 }
 
 @Keep
@@ -231,7 +253,14 @@ data class CustomerOrder(
     val quantity: Double = 1.0,
     val unit: String = "pcs",
     val unitPrice: Double = 0.0,
+    val subtotalAmount: Double = 0.0,
+    val vatPercent: Double = 0.0,
+    val vatAmount: Double = 0.0,
+    val taxPercent: Double = 0.0,
+    val taxAmount: Double = 0.0,
     val totalAmount: Double = 0.0,
+    val totalCostAmount: Double = 0.0,
+    val profitPercent: Double = 0.0,
     val paidAmount: Double = 0.0,
     val deliveryAddress: String = "",
     val estimatedDeliveryDate: String = "",
@@ -249,6 +278,30 @@ data class CustomerOrder(
 ) {
     val orderStatus: OrderStatus get() = OrderStatus.fromRaw(status)
     val paymentState: PaymentStatus get() = PaymentStatus.fromRaw(paymentStatus)
+
+    @get:Exclude
+    val effectiveSubtotalAmount: Double
+        get() = when {
+            subtotalAmount > 0.0 -> subtotalAmount
+            vatAmount > 0.0 || taxAmount > 0.0 -> (totalAmount - vatAmount - taxAmount).coerceAtLeast(0.0)
+            else -> effectiveItems.sumOf { it.lineTotal }.takeIf { it > 0.0 } ?: totalAmount.coerceAtLeast(0.0)
+        }
+
+    @get:Exclude
+    val effectiveCostAmount: Double
+        get() = if (totalCostAmount > 0.0) {
+            totalCostAmount.coerceAtLeast(0.0)
+        } else {
+            effectiveItems.sumOf { it.costTotal }.coerceAtLeast(0.0)
+        }
+
+    @get:Exclude
+    val grossProfitAmount: Double
+        get() = effectiveSubtotalAmount - effectiveCostAmount
+
+    @get:Exclude
+    val hasVatOrTax: Boolean
+        get() = vatPercent > 0.0001 || vatAmount > 0.0001 || taxPercent > 0.0001 || taxAmount > 0.0001
 
     val effectiveItems: List<OrderLineItem>
         get() = if (items.isNotEmpty()) {
@@ -369,6 +422,14 @@ data class ProductionBatch(
     val readyToDeliverQty: Double get() = (producedQty - deliveredQty).coerceAtLeast(0.0)
     val orderRemainingDueQty: Double get() = (targetQty - deliveredQty).coerceAtLeast(0.0)
     val isFullyDelivered: Boolean get() = targetQty > 0.0 && deliveredQty >= targetQty - 0.001
+    @get:Exclude
+    val excessProducedQty: Double
+        get() = ExcessProductionCarryoverCalculator.totalExcessQty(
+            targetQty = targetQty,
+            producedQty = producedQty,
+            deliveredQty = deliveredQty,
+            items = items
+        )
 
     fun producedQtyOnDate(targetDateKey: String): Double {
         val norm = DateKeyUtils.normalizeDateKey(targetDateKey) ?: targetDateKey.trim()
@@ -572,7 +633,14 @@ data class DailySummary(
     val companyCourierCharge: Double = 0.0,
     val customerCourierCharge: Double = 0.0,
     val netAccountBalance: Double = 0.0,
-    val totalCustomers: Int = 0
+    val totalCustomers: Int = 0,
+    val totalRevenueExclTax: Double = 0.0,
+    val totalCostAmount: Double = 0.0,
+    val grossProfitAmount: Double = 0.0,
+    val dailyExpensesAmount: Double = 0.0,
+    val netProfitAmount: Double = 0.0,
+    val ordersWithCostOrPercentCount: Int = 0,
+    val globalSellProfitPercent: Double = 0.0
 ) {
     val productionPercent: Int
         get() = if (totalTargetQty <= 0.0) 0 else ((totalProducedQty / totalTargetQty) * 100.0).toInt().coerceIn(0, 100)
@@ -777,6 +845,198 @@ object DailyProductionPoolCalculator {
     }
 }
 
+data class ExcessProductionEntry(
+    val docId: String,
+    val itemName: String,
+    val itemNameLower: String,
+    val itemSize: String,
+    val brandType: String,
+    val customerName: String,
+    val customerNameLower: String,
+    val excessQty: Double,
+    val unit: String
+) {
+    val isNonBranded: Boolean get() = brandType == ItemCatalogUtils.NON_BRANDED
+}
+
+object ExcessProductionCarryoverCalculator {
+    const val EXCESS_DOC_PREFIX = "exprod_"
+
+    fun isAutoExcessLogId(logId: String): Boolean = logId.startsWith(EXCESS_DOC_PREFIX)
+
+    fun excessDailyDocId(batchId: String, itemName: String): String {
+        val cleanBatchId = batchId.trim()
+        val cleanItemLower = ItemCatalogUtils.normalizeItemName(itemName).lowercase()
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("$cleanBatchId||$cleanItemLower".toByteArray(Charsets.UTF_8))
+        val hex = digest.joinToString("") { "%02x".format(it) }.take(24)
+        return "$EXCESS_DOC_PREFIX$hex"
+    }
+
+    fun resolveBrandAndCustomer(rawBrandType: String, rawCustomerName: String): Pair<String, String> {
+        val normalizedBrand = ItemCatalogUtils.normalizeBrandType(rawBrandType)
+        val cleanCustomer = DailyProductionPoolCalculator.normalizeCustomerName(rawCustomerName)
+        return if (normalizedBrand == ItemCatalogUtils.NON_BRANDED || cleanCustomer.isEmpty()) {
+            ItemCatalogUtils.NON_BRANDED to ""
+        } else {
+            ItemCatalogUtils.BRANDED to cleanCustomer
+        }
+    }
+
+    fun calculateLineExcessQty(
+        targetQty: Double,
+        producedQty: Double,
+        deliveredQty: Double
+    ): Double {
+        val baseline = maxOf(targetQty.coerceAtLeast(0.0), deliveredQty.coerceAtLeast(0.0))
+        return (producedQty.coerceAtLeast(0.0) - baseline).coerceAtLeast(0.0)
+    }
+
+    fun totalExcessQty(
+        targetQty: Double,
+        producedQty: Double,
+        deliveredQty: Double,
+        items: List<ProductionLineItem>
+    ): Double {
+        return if (items.isNotEmpty()) {
+            items.sumOf { line ->
+                calculateLineExcessQty(
+                    targetQty = line.targetQty,
+                    producedQty = line.producedQty,
+                    deliveredQty = line.deliveredQty
+                )
+            }
+        } else {
+            calculateLineExcessQty(
+                targetQty = targetQty,
+                producedQty = producedQty,
+                deliveredQty = deliveredQty
+            )
+        }
+    }
+
+    fun calculateSyncTargets(
+        batchId: String,
+        productName: String,
+        customerName: String,
+        targetQty: Double,
+        producedQty: Double,
+        deliveredQty: Double,
+        unit: String,
+        items: List<ProductionLineItem>,
+        previousItems: List<ProductionLineItem> = emptyList()
+    ): List<ExcessProductionEntry> {
+        val cleanBatchId = batchId.trim()
+        if (cleanBatchId.isEmpty()) return emptyList()
+        val fallbackUnit = unit.trim().ifBlank { "pcs" }.take(20)
+
+        val entries = linkedMapOf<String, ExcessProductionEntry>()
+        if (items.isNotEmpty()) {
+            val grouped = items
+                .mapNotNull { line ->
+                    val normItem = ItemCatalogUtils.normalizeItemName(line.itemName)
+                    if (normItem.isEmpty()) null else normItem.lowercase() to line
+                }
+                .groupBy({ it.first }, { it.second })
+
+            grouped.forEach { (itemLower, lines) ->
+                val rep = lines.first()
+                val cleanItem = ItemCatalogUtils.normalizeItemName(rep.itemName)
+                val sumTarget = lines.sumOf { it.targetQty.coerceAtLeast(0.0) }
+                val sumProduced = lines.sumOf { it.producedQty.coerceAtLeast(0.0) }
+                val sumDelivered = lines.sumOf { it.deliveredQty.coerceAtLeast(0.0) }
+                val excess = calculateLineExcessQty(sumTarget, sumProduced, sumDelivered)
+                val bestBrand = lines.firstNotNullOfOrNull {
+                    ItemCatalogUtils.normalizeBrandType(it.brandType).takeIf { b -> b.isNotBlank() }
+                }.orEmpty()
+                val (resolvedBrand, resolvedCust) = resolveBrandAndCustomer(bestBrand, customerName)
+                val bestSize = lines.firstNotNullOfOrNull {
+                    ItemCatalogUtils.normalizeItemSize(it.itemSize).takeIf { s -> s.isNotBlank() }
+                }.orEmpty()
+                val bestUnit = lines.firstNotNullOfOrNull {
+                    it.unit.trim().takeIf { u -> u.isNotBlank() }
+                }?.take(20) ?: fallbackUnit
+
+                val docId = excessDailyDocId(cleanBatchId, cleanItem)
+                entries[docId] = ExcessProductionEntry(
+                    docId = docId,
+                    itemName = cleanItem,
+                    itemNameLower = itemLower,
+                    itemSize = bestSize,
+                    brandType = resolvedBrand,
+                    customerName = resolvedCust,
+                    customerNameLower = DailyProductionPoolCalculator.normalizeCustomerKey(resolvedCust),
+                    excessQty = if (excess > 0.001) excess.coerceAtMost(1_000_000.0) else 0.0,
+                    unit = bestUnit
+                )
+            }
+
+            // Ensure any removed items from previous batch also clear out stale auto-carryover docs
+            previousItems.forEach { prev ->
+                val cleanPrevItem = ItemCatalogUtils.normalizeItemName(prev.itemName)
+                if (cleanPrevItem.isEmpty()) return@forEach
+                val docId = excessDailyDocId(cleanBatchId, cleanPrevItem)
+                if (!entries.containsKey(docId)) {
+                    val (resolvedBrand, resolvedCust) = resolveBrandAndCustomer(prev.brandType, customerName)
+                    entries[docId] = ExcessProductionEntry(
+                        docId = docId,
+                        itemName = cleanPrevItem,
+                        itemNameLower = cleanPrevItem.lowercase(),
+                        itemSize = ItemCatalogUtils.normalizeItemSize(prev.itemSize),
+                        brandType = resolvedBrand,
+                        customerName = resolvedCust,
+                        customerNameLower = DailyProductionPoolCalculator.normalizeCustomerKey(resolvedCust),
+                        excessQty = 0.0,
+                        unit = prev.unit.trim().ifBlank { fallbackUnit }.take(20)
+                    )
+                }
+            }
+        } else {
+            val cleanProd = ItemCatalogUtils.normalizeItemName(productName)
+            if (cleanProd.isNotEmpty()) {
+                val excess = calculateLineExcessQty(targetQty, producedQty, deliveredQty)
+                val (resolvedBrand, resolvedCust) = resolveBrandAndCustomer("", customerName)
+                val docId = excessDailyDocId(cleanBatchId, cleanProd)
+                entries[docId] = ExcessProductionEntry(
+                    docId = docId,
+                    itemName = cleanProd,
+                    itemNameLower = cleanProd.lowercase(),
+                    itemSize = "",
+                    brandType = resolvedBrand,
+                    customerName = resolvedCust,
+                    customerNameLower = DailyProductionPoolCalculator.normalizeCustomerKey(resolvedCust),
+                    excessQty = if (excess > 0.001) excess.coerceAtMost(1_000_000.0) else 0.0,
+                    unit = fallbackUnit
+                )
+            }
+        }
+        return entries.values.toList()
+    }
+
+    fun calculateEntries(
+        batchId: String,
+        productName: String,
+        customerName: String,
+        targetQty: Double,
+        producedQty: Double,
+        deliveredQty: Double,
+        unit: String,
+        items: List<ProductionLineItem>
+    ): List<ExcessProductionEntry> {
+        val effectiveBatchId = batchId.trim().ifBlank { "preview" }
+        return calculateSyncTargets(
+            batchId = effectiveBatchId,
+            productName = productName,
+            customerName = customerName,
+            targetQty = targetQty,
+            producedQty = producedQty,
+            deliveredQty = deliveredQty,
+            unit = unit,
+            items = items
+        ).filter { it.excessQty > 0.001 }
+    }
+}
+
 data class PreviousCustomerDueItem(
     val batchId: String,
     val orderId: String,
@@ -888,6 +1148,144 @@ object ItemCatalogUtils {
     }
 }
 
+data class CatalogItemSuggestion(
+    val id: String,
+    val itemName: String,
+    val itemSize: String = "",
+    val itemColor: String = "",
+    val brandType: String = "",
+    val unit: String = "pcs",
+    val unitPrice: Double = 0.0,
+    val costPrice: Double = 0.0,
+    val profitPercent: Double = 0.0,
+    val isFromCustomerPreset: Boolean = false,
+    val isFromRegularPrice: Boolean = false
+)
+
+object ItemCatalogSuggestionBuilder {
+    fun matchesPrefix(itemName: String, query: String): Boolean {
+        val normalizedQuery = query.trim().replace(Regex("\\s+"), " ").lowercase()
+        if (normalizedQuery.isEmpty()) return true
+        val cleanName = itemName.trim().replace(Regex("\\s+"), " ")
+        if (cleanName.isEmpty()) return false
+        val lowerName = cleanName.lowercase()
+        return if (normalizedQuery.contains(' ')) {
+            lowerName.startsWith(normalizedQuery)
+        } else {
+            val firstWord = lowerName.split(' ').firstOrNull().orEmpty()
+            firstWord.startsWith(normalizedQuery) || lowerName.startsWith(normalizedQuery)
+        }
+    }
+
+    fun buildCustomerSuggestions(
+        customerItemPresets: List<CustomerItemPreset>,
+        customerName: String,
+        customerPhone: String,
+        query: String
+    ): List<CatalogItemSuggestion> {
+        return CustomerItemPresetLookup.forCustomer(
+            presets = customerItemPresets,
+            customerName = customerName,
+            customerPhone = customerPhone
+        )
+            .filter { matchesPrefix(it.itemName, query) }
+            .map { preset ->
+                CatalogItemSuggestion(
+                    id = "cust_${preset.id}_${preset.itemNameLower}",
+                    itemName = preset.itemName,
+                    itemSize = preset.itemSize,
+                    itemColor = "",
+                    brandType = ItemCatalogUtils.normalizeBrandType(preset.brandType),
+                    unit = preset.unit.ifBlank { "pcs" },
+                    unitPrice = preset.unitPrice,
+                    costPrice = preset.costPrice.coerceAtLeast(0.0),
+                    profitPercent = preset.profitPercent.coerceIn(0.0, 100.0),
+                    isFromCustomerPreset = true,
+                    isFromRegularPrice = false
+                )
+            }
+    }
+
+    fun buildBrandedCatalogSuggestions(
+        regularPrices: List<RegularPriceItem>,
+        savedItems: List<SavedItem>,
+        selectedBrandFilter: String,
+        query: String
+    ): List<CatalogItemSuggestion> {
+        val brandFilter = ItemCatalogUtils.normalizeBrandType(selectedBrandFilter)
+        val seenKeys = hashSetOf<String>()
+        val regBrandNamePairs = hashSetOf<String>()
+        val results = mutableListOf<CatalogItemSuggestion>()
+
+        regularPrices.forEach { reg ->
+            val regBrand = ItemCatalogUtils.normalizeBrandType(reg.brandType).ifBlank { ItemCatalogUtils.BRANDED }
+            if (brandFilter.isNotBlank() && regBrand != brandFilter) return@forEach
+            val cleanName = ItemCatalogUtils.normalizeItemName(reg.itemName)
+            if (cleanName.isEmpty() || !matchesPrefix(cleanName, query)) return@forEach
+            val cleanSize = ItemCatalogUtils.normalizeItemSize(reg.itemSize)
+            val cleanColor = ItemCatalogUtils.normalizeItemColor(reg.itemColor)
+            val nameLower = cleanName.lowercase()
+            val dedupKey = "${regBrand.lowercase()}||$nameLower||${cleanSize.lowercase()}||${cleanColor.lowercase()}"
+            if (seenKeys.add(dedupKey)) {
+                regBrandNamePairs.add("${regBrand.lowercase()}||$nameLower")
+                results.add(
+                    CatalogItemSuggestion(
+                        id = "reg_${reg.id}_$dedupKey",
+                        itemName = cleanName,
+                        itemSize = cleanSize,
+                        itemColor = cleanColor,
+                        brandType = regBrand,
+                        unit = reg.unit.ifBlank { "pcs" },
+                        unitPrice = reg.unitPrice.coerceAtLeast(0.0),
+                        costPrice = reg.costPrice.coerceAtLeast(0.0),
+                        profitPercent = reg.profitPercent.coerceIn(0.0, 100.0),
+                        isFromCustomerPreset = false,
+                        isFromRegularPrice = true
+                    )
+                )
+            }
+        }
+
+        savedItems.forEach { saved ->
+            val savedBrand = ItemCatalogUtils.normalizeBrandType(saved.defaultBrandType)
+            if (brandFilter.isNotBlank() && savedBrand != brandFilter) return@forEach
+            val cleanName = ItemCatalogUtils.normalizeItemName(saved.name)
+            if (cleanName.isEmpty() || !matchesPrefix(cleanName, query)) return@forEach
+            val cleanSize = ItemCatalogUtils.normalizeItemSize(saved.defaultSize)
+            val nameLower = cleanName.lowercase()
+            val pairKey = "${savedBrand.lowercase()}||$nameLower"
+            // Avoid redundant fallback row when Regular Price already defines this brand+item
+            if (savedBrand.isNotBlank() && pairKey in regBrandNamePairs) return@forEach
+            val dedupKey = "${savedBrand.lowercase()}||$nameLower||${cleanSize.lowercase()}||"
+            if (seenKeys.add(dedupKey)) {
+                results.add(
+                    CatalogItemSuggestion(
+                        id = "sav_${saved.id}_$dedupKey",
+                        itemName = cleanName,
+                        itemSize = cleanSize,
+                        itemColor = "",
+                        brandType = savedBrand,
+                        unit = saved.unit.ifBlank { "pcs" },
+                        unitPrice = saved.unitPrice.coerceAtLeast(0.0),
+                        costPrice = saved.defaultCostPrice.coerceAtLeast(0.0),
+                        profitPercent = saved.defaultProfitPercent.coerceIn(0.0, 100.0),
+                        isFromCustomerPreset = false,
+                        isFromRegularPrice = false
+                    )
+                )
+            }
+        }
+
+        return results.sortedWith(
+            compareBy<CatalogItemSuggestion> { it.itemName.lowercase() }
+                .thenBy { !it.isFromRegularPrice }
+                .thenBy { it.brandType.lowercase() }
+                .thenBy { it.itemSize.lowercase() }
+                .thenBy { it.unitPrice }
+        )
+    }
+}
+
 object CustomerItemPresetLookup {
     private fun presetMatchesCustomer(
         preset: CustomerItemPreset,
@@ -942,6 +1340,938 @@ object CustomerItemPresetLookup {
             }
         }
         return byItem.values.sortedBy { it.itemName.lowercase() }
+    }
+}
+
+object CustomerSuggestionLookup {
+    fun filterByNamePrefix(
+        savedCustomers: List<CustomerProfile>,
+        query: String
+    ): List<CustomerProfile> {
+        val cleanQuery = query.trim().replace(Regex("\\s+"), " ").lowercase()
+        if (cleanQuery.isEmpty()) return emptyList()
+        val digitQuery = cleanQuery.filter { it.isDigit() }
+        val primaryMatches = mutableListOf<CustomerProfile>()
+        val secondaryMatches = mutableListOf<CustomerProfile>()
+
+        savedCustomers.forEach { customer ->
+            val cleanName = customer.name.trim().replace(Regex("\\s+"), " ")
+            if (cleanName.isEmpty()) return@forEach
+            val lowerName = cleanName.lowercase()
+            if (lowerName.startsWith(cleanQuery)) {
+                primaryMatches.add(customer)
+            } else if (cleanQuery.length >= 2) {
+                val otherWords = lowerName.split(' ').drop(1)
+                val phoneDigits = customer.phone.filter { it.isDigit() }
+                if (otherWords.any { it.startsWith(cleanQuery) } ||
+                    (digitQuery.length >= 3 && phoneDigits.startsWith(digitQuery))
+                ) {
+                    secondaryMatches.add(customer)
+                }
+            }
+        }
+        return primaryMatches.sortedBy { it.name.lowercase() } +
+            secondaryMatches.sortedBy { it.name.lowercase() }
+    }
+}
+
+object OrderDuplicateLookup {
+    fun buildMatchSignature(
+        dateKey: String,
+        customerId: String,
+        customerName: String,
+        customerPhone: String
+    ): String {
+        val normalizedDate = DateKeyUtils.normalizeDateKey(dateKey) ?: dateKey.trim()
+        val cleanId = customerId.trim()
+        val identity = if (cleanId.isNotBlank()) {
+            "id:$cleanId"
+        } else {
+            CustomerIdentityUtils.normalizeKey(customerName, customerPhone)
+        }
+        return "$normalizedDate||$identity"
+    }
+
+    fun findSameDateCustomerOrders(
+        existingOrders: List<CustomerOrder>,
+        dateKey: String,
+        customerId: String,
+        customerName: String,
+        customerPhone: String,
+        excludeOrderId: String? = null
+    ): List<CustomerOrder> {
+        val normalizedDate = DateKeyUtils.normalizeDateKey(dateKey) ?: dateKey.trim()
+        if (normalizedDate.isEmpty()) return emptyList()
+        val cleanCustomerId = customerId.trim()
+        val cleanName = customerName.trim().replace(Regex("\\s+"), " ").lowercase()
+        val cleanPhoneDigits = customerPhone.filter { it.isDigit() }
+        if (cleanCustomerId.isEmpty() && cleanName.isEmpty() && cleanPhoneDigits.length < 6) {
+            return emptyList()
+        }
+
+        return existingOrders.filter { order ->
+            if (!excludeOrderId.isNullOrBlank() && order.id == excludeOrderId) return@filter false
+            if (order.orderStatus == OrderStatus.CANCELLED) return@filter false
+            val orderDate = DateKeyUtils.normalizeDateKey(order.dateKey) ?: order.dateKey.trim()
+            if (orderDate != normalizedDate) return@filter false
+
+            val idMatch = cleanCustomerId.isNotBlank() &&
+                order.customerId.isNotBlank() &&
+                order.customerId == cleanCustomerId
+            if (idMatch) return@filter true
+
+            val orderNameLower = order.customerName.trim().replace(Regex("\\s+"), " ").lowercase()
+            val orderPhoneDigits = order.customerPhone.filter { it.isDigit() }
+            val phoneMatch = cleanPhoneDigits.length >= 6 &&
+                orderPhoneDigits.length >= 6 &&
+                cleanPhoneDigits == orderPhoneDigits
+            if (phoneMatch) return@filter true
+
+            val phoneConflict = cleanPhoneDigits.length >= 6 &&
+                orderPhoneDigits.length >= 6 &&
+                cleanPhoneDigits != orderPhoneDigits
+            cleanName.isNotEmpty() && orderNameLower == cleanName && !phoneConflict
+        }
+    }
+}
+
+data class OrderTaxBreakdown(
+    val subtotalAmount: Double,
+    val vatPercent: Double,
+    val vatAmount: Double,
+    val taxPercent: Double,
+    val taxAmount: Double,
+    val grandTotal: Double
+)
+
+object OrderPricingCalculator {
+    const val MAX_TAX_RATE_PERCENT = 100.0
+    const val MAX_ORDER_AMOUNT = 100_000_000.0
+
+    private fun round2(value: Double): Double =
+        kotlin.math.round(value.coerceAtLeast(0.0) * 100.0) / 100.0
+
+    fun calculate(
+        itemsSubtotal: Double,
+        vatPercent: Double,
+        taxPercent: Double
+    ): OrderTaxBreakdown {
+        val safeSubtotal = round2(itemsSubtotal.takeIf { it.isFinite() } ?: 0.0)
+            .coerceIn(0.0, MAX_ORDER_AMOUNT)
+        val safeVatPct = (vatPercent.takeIf { it.isFinite() } ?: 0.0)
+            .coerceIn(0.0, MAX_TAX_RATE_PERCENT)
+        val safeTaxPct = (taxPercent.takeIf { it.isFinite() } ?: 0.0)
+            .coerceIn(0.0, MAX_TAX_RATE_PERCENT)
+        val vatAmt = round2(safeSubtotal * (safeVatPct / 100.0))
+        val taxAmt = round2(safeSubtotal * (safeTaxPct / 100.0))
+        val grandTotal = round2(safeSubtotal + vatAmt + taxAmt)
+            .coerceIn(0.0, MAX_ORDER_AMOUNT)
+        return OrderTaxBreakdown(
+            subtotalAmount = safeSubtotal,
+            vatPercent = round2(safeVatPct),
+            vatAmount = vatAmt,
+            taxPercent = round2(safeTaxPct),
+            taxAmount = taxAmt,
+            grandTotal = grandTotal
+        )
+    }
+
+    fun calculateFromAmounts(
+        itemsSubtotal: Double,
+        vatAmount: Double,
+        taxAmount: Double
+    ): OrderTaxBreakdown {
+        val safeSubtotal = round2(itemsSubtotal.takeIf { it.isFinite() } ?: 0.0)
+            .coerceIn(0.0, MAX_ORDER_AMOUNT)
+        val safeVatAmt = round2((vatAmount.takeIf { it.isFinite() } ?: 0.0).coerceIn(0.0, MAX_ORDER_AMOUNT))
+        val safeTaxAmt = round2((taxAmount.takeIf { it.isFinite() } ?: 0.0).coerceIn(0.0, MAX_ORDER_AMOUNT))
+        val vatPct = if (safeSubtotal > 0.0) {
+            round2(((safeVatAmt / safeSubtotal) * 100.0).coerceIn(0.0, MAX_TAX_RATE_PERCENT))
+        } else 0.0
+        val taxPct = if (safeSubtotal > 0.0) {
+            round2(((safeTaxAmt / safeSubtotal) * 100.0).coerceIn(0.0, MAX_TAX_RATE_PERCENT))
+        } else 0.0
+        val grandTotal = round2(safeSubtotal + safeVatAmt + safeTaxAmt)
+            .coerceIn(0.0, MAX_ORDER_AMOUNT)
+        return OrderTaxBreakdown(
+            subtotalAmount = safeSubtotal,
+            vatPercent = vatPct,
+            vatAmount = safeVatAmt,
+            taxPercent = taxPct,
+            taxAmount = safeTaxAmt,
+            grandTotal = grandTotal
+        )
+    }
+}
+
+data class CollectionActivityEntry(
+    val orderId: String,
+    val customerName: String,
+    val paidDate: String,
+    val amount: Double,
+    val paymentMethod: String,
+    val collectedBy: String
+)
+
+data class CollectionMetricsSummary(
+    val totalCollected: Double = 0.0,
+    val todayCollected: Double = 0.0,
+    val selectedDateCollected: Double = 0.0,
+    val monthCollected: Double = 0.0,
+    val monthPrefix: String = "",
+    val totalDue: Double = 0.0,
+    val totalBilled: Double = 0.0,
+    val collectionPercent: Int = 0,
+    val fullPaidOrdersCount: Int = 0,
+    val partialPaidOrdersCount: Int = 0,
+    val unpaidOrdersCount: Int = 0,
+    val recentCollections: List<CollectionActivityEntry> = emptyList()
+)
+
+object DashboardCollectionCalculator {
+    fun compute(
+        allOrders: List<CustomerOrder>,
+        selectedDateKey: String,
+        todayDateKey: String = DateKeyUtils.todayKey()
+    ): CollectionMetricsSummary {
+        val activeOrders = allOrders.filter { it.orderStatus != OrderStatus.CANCELLED }
+        val normalizedToday = DateKeyUtils.normalizeDateKey(todayDateKey) ?: todayDateKey
+        val normalizedSelected = DateKeyUtils.normalizeDateKey(selectedDateKey) ?: selectedDateKey
+        val monthPrefix = normalizedSelected.take(7)
+
+        val totalBilled = activeOrders.sumOf { it.totalAmount.coerceAtLeast(0.0) }
+        val totalCollected = activeOrders.sumOf { it.effectivePaidAmount }
+        val totalDue = (totalBilled - totalCollected).coerceAtLeast(0.0)
+        val collectionPct = if (totalBilled <= 0.0) {
+            0
+        } else {
+            ((totalCollected / totalBilled) * 100.0).toInt().coerceIn(0, 100)
+        }
+
+        val todayCollected = activeOrders.sumOf { it.collectedAmountOnDate(normalizedToday) }
+        val selectedDateCollected = activeOrders.sumOf { it.collectedAmountOnDate(normalizedSelected) }
+        val monthCollected = activeOrders.sumOf { order ->
+            collectedAmountInMonth(order, monthPrefix)
+        }
+
+        val fullPaidCount = activeOrders.count {
+            it.paymentState == PaymentStatus.PAID && it.effectivePaidAmount > 0.009
+        }
+        val partialPaidCount = activeOrders.count {
+            it.paymentState == PaymentStatus.PARTIAL && it.effectivePaidAmount > 0.009
+        }
+        val unpaidCount = activeOrders.count {
+            it.effectivePaidAmount <= 0.009 && it.totalAmount > 0.009
+        }
+
+        val entries = mutableListOf<CollectionActivityEntry>()
+        activeOrders.forEach { order ->
+            val effectivePaid = order.effectivePaidAmount
+            if (effectivePaid <= 0.009) return@forEach
+            if (order.paymentHistory.isEmpty()) {
+                val rawDate = order.lastPaidDate.ifBlank { order.dateKey }
+                val pDate = DateKeyUtils.normalizeDateKey(rawDate) ?: rawDate
+                entries.add(
+                    CollectionActivityEntry(
+                        orderId = order.id,
+                        customerName = order.customerName,
+                        paidDate = pDate,
+                        amount = effectivePaid,
+                        paymentMethod = order.lastPaymentMethod.ifBlank { "Cash" },
+                        collectedBy = order.lastCollectedBy.trim()
+                    )
+                )
+            } else {
+                var historySum = 0.0
+                order.paymentHistory.forEach { hist ->
+                    val amt = hist.amount.coerceAtLeast(0.0)
+                    if (amt > 0.009) {
+                        historySum += amt
+                        val pDate = DateKeyUtils.normalizeDateKey(hist.paidDate) ?: hist.paidDate
+                        entries.add(
+                            CollectionActivityEntry(
+                                orderId = order.id,
+                                customerName = order.customerName,
+                                paidDate = pDate,
+                                amount = amt,
+                                paymentMethod = hist.paymentMethod.ifBlank { "Cash" },
+                                collectedBy = hist.collectedBy.trim()
+                            )
+                        )
+                    }
+                }
+                val unrecordedDelta = (effectivePaid - historySum).coerceAtLeast(0.0)
+                if (unrecordedDelta > 0.009) {
+                    val rawDate = order.lastPaidDate.ifBlank { order.dateKey }
+                    val pDate = DateKeyUtils.normalizeDateKey(rawDate) ?: rawDate
+                    entries.add(
+                        CollectionActivityEntry(
+                            orderId = order.id,
+                            customerName = order.customerName,
+                            paidDate = pDate,
+                            amount = unrecordedDelta,
+                            paymentMethod = order.lastPaymentMethod.ifBlank { "Cash" },
+                            collectedBy = order.lastCollectedBy.trim()
+                        )
+                    )
+                }
+            }
+        }
+        val recentCollections = entries
+            .sortedWith(
+                compareByDescending<CollectionActivityEntry> { it.paidDate }
+                    .thenByDescending { it.amount }
+            )
+            .take(5)
+
+        return CollectionMetricsSummary(
+            totalCollected = totalCollected,
+            todayCollected = todayCollected,
+            selectedDateCollected = selectedDateCollected,
+            monthCollected = monthCollected,
+            monthPrefix = monthPrefix,
+            totalDue = totalDue,
+            totalBilled = totalBilled,
+            collectionPercent = collectionPct,
+            fullPaidOrdersCount = fullPaidCount,
+            partialPaidOrdersCount = partialPaidCount,
+            unpaidOrdersCount = unpaidCount,
+            recentCollections = recentCollections
+        )
+    }
+
+    private fun collectedAmountInMonth(order: CustomerOrder, yearMonthPrefix: String): Double {
+        if (order.orderStatus == OrderStatus.CANCELLED || yearMonthPrefix.length < 7) return 0.0
+        val effectivePaid = order.effectivePaidAmount
+        if (effectivePaid <= 0.0) return 0.0
+        if (order.paymentHistory.isEmpty()) {
+            val rawDate = order.lastPaidDate.ifBlank { order.dateKey }
+            val fallbackDate = DateKeyUtils.normalizeDateKey(rawDate) ?: rawDate
+            return if (fallbackDate.startsWith(yearMonthPrefix)) effectivePaid else 0.0
+        }
+        val historyMatched = order.paymentHistory
+            .filter {
+                val pDate = DateKeyUtils.normalizeDateKey(it.paidDate) ?: it.paidDate
+                pDate.startsWith(yearMonthPrefix)
+            }
+            .sumOf { it.amount.coerceAtLeast(0.0) }
+        val historyTotal = order.paymentHistory.sumOf { it.amount.coerceAtLeast(0.0) }
+        val unrecordedDelta = (effectivePaid - historyTotal).coerceAtLeast(0.0)
+        val rawDate = order.lastPaidDate.ifBlank { order.dateKey }
+        val fallbackDate = DateKeyUtils.normalizeDateKey(rawDate) ?: rawDate
+        val deltaForMonth = if (unrecordedDelta > 0.009 && fallbackDate.startsWith(yearMonthPrefix)) unrecordedDelta else 0.0
+        return (historyMatched + deltaForMonth).coerceAtMost(effectivePaid)
+    }
+}
+
+enum class ExpenseCategory(val label: String) {
+    RAW_MATERIAL("Raw Material"),
+    SALARY_LABOR("Salary / Labor"),
+    RENT_UTILITY("Rent & Utility"),
+    PACKAGING("Packaging"),
+    TRANSPORT("Transport"),
+    OTHER("Other");
+
+    companion object {
+        fun fromRaw(raw: String): ExpenseCategory {
+            val clean = raw.trim()
+            return entries.firstOrNull {
+                it.label.equals(clean, ignoreCase = true) || it.name.equals(clean, ignoreCase = true)
+            } ?: OTHER
+        }
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class DailyExpense(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val dateKey: String = DateKeyUtils.todayKey(),
+    val category: String = ExpenseCategory.OTHER.label,
+    val title: String = "",
+    val amount: Double = 0.0,
+    val paymentMethod: String = "Cash",
+    val notes: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ProfitSettings(
+    @DocumentId val id: String = "profitConfig",
+    val userId: String = "",
+    val defaultSellProfitPercent: Double = 0.0,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+enum class ProfitSource(val label: String) {
+    NONE("Not Set"),
+    LINE_COST("Item Cost"),
+    ORDER_COST("Order Cost"),
+    LINE_PERCENT("Item Line %"),
+    ORDER_PERCENT("Order %"),
+    CUSTOMER_PERCENT("Customer %"),
+    ITEM_CATALOG_PERCENT("Catalog %"),
+    GLOBAL_PERCENT("Global Sell %"),
+    MIXED("Mixed Cost + %")
+}
+
+data class LineProfitResolution(
+    val revenueExclTax: Double = 0.0,
+    val explicitCostAmount: Double = 0.0,
+    val impliedCostAmount: Double = 0.0,
+    val effectiveCostAmount: Double = 0.0,
+    val grossProfitAmount: Double = 0.0,
+    val appliedProfitPercent: Double = 0.0,
+    val source: ProfitSource = ProfitSource.NONE
+)
+
+data class OrderProfitResolution(
+    val orderId: String = "",
+    val revenueExclTax: Double = 0.0,
+    val explicitCostAmount: Double = 0.0,
+    val impliedCostAmount: Double = 0.0,
+    val effectiveCostAmount: Double = 0.0,
+    val grossProfitAmount: Double = 0.0,
+    val effectiveProfitPercent: Double = 0.0,
+    val costBasedGrossProfit: Double = 0.0,
+    val percentBasedGrossProfit: Double = 0.0,
+    val resolvedFromCostCount: Int = 0,
+    val resolvedFromPercentCount: Int = 0,
+    val primarySource: ProfitSource = ProfitSource.NONE,
+    val lines: List<LineProfitResolution> = emptyList()
+) {
+    val hasProfitBasis: Boolean
+        get() = resolvedFromCostCount > 0 ||
+            resolvedFromPercentCount > 0 ||
+            explicitCostAmount > 0.009 ||
+            percentBasedGrossProfit > 0.009
+}
+
+object OrderProfitResolver {
+
+    class LookupIndex(
+        allCustomers: List<CustomerProfile> = emptyList(),
+        savedItems: List<SavedItem> = emptyList(),
+        regularPrices: List<RegularPriceItem> = emptyList(),
+        customerItemPresets: List<CustomerItemPreset> = emptyList(),
+        val profitSettings: ProfitSettings = ProfitSettings()
+    ) {
+        private val customersById = allCustomers
+            .filter { it.id.isNotBlank() }
+            .associateBy { it.id }
+
+        private val customersByKey = buildMap<String, CustomerProfile> {
+            allCustomers.forEach { customer ->
+                val key = CustomerIdentityUtils.normalizeKey(customer.name, customer.phone)
+                if (key.isNotBlank()) {
+                    val existing = this[key]
+                    if (existing == null || (existing.defaultProfitPercent <= 0.0 && customer.defaultProfitPercent > 0.0)) {
+                        put(key, customer)
+                    }
+                }
+            }
+        }
+
+        private val presetsByExactKey = linkedMapOf<String, Double>()
+        private val presetsByCustItem = linkedMapOf<String, Double>()
+
+        private val regByExactKey = linkedMapOf<String, Double>()
+        private val regByBrandItem = linkedMapOf<String, Double>()
+        private val regByItem = linkedMapOf<String, Double>()
+
+        private val savedByExactKey = linkedMapOf<String, Double>()
+        private val savedByItem = linkedMapOf<String, Double>()
+
+        init {
+            customerItemPresets.forEach { preset ->
+                val pct = preset.profitPercent.coerceIn(0.0, 100.0)
+                if (pct > 0.0) {
+                    val cKey = preset.customerKey.trim().ifBlank {
+                        CustomerIdentityUtils.normalizeKey(preset.customerName, "")
+                    }
+                    val itemLower = ItemCatalogUtils.normalizeItemName(preset.itemName).lowercase()
+                    val normSize = ItemCatalogUtils.normalizeItemSize(preset.itemSize).lowercase()
+                    val normBrand = ItemCatalogUtils.normalizeBrandType(preset.brandType).lowercase()
+                    if (cKey.isNotBlank() && itemLower.isNotBlank()) {
+                        presetsByExactKey.putIfAbsent("$cKey||$itemLower||$normSize||$normBrand", pct)
+                        presetsByCustItem.putIfAbsent("$cKey||$itemLower", pct)
+                    }
+                }
+            }
+
+            regularPrices.forEach { reg ->
+                val pct = reg.profitPercent.coerceIn(0.0, 100.0)
+                if (pct > 0.0) {
+                    val itemLower = ItemCatalogUtils.normalizeItemName(reg.itemName).lowercase()
+                    val normSize = ItemCatalogUtils.normalizeItemSize(reg.itemSize).lowercase()
+                    val normBrand = ItemCatalogUtils.normalizeBrandType(reg.brandType).lowercase()
+                    if (itemLower.isNotBlank()) {
+                        regByExactKey.putIfAbsent("$normBrand||$itemLower||$normSize", pct)
+                        regByBrandItem.putIfAbsent("$normBrand||$itemLower", pct)
+                        regByItem.putIfAbsent(itemLower, pct)
+                    }
+                }
+            }
+
+            savedItems.forEach { saved ->
+                val pct = saved.defaultProfitPercent.coerceIn(0.0, 100.0)
+                if (pct > 0.0) {
+                    val itemLower = ItemCatalogUtils.normalizeItemName(saved.name).lowercase()
+                    val normSize = ItemCatalogUtils.normalizeItemSize(saved.defaultSize).lowercase()
+                    val normBrand = ItemCatalogUtils.normalizeBrandType(saved.defaultBrandType).lowercase()
+                    if (itemLower.isNotBlank()) {
+                        savedByExactKey.putIfAbsent("$normBrand||$itemLower||$normSize", pct)
+                        savedByItem.putIfAbsent(itemLower, pct)
+                    }
+                }
+            }
+        }
+
+        fun resolveCustomerProfitPercent(customerId: String, customerName: String, customerPhone: String): Double {
+            val byId = customerId.trim().takeIf { it.isNotBlank() }?.let { customersById[it] }
+            if (byId != null && byId.defaultProfitPercent > 0.0) {
+                return byId.defaultProfitPercent.coerceIn(0.0, 100.0)
+            }
+            val custKey = CustomerIdentityUtils.normalizeKey(customerName, customerPhone)
+            val byKey = custKey.takeIf { it.isNotBlank() }?.let { customersByKey[it] }
+            if (byKey != null && byKey.defaultProfitPercent > 0.0) {
+                return byKey.defaultProfitPercent.coerceIn(0.0, 100.0)
+            }
+            if (customerPhone.isNotBlank()) {
+                val byNameOnly = CustomerIdentityUtils.normalizeKey(customerName, "")
+                    .takeIf { it.isNotBlank() }
+                    ?.let { customersByKey[it] }
+                if (byNameOnly != null && byNameOnly.defaultProfitPercent > 0.0) {
+                    return byNameOnly.defaultProfitPercent.coerceIn(0.0, 100.0)
+                }
+            }
+            return 0.0
+        }
+
+        fun resolveCatalogItemProfitPercent(
+            customerName: String,
+            customerPhone: String,
+            line: OrderLineItem
+        ): Double {
+            val itemLower = ItemCatalogUtils.normalizeItemName(line.itemName).lowercase()
+            if (itemLower.isBlank()) return 0.0
+            val normSize = ItemCatalogUtils.normalizeItemSize(line.itemSize).lowercase()
+            val normBrand = ItemCatalogUtils.normalizeBrandType(line.brandType).lowercase()
+            val custKey = CustomerIdentityUtils.normalizeKey(customerName, customerPhone)
+            val nameOnlyKey = CustomerIdentityUtils.normalizeKey(customerName, "")
+
+            if (custKey.isNotBlank()) {
+                presetsByExactKey["$custKey||$itemLower||$normSize||$normBrand"]?.let { return it }
+                presetsByCustItem["$custKey||$itemLower"]?.let { return it }
+            }
+            if (nameOnlyKey.isNotBlank() && nameOnlyKey != custKey) {
+                presetsByExactKey["$nameOnlyKey||$itemLower||$normSize||$normBrand"]?.let { return it }
+                presetsByCustItem["$nameOnlyKey||$itemLower"]?.let { return it }
+            }
+
+            regByExactKey["$normBrand||$itemLower||$normSize"]?.let { return it }
+            if (normBrand.isNotBlank()) {
+                regByBrandItem["$normBrand||$itemLower"]?.let { return it }
+            }
+            regByItem[itemLower]?.let { return it }
+
+            savedByExactKey["$normBrand||$itemLower||$normSize"]?.let { return it }
+            savedByItem[itemLower]?.let { return it }
+
+            return 0.0
+        }
+
+        val globalDefaultPercent: Double
+            get() = profitSettings.defaultSellProfitPercent.coerceIn(0.0, 100.0)
+    }
+
+    fun resolveOrder(
+        order: CustomerOrder,
+        allCustomers: List<CustomerProfile> = emptyList(),
+        savedItems: List<SavedItem> = emptyList(),
+        regularPrices: List<RegularPriceItem> = emptyList(),
+        customerItemPresets: List<CustomerItemPreset> = emptyList(),
+        profitSettings: ProfitSettings = ProfitSettings()
+    ): OrderProfitResolution {
+        val index = LookupIndex(
+            allCustomers = allCustomers,
+            savedItems = savedItems,
+            regularPrices = regularPrices,
+            customerItemPresets = customerItemPresets,
+            profitSettings = profitSettings
+        )
+        return resolveOrderWithIndex(order, index)
+    }
+
+    fun resolveOrderWithIndex(
+        order: CustomerOrder,
+        index: LookupIndex
+    ): OrderProfitResolution {
+        val orderRev = order.effectiveSubtotalAmount.coerceAtLeast(0.0)
+        val items = order.effectiveItems
+        if (items.isEmpty()) {
+            val orderPct = order.profitPercent.coerceIn(0.0, 100.0)
+            val custPct = index.resolveCustomerProfitPercent(order.customerId, order.customerName, order.customerPhone)
+            val globalPct = index.globalDefaultPercent
+            val legacyCost = order.totalCostAmount.coerceAtLeast(0.0)
+            val singleRes = resolveSingleLine(
+                line = OrderLineItem(itemName = order.itemName, quantity = order.quantity, unit = order.unit, unitPrice = order.unitPrice, lineTotal = orderRev),
+                lineRev = orderRev,
+                legacyOrderCostShare = legacyCost,
+                orderProfitPercent = orderPct,
+                customerProfitPercent = custPct,
+                catalogProfitPercent = 0.0,
+                globalProfitPercent = globalPct
+            )
+            return OrderProfitResolution(
+                orderId = order.id,
+                revenueExclTax = orderRev,
+                explicitCostAmount = singleRes.explicitCostAmount,
+                impliedCostAmount = singleRes.impliedCostAmount,
+                effectiveCostAmount = singleRes.effectiveCostAmount,
+                grossProfitAmount = singleRes.grossProfitAmount,
+                effectiveProfitPercent = singleRes.appliedProfitPercent,
+                costBasedGrossProfit = if (singleRes.source == ProfitSource.LINE_COST || singleRes.source == ProfitSource.ORDER_COST) singleRes.grossProfitAmount else 0.0,
+                percentBasedGrossProfit = if (singleRes.source != ProfitSource.NONE && singleRes.source != ProfitSource.LINE_COST && singleRes.source != ProfitSource.ORDER_COST) singleRes.grossProfitAmount else 0.0,
+                resolvedFromCostCount = if (singleRes.source == ProfitSource.LINE_COST || singleRes.source == ProfitSource.ORDER_COST) 1 else 0,
+                resolvedFromPercentCount = if (singleRes.source != ProfitSource.NONE && singleRes.source != ProfitSource.LINE_COST && singleRes.source != ProfitSource.ORDER_COST) 1 else 0,
+                primarySource = singleRes.source,
+                lines = listOf(singleRes)
+            )
+        }
+
+        val lineSum = items.sumOf {
+            if (it.lineTotal > 0.0) it.lineTotal else (it.quantity.coerceAtLeast(0.0) * it.unitPrice.coerceAtLeast(0.0))
+        }
+        val anyLineHasCost = items.any { it.costPrice > 0.0 }
+        val legacyOrderLevelCost = if (!anyLineHasCost && order.totalCostAmount > 0.0) {
+            order.totalCostAmount.coerceAtLeast(0.0)
+        } else {
+            0.0
+        }
+        val orderPct = order.profitPercent.coerceIn(0.0, 100.0)
+        val custPct = index.resolveCustomerProfitPercent(order.customerId, order.customerName, order.customerPhone)
+        val globalPct = index.globalDefaultPercent
+
+        val resolvedLines = items.map { line ->
+            val rawLineAmt = if (line.lineTotal > 0.0) {
+                line.lineTotal.coerceAtLeast(0.0)
+            } else {
+                (line.quantity.coerceAtLeast(0.0) * line.unitPrice.coerceAtLeast(0.0)).coerceAtLeast(0.0)
+            }
+            val ratio = if (lineSum > 0.0) {
+                (rawLineAmt / lineSum).coerceIn(0.0, 1.0)
+            } else {
+                1.0 / items.size.coerceAtLeast(1)
+            }
+            val lineRev = if (orderRev > 0.0) orderRev * ratio else rawLineAmt
+            val legacyCostShare = legacyOrderLevelCost * ratio
+            val catalogPct = index.resolveCatalogItemProfitPercent(
+                customerName = order.customerName,
+                customerPhone = order.customerPhone,
+                line = line
+            )
+            resolveSingleLine(
+                line = line,
+                lineRev = lineRev,
+                legacyOrderCostShare = legacyCostShare,
+                orderProfitPercent = orderPct,
+                customerProfitPercent = custPct,
+                catalogProfitPercent = catalogPct,
+                globalProfitPercent = globalPct
+            )
+        }
+
+        val explicitCost = resolvedLines.sumOf { it.explicitCostAmount }
+        val impliedCost = resolvedLines.sumOf { it.impliedCostAmount }
+        val effectiveCost = explicitCost + impliedCost
+        val grossProfit = resolvedLines.sumOf { it.grossProfitAmount }
+        val costBasedProfit = resolvedLines
+            .filter { it.source == ProfitSource.LINE_COST || it.source == ProfitSource.ORDER_COST }
+            .sumOf { it.grossProfitAmount }
+        val percentBasedProfit = resolvedLines
+            .filter {
+                it.source != ProfitSource.NONE &&
+                    it.source != ProfitSource.LINE_COST &&
+                    it.source != ProfitSource.ORDER_COST
+            }
+            .sumOf { it.grossProfitAmount }
+        val costCount = resolvedLines.count { it.source == ProfitSource.LINE_COST || it.source == ProfitSource.ORDER_COST }
+        val pctCount = resolvedLines.count {
+            it.source != ProfitSource.NONE &&
+                it.source != ProfitSource.LINE_COST &&
+                it.source != ProfitSource.ORDER_COST
+        }
+        val activeSources = resolvedLines.map { it.source }.filter { it != ProfitSource.NONE }.distinct()
+        val primarySource = when {
+            activeSources.isEmpty() -> ProfitSource.NONE
+            activeSources.size == 1 -> activeSources.first()
+            else -> ProfitSource.MIXED
+        }
+        val effectivePct = if (orderRev > 0.0) ((grossProfit / orderRev) * 100.0) else 0.0
+
+        return OrderProfitResolution(
+            orderId = order.id,
+            revenueExclTax = orderRev,
+            explicitCostAmount = explicitCost,
+            impliedCostAmount = impliedCost,
+            effectiveCostAmount = effectiveCost,
+            grossProfitAmount = grossProfit,
+            effectiveProfitPercent = effectivePct,
+            costBasedGrossProfit = costBasedProfit,
+            percentBasedGrossProfit = percentBasedProfit,
+            resolvedFromCostCount = costCount,
+            resolvedFromPercentCount = pctCount,
+            primarySource = primarySource,
+            lines = resolvedLines
+        )
+    }
+
+    private fun resolveSingleLine(
+        line: OrderLineItem,
+        lineRev: Double,
+        legacyOrderCostShare: Double,
+        orderProfitPercent: Double,
+        customerProfitPercent: Double,
+        catalogProfitPercent: Double,
+        globalProfitPercent: Double
+    ): LineProfitResolution {
+        val cleanLinePct = line.profitPercent.coerceIn(0.0, 100.0)
+        if (cleanLinePct > 0.0) {
+            val gross = lineRev * (cleanLinePct / 100.0)
+            val implied = (lineRev - gross).coerceAtLeast(0.0)
+            return LineProfitResolution(
+                revenueExclTax = lineRev,
+                explicitCostAmount = 0.0,
+                impliedCostAmount = implied,
+                effectiveCostAmount = implied,
+                grossProfitAmount = gross,
+                appliedProfitPercent = cleanLinePct,
+                source = ProfitSource.LINE_PERCENT
+            )
+        }
+        if (line.costPrice > 0.0) {
+            val cost = line.costTotal.coerceAtLeast(0.0)
+            val gross = lineRev - cost
+            val effPct = if (lineRev > 0.0) ((gross / lineRev) * 100.0) else 0.0
+            return LineProfitResolution(
+                revenueExclTax = lineRev,
+                explicitCostAmount = cost,
+                impliedCostAmount = 0.0,
+                effectiveCostAmount = cost,
+                grossProfitAmount = gross,
+                appliedProfitPercent = effPct,
+                source = ProfitSource.LINE_COST
+            )
+        }
+        if (orderProfitPercent > 0.0) {
+            val gross = lineRev * (orderProfitPercent / 100.0)
+            val implied = (lineRev - gross).coerceAtLeast(0.0)
+            return LineProfitResolution(
+                revenueExclTax = lineRev,
+                explicitCostAmount = 0.0,
+                impliedCostAmount = implied,
+                effectiveCostAmount = implied,
+                grossProfitAmount = gross,
+                appliedProfitPercent = orderProfitPercent,
+                source = ProfitSource.ORDER_PERCENT
+            )
+        }
+        if (legacyOrderCostShare > 0.0) {
+            val gross = lineRev - legacyOrderCostShare
+            val effPct = if (lineRev > 0.0) ((gross / lineRev) * 100.0) else 0.0
+            return LineProfitResolution(
+                revenueExclTax = lineRev,
+                explicitCostAmount = legacyOrderCostShare,
+                impliedCostAmount = 0.0,
+                effectiveCostAmount = legacyOrderCostShare,
+                grossProfitAmount = gross,
+                appliedProfitPercent = effPct,
+                source = ProfitSource.ORDER_COST
+            )
+        }
+        val fallbackPctAndSource: Pair<Double, ProfitSource> = when {
+            customerProfitPercent > 0.0 -> customerProfitPercent to ProfitSource.CUSTOMER_PERCENT
+            catalogProfitPercent > 0.0 -> catalogProfitPercent to ProfitSource.ITEM_CATALOG_PERCENT
+            globalProfitPercent > 0.0 -> globalProfitPercent to ProfitSource.GLOBAL_PERCENT
+            else -> 0.0 to ProfitSource.NONE
+        }
+        val (pct, source) = fallbackPctAndSource
+        if (pct > 0.0) {
+            val gross = lineRev * (pct / 100.0)
+            val implied = (lineRev - gross).coerceAtLeast(0.0)
+            return LineProfitResolution(
+                revenueExclTax = lineRev,
+                explicitCostAmount = 0.0,
+                impliedCostAmount = implied,
+                effectiveCostAmount = implied,
+                grossProfitAmount = gross,
+                appliedProfitPercent = pct,
+                source = source
+            )
+        }
+        return LineProfitResolution(
+            revenueExclTax = lineRev,
+            explicitCostAmount = 0.0,
+            impliedCostAmount = 0.0,
+            effectiveCostAmount = 0.0,
+            grossProfitAmount = 0.0,
+            appliedProfitPercent = 0.0,
+            source = ProfitSource.NONE
+        )
+    }
+}
+
+data class PeriodProfitStats(
+    val revenueExclTax: Double = 0.0,
+    val itemCost: Double = 0.0,
+    val grossProfit: Double = 0.0,
+    val ownCourierExpense: Double = 0.0,
+    val dailyExpenses: Double = 0.0,
+    val netProfit: Double = 0.0,
+    val explicitItemCost: Double = itemCost,
+    val costBasedGrossProfit: Double = 0.0,
+    val percentBasedGrossProfit: Double = 0.0
+) {
+    val totalOperatingExpenses: Double
+        get() = ownCourierExpense + dailyExpenses
+}
+
+data class ProfitMetricsSummary(
+    val allTime: PeriodProfitStats = PeriodProfitStats(),
+    val today: PeriodProfitStats = PeriodProfitStats(),
+    val selectedDate: PeriodProfitStats = PeriodProfitStats(),
+    val month: PeriodProfitStats = PeriodProfitStats(),
+    val monthPrefix: String = "",
+    val ordersCount: Int = 0,
+    val ordersWithCostCount: Int = 0,
+    val expensesCount: Int = 0,
+    val grossMarginPercent: Int = 0,
+    val recentExpenses: List<DailyExpense> = emptyList(),
+    val globalDefaultProfitPercent: Double = 0.0,
+    val ordersWithPercentProfitCount: Int = 0
+)
+
+object DashboardProfitCalculator {
+    private fun computePeriod(
+        orders: List<CustomerOrder>,
+        deliveries: List<DeliveryRecord>,
+        expenses: List<DailyExpense>,
+        resolutionsByOrderId: Map<String, OrderProfitResolution>
+    ): PeriodProfitStats {
+        val revenueExclTax = orders.sumOf { it.effectiveSubtotalAmount.coerceAtLeast(0.0) }
+        val resolvedList = orders.mapNotNull { resolutionsByOrderId[it.id] }
+        val explicitCost = resolvedList.sumOf { it.explicitCostAmount }
+        val costBasedGross = resolvedList.sumOf { it.costBasedGrossProfit }
+        val percentBasedGross = resolvedList.sumOf { it.percentBasedGrossProfit }
+        val grossProfit = resolvedList.sumOf { it.grossProfitAmount }
+        val ownCourierExpense = deliveries.sumOf { it.companyCourierCharge.coerceAtLeast(0.0) }
+        val dailyExpenses = expenses.sumOf { it.amount.coerceAtLeast(0.0) }
+        val netProfit = grossProfit - ownCourierExpense - dailyExpenses
+        return PeriodProfitStats(
+            revenueExclTax = revenueExclTax,
+            itemCost = explicitCost,
+            grossProfit = grossProfit,
+            ownCourierExpense = ownCourierExpense,
+            dailyExpenses = dailyExpenses,
+            netProfit = netProfit,
+            explicitItemCost = explicitCost,
+            costBasedGrossProfit = costBasedGross,
+            percentBasedGrossProfit = percentBasedGross
+        )
+    }
+
+    fun compute(
+        allOrders: List<CustomerOrder>,
+        allDeliveries: List<DeliveryRecord>,
+        allExpenses: List<DailyExpense>,
+        selectedDateKey: String,
+        todayDateKey: String = DateKeyUtils.todayKey(),
+        allCustomers: List<CustomerProfile> = emptyList(),
+        savedItems: List<SavedItem> = emptyList(),
+        regularPrices: List<RegularPriceItem> = emptyList(),
+        customerItemPresets: List<CustomerItemPreset> = emptyList(),
+        profitSettings: ProfitSettings = ProfitSettings()
+    ): ProfitMetricsSummary {
+        val activeOrders = allOrders.filter { it.orderStatus != OrderStatus.CANCELLED }
+        val cancelledOrderIds = allOrders
+            .filter { it.orderStatus == OrderStatus.CANCELLED }
+            .map { it.id }
+            .toSet()
+        val activeDeliveries = allDeliveries.filter { it.orderId !in cancelledOrderIds }
+
+        val lookupIndex = OrderProfitResolver.LookupIndex(
+            allCustomers = allCustomers,
+            savedItems = savedItems,
+            regularPrices = regularPrices,
+            customerItemPresets = customerItemPresets,
+            profitSettings = profitSettings
+        )
+        val resolutionsByOrderId = activeOrders.associate { order ->
+            order.id to OrderProfitResolver.resolveOrderWithIndex(order, lookupIndex)
+        }
+
+        val normalizedToday = DateKeyUtils.normalizeDateKey(todayDateKey) ?: todayDateKey
+        val normalizedSelected = DateKeyUtils.normalizeDateKey(selectedDateKey) ?: selectedDateKey
+        val monthPrefix = normalizedSelected.take(7)
+
+        fun normDate(raw: String): String = DateKeyUtils.normalizeDateKey(raw) ?: raw.trim()
+
+        val allTimeStats = computePeriod(activeOrders, activeDeliveries, allExpenses, resolutionsByOrderId)
+        val todayStats = computePeriod(
+            orders = activeOrders.filter { normDate(it.dateKey) == normalizedToday },
+            deliveries = activeDeliveries.filter { normDate(it.dateKey) == normalizedToday },
+            expenses = allExpenses.filter { normDate(it.dateKey) == normalizedToday },
+            resolutionsByOrderId = resolutionsByOrderId
+        )
+        val selectedStats = computePeriod(
+            orders = activeOrders.filter { normDate(it.dateKey) == normalizedSelected },
+            deliveries = activeDeliveries.filter { normDate(it.dateKey) == normalizedSelected },
+            expenses = allExpenses.filter { normDate(it.dateKey) == normalizedSelected },
+            resolutionsByOrderId = resolutionsByOrderId
+        )
+        val monthStats = if (monthPrefix.length >= 7) {
+            computePeriod(
+                orders = activeOrders.filter { normDate(it.dateKey).startsWith(monthPrefix) },
+                deliveries = activeDeliveries.filter { normDate(it.dateKey).startsWith(monthPrefix) },
+                expenses = allExpenses.filter { normDate(it.dateKey).startsWith(monthPrefix) },
+                resolutionsByOrderId = resolutionsByOrderId
+            )
+        } else {
+            allTimeStats
+        }
+
+        val grossMarginPct = if (allTimeStats.revenueExclTax > 0.0) {
+            ((allTimeStats.grossProfit / allTimeStats.revenueExclTax) * 100.0).toInt().coerceIn(-999, 100)
+        } else 0
+
+        val recentExpenses = allExpenses.sortedWith(
+            compareByDescending<DailyExpense> { normDate(it.dateKey) }
+                .thenByDescending { it.updatedAt?.seconds ?: it.createdAt?.seconds ?: 0L }
+                .thenByDescending { it.amount }
+        ).take(5)
+
+        val ordersWithCost = resolutionsByOrderId.values.count { it.resolvedFromCostCount > 0 }
+        val ordersWithPct = resolutionsByOrderId.values.count { it.resolvedFromPercentCount > 0 }
+
+        return ProfitMetricsSummary(
+            allTime = allTimeStats,
+            today = todayStats,
+            selectedDate = selectedStats,
+            month = monthStats,
+            monthPrefix = monthPrefix,
+            ordersCount = activeOrders.size,
+            ordersWithCostCount = ordersWithCost,
+            expensesCount = allExpenses.size,
+            grossMarginPercent = grossMarginPct,
+            recentExpenses = recentExpenses,
+            globalDefaultProfitPercent = profitSettings.defaultSellProfitPercent.coerceIn(0.0, 100.0),
+            ordersWithPercentProfitCount = ordersWithPct
+        )
     }
 }
 

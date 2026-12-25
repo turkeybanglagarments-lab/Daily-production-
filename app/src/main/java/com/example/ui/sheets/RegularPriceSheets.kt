@@ -41,6 +41,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -108,6 +109,8 @@ private data class RegularPriceDraftUi(
     val itemColor: String = "",
     val unit: String = "pcs",
     val unitPriceText: String = "",
+    val costPriceText: String = "",
+    val profitPercentText: String = "",
     val notes: String = ""
 )
 
@@ -128,11 +131,16 @@ fun RegularPriceEditorSheet(
         itemColor: String,
         unit: String,
         unitPrice: Double,
+        costPrice: Double,
+        profitPercent: Double,
         notes: String
     ) -> Unit,
     onSaveBatch: (List<RegularPriceDraftEntry>) -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden }
+    )
     val scrollState = rememberScrollState()
     val coroutineScope = rememberCoroutineScope()
     val isBatchCreateMode = existingPrice == null
@@ -162,6 +170,16 @@ fun RegularPriceEditorSheet(
                     } else {
                         "0"
                     },
+                    costPriceText = if (existingPrice.costPrice > 0.0) {
+                        DateKeyUtils.formatQty(existingPrice.costPrice)
+                    } else {
+                        ""
+                    },
+                    profitPercentText = if (existingPrice.profitPercent > 0.0) {
+                        DateKeyUtils.formatQty(existingPrice.profitPercent)
+                    } else {
+                        ""
+                    },
                     notes = existingPrice.notes
                 )
             } else {
@@ -190,13 +208,15 @@ fun RegularPriceEditorSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState
+        sheetState = sheetState,
+        sheetGesturesEnabled = false,
+        dragHandle = null
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(scrollState)
-                .padding(horizontal = 20.dp)
+                .padding(start = 20.dp, end = 20.dp, top = 16.dp)
                 .navigationBarsPadding()
                 .imePadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -627,6 +647,90 @@ fun RegularPriceEditorSheet(
                                 )
                         )
 
+                        val parsedSellRow = DateKeyUtils.parseNumber(row.unitPriceText)
+                        val parsedCostRow = DateKeyUtils.parseNumber(row.costPriceText)
+                        val parsedPctRow = DateKeyUtils.parseNumber(row.profitPercentText)
+                        OutlinedTextField(
+                            value = row.costPriceText,
+                            onValueChange = { updated ->
+                                draftRows[index] = row.copy(costPriceText = updated)
+                                activeRowId = row.rowId
+                                validationError = null
+                            },
+                            label = { Text("Cost Price (৳) (Optional)") },
+                            placeholder = { Text("Making / buying cost per ${row.unit.ifBlank { "pcs" }}") },
+                            supportingText = if (parsedSellRow != null && parsedCostRow != null && parsedCostRow > 0.0) {
+                                {
+                                    val margin = parsedSellRow - parsedCostRow
+                                    val pct = if (parsedSellRow > 0.0) ((margin / parsedSellRow) * 100.0).toInt() else 0
+                                    Text(
+                                        text = "Unit Margin: ${DateKeyUtils.formatCurrency(margin)} ($pct%)",
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = if (margin >= 0.0) NeonEmerald else NeonRose
+                                    )
+                                }
+                            } else null,
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            suffix = {
+                                Text(
+                                    text = "/ ${row.unit.ifBlank { "pcs" }}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = TextNebulaMuted
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { if (it.isFocused) activeRowId = row.rowId }
+                                .testTag(
+                                    if (index == 0) {
+                                        "regular_price_cost_price_input"
+                                    } else {
+                                        "regular_price_cost_price_input_$index"
+                                    }
+                                )
+                        )
+
+                        OutlinedTextField(
+                            value = row.profitPercentText,
+                            onValueChange = { updated ->
+                                draftRows[index] = row.copy(profitPercentText = updated.take(8))
+                                activeRowId = row.rowId
+                                validationError = null
+                            },
+                            label = { Text("Profit % on Sell (Optional)") },
+                            placeholder = { Text("0 to 100% profit on selling price") },
+                            supportingText = if (parsedSellRow != null && parsedSellRow > 0.0 && parsedPctRow != null && parsedPctRow in 0.001..100.0) {
+                                {
+                                    val unitProfit = parsedSellRow * (parsedPctRow / 100.0)
+                                    Text(
+                                        text = "Sell Profit: ${DateKeyUtils.formatCurrency(unitProfit)} / ${row.unit.ifBlank { "pcs" }}",
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = NeonEmerald
+                                    )
+                                }
+                            } else null,
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            suffix = {
+                                Text(
+                                    text = "%",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = TextNebulaMuted
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { if (it.isFocused) activeRowId = row.rowId }
+                                .testTag(
+                                    if (index == 0) {
+                                        "regular_price_profit_percent_input"
+                                    } else {
+                                        "regular_price_profit_percent_input_$index"
+                                    }
+                                )
+                        )
+
                         // Quick Size, Quick Colour & Notes shown on active row (or if note exists)
                         if (isRowActive) {
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -922,12 +1026,20 @@ fun RegularPriceEditorSheet(
                             val row = draftRows.first()
                             val cleanName = ItemCatalogUtils.normalizeItemName(row.itemName)
                             val parsedPrice = DateKeyUtils.parseNumber(row.unitPriceText)
+                            val parsedCost = if (row.costPriceText.isBlank()) 0.0 else DateKeyUtils.parseNumber(row.costPriceText)
+                            val parsedPct = if (row.profitPercentText.isBlank()) 0.0 else DateKeyUtils.parseNumber(row.profitPercentText)
                             when {
                                 cleanName.isEmpty() -> {
                                     validationError = "Please enter an item name."
                                 }
                                 parsedPrice == null || parsedPrice < 0.0 || parsedPrice > 10_000_000.0 -> {
                                     validationError = "Please enter a valid unit price (0 or higher)."
+                                }
+                                parsedCost == null || parsedCost < 0.0 || parsedCost > 10_000_000.0 -> {
+                                    validationError = "Please enter a valid cost price (0 or higher)."
+                                }
+                                parsedPct == null || parsedPct < 0.0 || parsedPct > 100.0 -> {
+                                    validationError = "Profit % must be between 0 and 100."
                                 }
                                 else -> {
                                     onSave(
@@ -937,6 +1049,8 @@ fun RegularPriceEditorSheet(
                                         ItemCatalogUtils.normalizeItemColor(row.itemColor),
                                         row.unit.trim().ifBlank { "pcs" }.take(20),
                                         parsedPrice,
+                                        parsedCost,
+                                        parsedPct,
                                         row.notes.trim().take(200)
                                     )
                                 }
@@ -948,6 +1062,8 @@ fun RegularPriceEditorSheet(
                             for ((idx, row) in draftRows.withIndex()) {
                                 val cleanName = ItemCatalogUtils.normalizeItemName(row.itemName)
                                 val parsedPrice = DateKeyUtils.parseNumber(row.unitPriceText)
+                                val parsedCost = if (row.costPriceText.isBlank()) 0.0 else DateKeyUtils.parseNumber(row.costPriceText)
+                                val parsedPct = if (row.profitPercentText.isBlank()) 0.0 else DateKeyUtils.parseNumber(row.profitPercentText)
                                 val prefix = if (draftRows.size > 1) "Item #${idx + 1}: " else ""
                                 when {
                                     cleanName.isEmpty() -> {
@@ -960,6 +1076,16 @@ fun RegularPriceEditorSheet(
                                         errorRowId = row.rowId
                                         break
                                     }
+                                    parsedCost == null || parsedCost < 0.0 || parsedCost > 10_000_000.0 -> {
+                                        firstError = "${prefix}Please enter a valid cost price (0 or higher)."
+                                        errorRowId = row.rowId
+                                        break
+                                    }
+                                    parsedPct == null || parsedPct < 0.0 || parsedPct > 100.0 -> {
+                                        firstError = "${prefix}Profit % must be between 0 and 100."
+                                        errorRowId = row.rowId
+                                        break
+                                    }
                                     else -> {
                                         entries.add(
                                             RegularPriceDraftEntry(
@@ -969,6 +1095,8 @@ fun RegularPriceEditorSheet(
                                                 itemColor = ItemCatalogUtils.normalizeItemColor(row.itemColor),
                                                 unit = row.unit.trim().ifBlank { "pcs" }.take(20),
                                                 unitPrice = parsedPrice,
+                                                costPrice = parsedCost,
+                                                profitPercent = parsedPct,
                                                 notes = row.notes.trim().take(200)
                                             )
                                         )

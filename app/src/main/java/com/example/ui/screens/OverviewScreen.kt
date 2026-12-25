@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.CustomerOrder
 import com.example.data.model.CustomerProfile
+import com.example.data.model.DailyExpense
 import com.example.data.model.DateKeyUtils
 import com.example.data.model.DeliveryMedia
 import com.example.data.model.DeliveryRecord
@@ -61,11 +62,13 @@ import com.example.data.model.OrderStatus
 import com.example.data.model.ProductionBatch
 import com.example.data.model.ProductionStatus
 import com.example.ui.components.EmptyLedgerCard
+import com.example.ui.components.ErpCollectedAmountCard
 import com.example.ui.components.ErpEnterpriseMetrics
 import com.example.ui.components.ErpExecutiveKpiGrid
 import com.example.ui.components.ErpFinancialHealthCard
 import com.example.ui.components.ErpPipelineFlowCard
 import com.example.ui.components.ErpPreviousDueAlertCard
+import com.example.ui.components.ErpProfitSummaryCard
 import com.example.ui.components.FuturisticGradientButton
 import com.example.ui.components.GlassNeonCard
 import com.example.ui.components.StatusBadge
@@ -95,6 +98,8 @@ fun OverviewScreen(
     onAddOrderClick: () -> Unit,
     onAddProductionClick: () -> Unit,
     onAddCustomerClick: () -> Unit,
+    onAddExpenseClick: () -> Unit = {},
+    onEditProfitSettingsClick: () -> Unit = {},
     onOpenReports: () -> Unit,
     onOpenDueList: () -> Unit,
     onOpenAiHub: () -> Unit,
@@ -105,6 +110,7 @@ fun OverviewScreen(
     onNavigateCustomers: () -> Unit,
     onNavigateItems: () -> Unit = {},
     onEditOrder: (CustomerOrder) -> Unit,
+    onEditExpense: (DailyExpense) -> Unit = {},
     onEditProduction: (ProductionBatch) -> Unit,
     onSubmitProductionToDelivery: (ProductionBatch) -> Unit,
     onStepProduction: (ProductionBatch, Double) -> Unit,
@@ -216,34 +222,77 @@ fun OverviewScreen(
                         }
                     }
 
-                    Row(
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        HeroMetricTile(
-                            label = "Enterprise Sales",
-                            value = DateKeyUtils.formatCurrency(metrics.allOrderValue),
-                            subValue = "${metrics.allOrdersCount} orders total",
-                            accent = NeonCyan,
-                            modifier = Modifier.weight(1f)
-                        )
-                        HeroMetricTile(
-                            label = "Production",
-                            value = "${metrics.productionPercent}%",
-                            subValue = "${DateKeyUtils.formatQty(metrics.allProducedQty)} / ${DateKeyUtils.formatQty(metrics.allTargetQty)}",
-                            accent = CyberPurple,
-                            modifier = Modifier.weight(1f)
-                        )
-                        HeroMetricTile(
-                            label = "Dispatches",
-                            value = "${metrics.deliveredCount}/${metrics.allDeliveriesCount}",
-                            subValue = "COD ${DateKeyUtils.formatCurrency(metrics.pendingCodAmount)}",
-                            accent = PrestigeGold,
-                            modifier = Modifier.weight(1f)
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            HeroMetricTile(
+                                label = "Enterprise Sales",
+                                value = DateKeyUtils.formatCurrency(metrics.allOrderValue),
+                                subValue = "${metrics.allOrdersCount} orders total",
+                                accent = NeonCyan,
+                                modifier = Modifier.weight(1f)
+                            )
+                            HeroMetricTile(
+                                label = "Collected Amount",
+                                value = DateKeyUtils.formatCurrency(metrics.allPaidValue),
+                                subValue = "${metrics.collectionPercent}% • Today ${DateKeyUtils.formatCurrency(metrics.collectionMetrics.todayCollected)}",
+                                accent = NeonEmerald,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("hero_collected_amount_tile")
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            HeroMetricTile(
+                                label = "Production",
+                                value = "${metrics.productionPercent}%",
+                                subValue = "${DateKeyUtils.formatQty(metrics.allProducedQty)} / ${DateKeyUtils.formatQty(metrics.allTargetQty)}",
+                                accent = CyberPurple,
+                                modifier = Modifier.weight(1f)
+                            )
+                            HeroMetricTile(
+                                label = "Dispatches",
+                                value = "${metrics.deliveredCount}/${metrics.allDeliveriesCount}",
+                                subValue = "COD ${DateKeyUtils.formatCurrency(metrics.pendingCodAmount)}",
+                                accent = PrestigeGold,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
             }
+        }
+
+        // 1b. Collected Amount Spotlight & Recent Collections Card
+        item {
+            ErpCollectedAmountCard(
+                metrics = metrics,
+                dashboard = dashboard,
+                onOpenDueList = onOpenDueList,
+                onOpenOrderById = { orderId ->
+                    dashboard.allOrders.firstOrNull { it.id == orderId }?.let(onEditOrder)
+                        ?: onOpenDueList()
+                }
+            )
+        }
+
+        // 1c. Net Profit & Daily Expenses Card
+        item {
+            ErpProfitSummaryCard(
+                metrics = metrics,
+                dashboard = dashboard,
+                onAddExpenseClick = onAddExpenseClick,
+                onEditExpense = onEditExpense,
+                onEditProfitSettingsClick = onEditProfitSettingsClick
+            )
         }
 
         // 2. Executive KPI Grid (All-Time + Selected Period)
@@ -706,6 +755,13 @@ fun OverviewScreen(
                                             label = customer.businessType,
                                             bgColor = CyberPurple.copy(alpha = 0.22f),
                                             fgColor = NeonCyan
+                                        )
+                                    }
+                                    if (customer.defaultProfitPercent > 0.0) {
+                                        StatusBadge(
+                                            label = "Profit ${DateKeyUtils.formatQty(customer.defaultProfitPercent)}%",
+                                            bgColor = NeonEmerald.copy(alpha = 0.2f),
+                                            fgColor = NeonEmerald
                                         )
                                     }
                                 }

@@ -29,6 +29,10 @@
           "type": "string",
           "description": "Optional customer notes."
         },
+        "defaultProfitPercent": {
+          "type": "number",
+          "description": "Optional default profit percentage (0 to 100) on sell value for this customer."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -95,9 +99,37 @@
           "type": "number",
           "description": "Primary or average unit price."
         },
+        "subtotalAmount": {
+          "type": "number",
+          "description": "Items subtotal before VAT and Tax."
+        },
+        "vatPercent": {
+          "type": "number",
+          "description": "VAT percentage (0 to 100) applied to the order."
+        },
+        "vatAmount": {
+          "type": "number",
+          "description": "Calculated or fixed VAT amount for the order."
+        },
+        "taxPercent": {
+          "type": "number",
+          "description": "Tax percentage (0 to 100) applied to the order."
+        },
+        "taxAmount": {
+          "type": "number",
+          "description": "Calculated or fixed Tax amount for the order."
+        },
         "totalAmount": {
           "type": "number",
-          "description": "Total order value."
+          "description": "Grand total order value including VAT and Tax."
+        },
+        "totalCostAmount": {
+          "type": "number",
+          "description": "Optional total making/buying cost of ordered items for gross profit calculation."
+        },
+        "profitPercent": {
+          "type": "number",
+          "description": "Optional order-level profit percentage (0 to 100) on sell value excl. VAT/Tax."
         },
         "paidAmount": {
           "type": "number",
@@ -508,6 +540,14 @@
           "type": "number",
           "description": "Last saved unit price for this item."
         },
+        "defaultCostPrice": {
+          "type": "number",
+          "description": "Optional default buying/making cost per unit for profit calculation."
+        },
+        "defaultProfitPercent": {
+          "type": "number",
+          "description": "Optional default profit percentage (0 to 100) on sell price for this item."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -570,6 +610,14 @@
           "type": "number",
           "description": "Saved unit price for this customer item."
         },
+        "costPrice": {
+          "type": "number",
+          "description": "Optional buying/making cost per unit for this customer item."
+        },
+        "profitPercent": {
+          "type": "number",
+          "description": "Optional profit percentage (0 to 100) for this customer item."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -630,6 +678,14 @@
         "unitPrice": {
           "type": "number",
           "description": "Regular price per unit."
+        },
+        "costPrice": {
+          "type": "number",
+          "description": "Optional buying/making cost per unit for profit calculation."
+        },
+        "profitPercent": {
+          "type": "number",
+          "description": "Optional profit percentage (0 to 100) on sell price."
         },
         "notes": {
           "type": "string",
@@ -744,6 +800,91 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "DailyExpense": {
+      "title": "DailyExpense",
+      "description": "Daily business operating expense (raw materials, salary, rent, transport, packaging, etc.) for net profit calculation.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "dateKey": {
+          "type": "string",
+          "description": "Expense date key in YYYY-MM-DD format."
+        },
+        "category": {
+          "type": "string",
+          "description": "Expense category (Raw Material, Salary / Labor, Rent & Utility, Packaging, Transport, Other)."
+        },
+        "title": {
+          "type": "string",
+          "description": "Short expense title or description."
+        },
+        "amount": {
+          "type": "number",
+          "description": "Positive expense amount in local currency."
+        },
+        "paymentMethod": {
+          "type": "string",
+          "description": "Payment method used (Cash, bKash, Nagad, Bank, Other)."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional notes or voucher reference."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "dateKey",
+        "category",
+        "title",
+        "amount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProfitSettings": {
+      "title": "ProfitSettings",
+      "description": "Global percentage-based profit configuration on total sell value (excl. VAT/Tax).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "defaultSellProfitPercent": {
+          "type": "number",
+          "description": "Global default profit percentage (0 to 100) applied to sell value when no cost price or customer/item override exists."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "defaultSellProfitPercent",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -778,6 +919,14 @@
     "/users/{userId}/deliveries/{deliveryId}": {
       "schema": { "$ref": "#/entities/DeliveryRecord" },
       "description": "Daily delivery dispatch records scoped to each authenticated user."
+    },
+    "/users/{userId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/DailyExpense" },
+      "description": "Daily operating expense entries scoped to each authenticated user."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/ProfitSettings" },
+      "description": "User profit settings configuration (profitConfig) scoped to each authenticated user."
     }
   }
 }

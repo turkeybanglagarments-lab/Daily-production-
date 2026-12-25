@@ -9,6 +9,7 @@ import com.example.data.model.CustomerItemPreset
 import com.example.data.model.CustomerOrder
 import com.example.data.model.CustomerProductionDueSummary
 import com.example.data.model.CustomerProfile
+import com.example.data.model.DailyExpense
 import com.example.data.model.DailyProductionConsumption
 import com.example.data.model.DailyProductionLog
 import com.example.data.model.DailyProductionPoolCalculator
@@ -22,6 +23,7 @@ import com.example.data.model.DeliveryStatus
 import com.example.data.model.ItemCatalogUtils
 import com.example.data.model.ItemPreviousDueInfo
 import com.example.data.model.OrderLineItem
+import com.example.data.model.OrderProfitResolver
 import com.example.data.model.OrderStatus
 import com.example.data.model.PaymentStatus
 import com.example.data.model.PreviousCustomerDueItem
@@ -30,6 +32,7 @@ import com.example.data.model.ProductionLineItem
 import com.example.data.model.ProductionPriceCalculator
 import com.example.data.model.ProductionRunEntry
 import com.example.data.model.ProductionStatus
+import com.example.data.model.ProfitSettings
 import com.example.data.model.RegularPriceItem
 import com.example.data.model.SavedItem
 import com.example.data.repository.DailyOpsRepository
@@ -77,6 +80,9 @@ data class DailyOpsDashboardUi(
     val dailyProductions: List<DailyProductionLog> = emptyList(),
     val allDailyProductions: List<DailyProductionLog> = emptyList(),
     val dailyProductionPools: List<DailyProductionPoolSummary> = emptyList(),
+    val expenses: List<DailyExpense> = emptyList(),
+    val allExpenses: List<DailyExpense> = emptyList(),
+    val profitSettings: ProfitSettings = ProfitSettings(),
     val customerPrevDueMap: Map<String, CustomerProductionDueSummary> = emptyMap(),
     val deliveryReminders: List<DeliveryReminderItem> = emptyList(),
     val summary: DailySummary = DailySummary()
@@ -86,7 +92,8 @@ private data class CatalogAndPoolInputs(
     val itemsUi: UiState<List<SavedItem>>,
     val presetsUi: UiState<List<CustomerItemPreset>>,
     val regularPricesUi: UiState<List<RegularPriceItem>>,
-    val dailyProductionsUi: UiState<List<DailyProductionLog>>
+    val dailyProductionsUi: UiState<List<DailyProductionLog>>,
+    val expensesUi: UiState<List<DailyExpense>>
 )
 
 private data class DashboardTailInputs(
@@ -94,6 +101,8 @@ private data class DashboardTailInputs(
     val presetsUi: UiState<List<CustomerItemPreset>>,
     val regularPricesUi: UiState<List<RegularPriceItem>>,
     val dailyProductionsUi: UiState<List<DailyProductionLog>>,
+    val expensesUi: UiState<List<DailyExpense>>,
+    val profitSettingsUi: UiState<ProfitSettings>,
     val dateKey: String,
     val showAllDates: Boolean,
     val query: String
@@ -290,24 +299,69 @@ class DailyOpsViewModel(
                 initialValue = UiState.Loading
             )
 
+    val expensesState: StateFlow<UiState<List<DailyExpense>>> =
+        repository.observeExpenses(currentUserId)
+            .map<List<DailyExpense>, UiState<List<DailyExpense>>> { UiState.Success(it) }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                val rootError = firestoreError ?: error
+                Log.w(TAG, "Error observing daily expenses", rootError)
+                emit(UiState.Error(rootError.localizedMessage ?: "Failed to load daily expenses"))
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Loading
+            )
+
+    val profitSettingsState: StateFlow<UiState<ProfitSettings>> =
+        repository.observeProfitSettings(currentUserId)
+            .map<ProfitSettings, UiState<ProfitSettings>> { UiState.Success(it) }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                val rootError = firestoreError ?: error
+                Log.w(TAG, "Error observing profit settings", rootError)
+                emit(UiState.Error(rootError.localizedMessage ?: "Failed to load profit settings"))
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Success(ProfitSettings(userId = currentUserId))
+            )
+
     val dashboardState: StateFlow<UiState<DailyOpsDashboardUi>> = combine(
         ordersState,
         productionsState,
         deliveriesState,
         customersState,
         combine(
-            combine(savedItemsState, customerItemPresetsState, regularPricesState, dailyProductionsState) { items, presets, prices, dailyProds ->
-                CatalogAndPoolInputs(items, presets, prices, dailyProds)
+            combine(
+                savedItemsState,
+                customerItemPresetsState,
+                regularPricesState,
+                dailyProductionsState,
+                expensesState
+            ) { items, presets, prices, dailyProds, expenses ->
+                CatalogAndPoolInputs(items, presets, prices, dailyProds, expenses)
             },
+            profitSettingsState,
             _selectedDateKey,
             _showAllDates,
             _searchQuery
-        ) { catalogInputs, date, allDates, query ->
+        ) { catalogInputs, profitSettingsUi, date, allDates, query ->
             DashboardTailInputs(
                 itemsUi = catalogInputs.itemsUi,
                 presetsUi = catalogInputs.presetsUi,
                 regularPricesUi = catalogInputs.regularPricesUi,
                 dailyProductionsUi = catalogInputs.dailyProductionsUi,
+                expensesUi = catalogInputs.expensesUi,
+                profitSettingsUi = profitSettingsUi,
                 dateKey = date,
                 showAllDates = allDates,
                 query = query
@@ -318,6 +372,8 @@ class DailyOpsViewModel(
         val presetsUi = tail.presetsUi
         val regularPricesUi = tail.regularPricesUi
         val dailyProductionsUi = tail.dailyProductionsUi
+        val expensesUi = tail.expensesUi
+        val profitSettingsUi = tail.profitSettingsUi
         val dateKey = tail.dateKey
         val allDates = tail.showAllDates
         val rawQuery = tail.query
@@ -341,6 +397,9 @@ class DailyOpsViewModel(
             val firestorePresets = (presetsUi as? UiState.Success)?.data.orEmpty()
             val allRegularPrices = (regularPricesUi as? UiState.Success)?.data.orEmpty()
             val allDailyProds = (dailyProductionsUi as? UiState.Success)?.data.orEmpty()
+            val allExpenses = (expensesUi as? UiState.Success)?.data.orEmpty()
+            val profitSettings = (profitSettingsUi as? UiState.Success)?.data
+                ?: ProfitSettings(userId = currentUserId)
             val mergedSavedItems = mergeSavedCatalogItems(
                 catalogItems = catalogItems,
                 allOrders = allOrders,
@@ -428,15 +487,45 @@ class DailyOpsViewModel(
 
             val nonCancelledOrders = dateOrders.filter { it.orderStatus != OrderStatus.CANCELLED }
             val allNonCancelledOrders = allOrders.filter { it.orderStatus != OrderStatus.CANCELLED }
+            val cancelledOrderIds = allOrders
+                .filter { it.orderStatus == OrderStatus.CANCELLED }
+                .map { it.id }
+                .toSet()
             val collectedForSelectedPeriod = if (allDates) {
                 allNonCancelledOrders.sumOf { it.effectivePaidAmount }
             } else {
                 allNonCancelledOrders.sumOf { it.collectedAmountOnDate(dateKey) }
             }
+            val dateExpenses = if (allDates) allExpenses else allExpenses.filter { it.dateKey == dateKey }
+            val filteredExpenses = if (query.isEmpty()) dateExpenses else dateExpenses.filter {
+                it.title.lowercase().contains(query) ||
+                    it.category.lowercase().contains(query) ||
+                    it.paymentMethod.lowercase().contains(query) ||
+                    it.notes.lowercase().contains(query)
+            }
             val companyCourierCost = dateDelivs.sumOf { it.companyCourierCharge }
+            val profitCompanyCourierCost = dateDelivs
+                .filter { it.orderId !in cancelledOrderIds }
+                .sumOf { it.companyCourierCharge.coerceAtLeast(0.0) }
             val customerCourierCost = dateDelivs.sumOf { it.customerCourierCharge }
             val totalCourierCost = companyCourierCost + customerCourierCost
             val netAccountBalance = collectedForSelectedPeriod - companyCourierCost
+            val profitLookupIndex = OrderProfitResolver.LookupIndex(
+                allCustomers = allCustomers,
+                savedItems = mergedSavedItems,
+                regularPrices = allRegularPrices,
+                customerItemPresets = mergedCustomerItemPresets,
+                profitSettings = profitSettings
+            )
+            val resolvedPeriodOrders = nonCancelledOrders.map { order ->
+                OrderProfitResolver.resolveOrderWithIndex(order, profitLookupIndex)
+            }
+            val totalRevenueExclTax = resolvedPeriodOrders.sumOf { it.revenueExclTax }
+            val totalCostAmount = resolvedPeriodOrders.sumOf { it.explicitCostAmount }
+            val grossProfitAmount = resolvedPeriodOrders.sumOf { it.grossProfitAmount }
+            val ordersWithCostOrPercentCount = resolvedPeriodOrders.count { it.hasProfitBasis }
+            val dailyExpensesAmount = dateExpenses.sumOf { it.amount.coerceAtLeast(0.0) }
+            val netProfitAmount = grossProfitAmount - profitCompanyCourierCost - dailyExpensesAmount
             val summary = DailySummary(
                 totalOrders = dateOrders.size,
                 activeOrders = dateOrders.count {
@@ -464,7 +553,14 @@ class DailyOpsViewModel(
                 companyCourierCharge = companyCourierCost,
                 customerCourierCharge = customerCourierCost,
                 netAccountBalance = netAccountBalance,
-                totalCustomers = allCustomers.size
+                totalCustomers = allCustomers.size,
+                totalRevenueExclTax = totalRevenueExclTax,
+                totalCostAmount = totalCostAmount,
+                grossProfitAmount = grossProfitAmount,
+                dailyExpensesAmount = dailyExpensesAmount,
+                netProfitAmount = netProfitAmount,
+                ordersWithCostOrPercentCount = ordersWithCostOrPercentCount,
+                globalSellProfitPercent = profitSettings.defaultSellProfitPercent.coerceIn(0.0, 100.0)
             )
 
             val dateDailyProds = if (allDates) allDailyProds else allDailyProds.filter { it.dateKey == dateKey }
@@ -509,6 +605,9 @@ class DailyOpsViewModel(
                     dailyProductions = filteredDailyProds,
                     allDailyProductions = allDailyProds,
                     dailyProductionPools = dailyProductionPools,
+                    expenses = filteredExpenses,
+                    allExpenses = allExpenses,
+                    profitSettings = profitSettings,
                     customerPrevDueMap = customerPrevDueMap,
                     deliveryReminders = deliveryReminders,
                     summary = summary
@@ -548,6 +647,7 @@ class DailyOpsViewModel(
         phone: String,
         address: String,
         notes: String,
+        defaultProfitPercent: Double = 0.0,
         onSaved: () -> Unit
     ) {
         viewModelScope.launch {
@@ -562,6 +662,7 @@ class DailyOpsViewModel(
                 phone = phone,
                 address = address,
                 notes = notes,
+                defaultProfitPercent = defaultProfitPercent,
                 onDelayedFailure = handleDelayedWriteError("saving customer")
             )
             _isSaving.value = false
@@ -588,6 +689,98 @@ class DailyOpsViewModel(
         }
     }
 
+    // --- Global Sell Profit % Settings & Daily Operating Expenses ---
+
+    fun saveProfitSettings(
+        defaultSellProfitPercent: Double,
+        onSaved: () -> Unit
+    ) {
+        viewModelScope.launch {
+            _saveError.value = null
+            _syncAlert.value = null
+            _isSaving.value = true
+            val result = repository.saveProfitSettings(
+                userId = currentUserId,
+                defaultSellProfitPercent = defaultSellProfitPercent,
+                onDelayedFailure = handleDelayedWriteError("saving global sell profit percentage")
+            )
+            _isSaving.value = false
+            result.onSuccess { synced ->
+                _saveError.value = null
+                val pctLabel = DateKeyUtils.formatQty(defaultSellProfitPercent.coerceIn(0.0, 100.0))
+                _messages.tryEmit(
+                    when {
+                        !synced -> "Profit setting saved offline — will sync when online"
+                        defaultSellProfitPercent <= 0.0 -> "Global sell profit % cleared"
+                        else -> "Global sell profit set to $pctLabel%"
+                    }
+                )
+                onSaved()
+            }.onFailure { err ->
+                val msg = formatSaveError(err, "Failed to save profit percentage setting")
+                _saveError.value = msg
+                _messages.tryEmit(msg)
+            }
+        }
+    }
+
+    fun saveExpense(
+        existingExpense: DailyExpense?,
+        dateKey: String,
+        category: String,
+        title: String,
+        amount: Double,
+        paymentMethod: String,
+        notes: String,
+        onSaved: () -> Unit
+    ) {
+        viewModelScope.launch {
+            _saveError.value = null
+            _syncAlert.value = null
+            _isSaving.value = true
+            val normalizedDate = DateKeyUtils.normalizeDateKey(dateKey) ?: dateKey.trim()
+            val result = repository.saveExpense(
+                userId = currentUserId,
+                existingExpenseId = existingExpense?.id?.takeIf { it.isNotBlank() },
+                dateKey = normalizedDate,
+                category = category,
+                title = title,
+                amount = amount,
+                paymentMethod = paymentMethod,
+                notes = notes,
+                onDelayedFailure = handleDelayedWriteError("saving daily expense")
+            )
+            _isSaving.value = false
+            result.onSuccess { synced ->
+                _saveError.value = null
+                _messages.tryEmit(
+                    when {
+                        !synced -> "Expense saved offline — will sync when online"
+                        existingExpense == null -> "Daily expense recorded (${DateKeyUtils.formatCurrency(amount)})"
+                        else -> "Daily expense updated"
+                    }
+                )
+                onSaved()
+            }.onFailure { err ->
+                val msg = formatSaveError(err, "Failed to save daily expense")
+                _saveError.value = msg
+                _messages.tryEmit(msg)
+            }
+        }
+    }
+
+    fun deleteExpense(expenseId: String, onDeleted: () -> Unit = {}) {
+        viewModelScope.launch {
+            val result = repository.deleteExpense(currentUserId, expenseId)
+            result.onSuccess {
+                _messages.tryEmit("Expense deleted")
+                onDeleted()
+            }.onFailure { err ->
+                _messages.tryEmit(err.localizedMessage ?: "Could not delete expense")
+            }
+        }
+    }
+
     // --- Regular Price Catalog (Branded & Non Branded) ---
 
     fun saveRegularPrice(
@@ -598,6 +791,8 @@ class DailyOpsViewModel(
         itemColor: String,
         unit: String,
         unitPrice: Double,
+        costPrice: Double = 0.0,
+        profitPercent: Double = 0.0,
         notes: String,
         onSaved: () -> Unit
     ) {
@@ -614,6 +809,8 @@ class DailyOpsViewModel(
                 itemColor = itemColor,
                 unit = unit,
                 unitPrice = unitPrice,
+                costPrice = costPrice,
+                profitPercent = profitPercent,
                 notes = notes,
                 onDelayedFailure = handleDelayedWriteError("saving regular price")
             )
@@ -686,7 +883,9 @@ class DailyOpsViewModel(
         defaultSize: String = "",
         defaultBrandType: String = "",
         unit: String,
-        unitPrice: Double
+        unitPrice: Double,
+        defaultCostPrice: Double = 0.0,
+        defaultProfitPercent: Double = 0.0
     ) {
         val cleanName = ItemCatalogUtils.normalizeItemName(name)
         if (cleanName.isEmpty()) return
@@ -698,6 +897,8 @@ class DailyOpsViewModel(
                 defaultBrandType = defaultBrandType,
                 unit = unit,
                 unitPrice = unitPrice,
+                defaultCostPrice = defaultCostPrice,
+                defaultProfitPercent = defaultProfitPercent,
                 onDelayedFailure = handleDelayedWriteError("saving item")
             )
             result.onFailure { err ->
@@ -713,7 +914,9 @@ class DailyOpsViewModel(
         itemSize: String,
         brandType: String = "",
         unit: String,
-        unitPrice: Double
+        unitPrice: Double,
+        costPrice: Double = 0.0,
+        profitPercent: Double = 0.0
     ) {
         val cleanCustomer = customerName.trim().take(80)
         val cleanItem = ItemCatalogUtils.normalizeItemName(itemName)
@@ -728,6 +931,8 @@ class DailyOpsViewModel(
                 brandType = brandType,
                 unit = unit,
                 unitPrice = unitPrice,
+                costPrice = costPrice,
+                profitPercent = profitPercent,
                 onDelayedFailure = handleDelayedWriteError("saving customer item preset")
             )
             result.onFailure { err ->
@@ -745,7 +950,14 @@ class DailyOpsViewModel(
         customerName: String,
         customerPhone: String,
         items: List<OrderLineItem>,
+        subtotalAmount: Double = items.sumOf { (it.quantity * it.unitPrice).coerceAtLeast(0.0) },
+        vatPercent: Double = 0.0,
+        vatAmount: Double = 0.0,
+        taxPercent: Double = 0.0,
+        taxAmount: Double = 0.0,
         totalAmount: Double,
+        totalCostAmount: Double = items.sumOf { (it.quantity * it.costPrice).coerceAtLeast(0.0) },
+        profitPercent: Double = 0.0,
         paidAmount: Double,
         deliveryAddress: String,
         estimatedDeliveryDate: String,
@@ -778,7 +990,14 @@ class DailyOpsViewModel(
                 customerName = customerName,
                 customerPhone = customerPhone,
                 items = items,
+                subtotalAmount = subtotalAmount,
+                vatPercent = vatPercent,
+                vatAmount = vatAmount,
+                taxPercent = taxPercent,
+                taxAmount = taxAmount,
                 totalAmount = totalAmount,
+                totalCostAmount = totalCostAmount,
+                profitPercent = profitPercent,
                 paidAmount = paidAmount,
                 deliveryAddress = deliveryAddress,
                 estimatedDeliveryDate = normalizedEstDate,
@@ -1020,11 +1239,20 @@ class DailyOpsViewModel(
                 if (!_showAllDates.value && normalizedDate != _selectedDateKey.value) {
                     _selectedDateKey.value = normalizedDate
                 }
+                val excessQty = com.example.data.model.ExcessProductionCarryoverCalculator.totalExcessQty(
+                    targetQty = targetQty,
+                    producedQty = producedQty,
+                    deliveredQty = existingBatch?.deliveredQty ?: 0.0,
+                    items = items
+                )
+                val excessSuffix = if (excessQty > 0.001) {
+                    " • Extra +${DateKeyUtils.formatQty(excessQty)} ${unit.ifBlank { "pcs" }} -> Daily Stock"
+                } else ""
                 _messages.tryEmit(
                     when {
                         !synced -> "Production saved offline — will sync when online"
-                        existingBatch == null -> "Production batch added"
-                        else -> "Production batch updated"
+                        existingBatch == null -> "Production batch added$excessSuffix"
+                        else -> "Production batch updated$excessSuffix"
                     }
                 )
                 onSaved()
@@ -1069,7 +1297,11 @@ class DailyOpsViewModel(
                     _selectedDateKey.value = normalizedDate
                 }
                 val addedQty = runLines.sumOf { it.qty }
-                _messages.tryEmit("Production run logged (+${DateKeyUtils.formatQty(addedQty)} ${batch.unit})")
+                val excessQty = updatedBatch.excessProducedQty
+                val excessSuffix = if (excessQty > 0.001) {
+                    " • Extra +${DateKeyUtils.formatQty(excessQty)} ${batch.unit} -> Daily Stock"
+                } else ""
+                _messages.tryEmit("Production run logged (+${DateKeyUtils.formatQty(addedQty)} ${batch.unit})$excessSuffix")
                 onSaved(updatedBatch)
             }.onFailure { err ->
                 val msg = formatSaveError(err, "Failed to log production run")
@@ -1746,6 +1978,10 @@ class DailyOpsViewModel(
                     val cleanBrand = ItemCatalogUtils.normalizeBrandType(line.brandType)
                     val prevSize = byKey[key]?.defaultSize.orEmpty()
                     val prevBrand = byKey[key]?.defaultBrandType.orEmpty()
+                    val prevCost = byKey[key]?.defaultCostPrice ?: 0.0
+                    val lineCost = line.costPrice.coerceAtLeast(0.0)
+                    val prevProfitPct = byKey[key]?.defaultProfitPercent ?: 0.0
+                    val lineProfitPct = line.profitPercent.coerceIn(0.0, 100.0)
                     byKey[key] = SavedItem(
                         id = ItemCatalogUtils.catalogDocId(cleanName),
                         userId = currentUserId,
@@ -1754,7 +1990,9 @@ class DailyOpsViewModel(
                         defaultSize = cleanSize.ifBlank { prevSize },
                         defaultBrandType = cleanBrand.ifBlank { prevBrand },
                         unit = line.unit.trim().ifBlank { "pcs" }.take(20),
-                        unitPrice = line.unitPrice.coerceAtLeast(0.0)
+                        unitPrice = line.unitPrice.coerceAtLeast(0.0),
+                        defaultCostPrice = if (lineCost > 0.0) lineCost else prevCost,
+                        defaultProfitPercent = if (lineProfitPct > 0.0) lineProfitPct else prevProfitPct
                     )
                 }
             }
@@ -1825,11 +2063,15 @@ class DailyOpsViewModel(
                 val key = cleanName.lowercase()
                 val fallbackSize = byKey[key]?.defaultSize.orEmpty()
                 val fallbackBrand = byKey[key]?.defaultBrandType.orEmpty()
+                val fallbackCost = byKey[key]?.defaultCostPrice ?: 0.0
+                val fallbackProfitPct = byKey[key]?.defaultProfitPercent ?: 0.0
                 byKey[key] = item.copy(
                     name = cleanName,
                     nameLower = key,
                     defaultSize = item.defaultSize.ifBlank { fallbackSize },
-                    defaultBrandType = ItemCatalogUtils.normalizeBrandType(item.defaultBrandType).ifBlank { fallbackBrand }
+                    defaultBrandType = ItemCatalogUtils.normalizeBrandType(item.defaultBrandType).ifBlank { fallbackBrand },
+                    defaultCostPrice = if (item.defaultCostPrice > 0.0) item.defaultCostPrice.coerceAtLeast(0.0) else fallbackCost,
+                    defaultProfitPercent = if (item.defaultProfitPercent > 0.0) item.defaultProfitPercent.coerceIn(0.0, 100.0) else fallbackProfitPct
                 )
             }
         }
@@ -1862,7 +2104,9 @@ class DailyOpsViewModel(
                             itemSize = ItemCatalogUtils.normalizeItemSize(preset.itemSize),
                             brandType = ItemCatalogUtils.normalizeBrandType(preset.brandType),
                             unit = preset.unit.trim().ifBlank { "pcs" }.take(20),
-                            unitPrice = preset.unitPrice.coerceAtLeast(0.0)
+                            unitPrice = preset.unitPrice.coerceAtLeast(0.0),
+                            costPrice = preset.costPrice.coerceAtLeast(0.0),
+                            profitPercent = preset.profitPercent.coerceIn(0.0, 100.0)
                         )
                     )
                 }
@@ -1879,9 +2123,11 @@ class DailyOpsViewModel(
                         if (cleanItem.isNotEmpty()) {
                             val iLower = cleanItem.lowercase()
                             val pairKey = "$cKey||$iLower"
-                            byPair.putIfAbsent(
-                                pairKey,
-                                CustomerItemPreset(
+                            val lineCost = line.costPrice.coerceAtLeast(0.0)
+                            val lineProfitPct = line.profitPercent.coerceIn(0.0, 100.0)
+                            val existing = byPair[pairKey]
+                            if (existing == null) {
+                                byPair[pairKey] = CustomerItemPreset(
                                     id = CustomerIdentityUtils.customerItemPresetDocId(cKey, cleanItem),
                                     userId = currentUserId,
                                     customerKey = cKey,
@@ -1892,10 +2138,21 @@ class DailyOpsViewModel(
                                     brandType = ItemCatalogUtils.normalizeBrandType(line.brandType),
                                     unit = line.unit.trim().ifBlank { "pcs" }.take(20),
                                     unitPrice = line.unitPrice.coerceAtLeast(0.0),
+                                    costPrice = lineCost,
+                                    profitPercent = lineProfitPct,
                                     createdAt = order.createdAt,
                                     updatedAt = order.updatedAt
                                 )
-                            )
+                            } else {
+                                val updatedCost = if (existing.costPrice <= 0.0 && lineCost > 0.0) lineCost else existing.costPrice
+                                val updatedPct = if (existing.profitPercent <= 0.0 && lineProfitPct > 0.0) lineProfitPct else existing.profitPercent
+                                if (updatedCost != existing.costPrice || updatedPct != existing.profitPercent) {
+                                    byPair[pairKey] = existing.copy(
+                                        costPrice = updatedCost,
+                                        profitPercent = updatedPct
+                                    )
+                                }
+                            }
                         }
                     }
                 }

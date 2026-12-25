@@ -2,39 +2,65 @@ package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Factory
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.LocalShipping
 import androidx.compose.material.icons.outlined.Payments
 import androidx.compose.material.icons.outlined.People
+import androidx.compose.material.icons.outlined.Percent
 import androidx.compose.material.icons.outlined.TrendingUp
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,16 +71,23 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.CollectionMetricsSummary
+import com.example.data.model.DailyExpense
+import com.example.data.model.DashboardCollectionCalculator
+import com.example.data.model.DashboardProfitCalculator
 import com.example.data.model.DateKeyUtils
 import com.example.data.model.DeliveryMedia
 import com.example.data.model.DeliveryStatus
 import com.example.data.model.OrderStatus
 import com.example.data.model.PaymentStatus
 import com.example.data.model.ProductionStatus
+import com.example.data.model.ProfitMetricsSummary
 import com.example.reports.ReportDataBuilder
 import com.example.reports.ReportItemOption
+import com.example.ui.theme.CosmicNavySurface
 import com.example.ui.theme.CyberPurple
 import com.example.ui.theme.DeepNavyBg
 import com.example.ui.theme.GlassNavyElevated
@@ -102,7 +135,9 @@ data class ErpEnterpriseMetrics(
     val trackedItemsCount: Int,
     val totalItemsOrderedQty: Double,
     val totalItemsProducedQty: Double,
-    val totalItemsDeliveredQty: Double
+    val totalItemsDeliveredQty: Double,
+    val collectionMetrics: CollectionMetricsSummary,
+    val profitMetrics: ProfitMetricsSummary
 ) {
     companion object {
         fun fromDashboard(dashboard: DailyOpsDashboardUi): ErpEnterpriseMetrics {
@@ -112,6 +147,10 @@ data class ErpEnterpriseMetrics(
             val paidVal = nonCancelled.sumOf { it.effectivePaidAmount }
             val dueVal = (totalVal - paidVal).coerceAtLeast(0.0)
             val collectionPct = if (totalVal <= 0.0) 0 else ((paidVal / totalVal) * 100.0).toInt().coerceIn(0, 100)
+            val collectionMetrics = DashboardCollectionCalculator.compute(
+                allOrders = orders,
+                selectedDateKey = dashboard.selectedDateKey
+            )
 
             val prods = dashboard.allProductions
             val targetQty = prods.sumOf { it.targetQty }
@@ -119,6 +158,17 @@ data class ErpEnterpriseMetrics(
             val prodPct = if (targetQty <= 0.0) 0 else ((producedQty / targetQty) * 100.0).toInt().coerceIn(0, 100)
 
             val delivs = dashboard.allDeliveries
+            val profitMetrics = DashboardProfitCalculator.compute(
+                allOrders = orders,
+                allDeliveries = delivs,
+                allExpenses = dashboard.allExpenses,
+                selectedDateKey = dashboard.selectedDateKey,
+                allCustomers = dashboard.allCustomers,
+                savedItems = dashboard.savedItems,
+                regularPrices = dashboard.allRegularPrices,
+                customerItemPresets = dashboard.customerItemPresets,
+                profitSettings = dashboard.profitSettings
+            )
             val openDelivs = delivs.filter {
                 it.deliveryStatus == DeliveryStatus.PENDING || it.deliveryStatus == DeliveryStatus.OUT_FOR_DELIVERY
             }
@@ -130,7 +180,12 @@ data class ErpEnterpriseMetrics(
             val itemOptions = ReportDataBuilder.collectItemOptions(
                 allOrders = orders,
                 allProductions = prods,
-                allDeliveries = delivs
+                allDeliveries = delivs,
+                allCustomers = dashboard.allCustomers,
+                savedItems = dashboard.savedItems,
+                allRegularPrices = dashboard.allRegularPrices,
+                customerItemPresets = dashboard.customerItemPresets,
+                profitSettings = dashboard.profitSettings
             )
 
             return ErpEnterpriseMetrics(
@@ -170,8 +225,534 @@ data class ErpEnterpriseMetrics(
                 trackedItemsCount = itemOptions.size,
                 totalItemsOrderedQty = itemOptions.sumOf { it.totalOrderedQty },
                 totalItemsProducedQty = itemOptions.sumOf { it.totalProducedQty },
-                totalItemsDeliveredQty = itemOptions.sumOf { it.totalDeliveredQty }
+                totalItemsDeliveredQty = itemOptions.sumOf { it.totalDeliveredQty },
+                collectionMetrics = collectionMetrics,
+                profitMetrics = profitMetrics
             )
+        }
+    }
+}
+
+@Composable
+fun ErpCollectedAmountCard(
+    metrics: ErpEnterpriseMetrics,
+    dashboard: DailyOpsDashboardUi,
+    onOpenDueList: () -> Unit,
+    onOpenOrderById: (String) -> Unit
+) {
+    val cm = metrics.collectionMetrics
+    val todayKey = DateKeyUtils.todayKey()
+    val isNonTodayDateSelected = !dashboard.showAllDates && dashboard.selectedDateKey != todayKey
+    val middleChipLabel = if (isNonTodayDateSelected) {
+        "Date ${dashboard.selectedDateKey.takeLast(5)}"
+    } else {
+        "This Month"
+    }
+    val middleChipAmount = if (isNonTodayDateSelected) {
+        cm.selectedDateCollected
+    } else {
+        cm.monthCollected
+    }
+
+    GlassNeonCard(
+        cornerRadius = 20.dp,
+        borderStart = NeonEmerald.copy(alpha = 0.8f),
+        borderEnd = NeonCyan.copy(alpha = 0.65f),
+        onClick = onOpenDueList,
+        contentPadding = PaddingValues(15.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("erp_collected_amount_card")
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AccountBalanceWallet,
+                        contentDescription = null,
+                        tint = NeonEmerald,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "Collected Amount",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = TextIcePrimary
+                        )
+                        Text(
+                            text = "${cm.fullPaidOrdersCount} paid • ${cm.partialPaidOrdersCount} partial • ${cm.collectionPercent}% collected",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextNebulaMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = DateKeyUtils.formatCurrency(cm.totalCollected),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.Bold,
+                        color = NeonEmerald,
+                        modifier = Modifier.testTag("erp_total_collected_value")
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = if (metrics.dueOrdersCount > 0) "Collect Due (${metrics.dueOrdersCount})" else "All Settled",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (metrics.dueOrdersCount > 0) PrestigeGold else NeonCyan
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
+                            contentDescription = "Open Due List",
+                            tint = if (metrics.dueOrdersCount > 0) PrestigeGold else NeonCyan,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TotalItemQtyChip(
+                    label = "Today",
+                    value = DateKeyUtils.formatCurrency(cm.todayCollected),
+                    accent = NeonEmerald,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("erp_collected_today_chip")
+                )
+                TotalItemQtyChip(
+                    label = middleChipLabel,
+                    value = DateKeyUtils.formatCurrency(middleChipAmount),
+                    accent = NeonCyan,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("erp_collected_period_chip")
+                )
+                TotalItemQtyChip(
+                    label = "Due Left",
+                    value = DateKeyUtils.formatCurrency(cm.totalDue),
+                    accent = if (cm.totalDue > 0.009) PrestigeGold else NeonEmerald,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("erp_collected_due_chip")
+                )
+            }
+
+            if (cm.recentCollections.isNotEmpty()) {
+                HorizontalDivider(color = GlassNavyElevated.copy(alpha = 0.85f))
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Recent Collections",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = NeonCyan
+                    )
+                    cm.recentCollections.take(3).forEachIndexed { idx, entry ->
+                        val meta = buildString {
+                            append(entry.paidDate)
+                            if (entry.paymentMethod.isNotBlank()) {
+                                append(" • ${entry.paymentMethod}")
+                            }
+                            if (entry.collectedBy.isNotBlank()) {
+                                append(" • ${entry.collectedBy}")
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .heightIn(min = 48.dp)
+                                .clickable {
+                                    if (entry.orderId.isNotBlank()) {
+                                        onOpenOrderById(entry.orderId)
+                                    } else {
+                                        onOpenDueList()
+                                    }
+                                }
+                                .padding(vertical = 4.dp)
+                                .testTag("dashboard_recent_collection_$idx"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = entry.customerName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = TextIcePrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = meta,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextNebulaMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "+${DateKeyUtils.formatCurrency(entry.amount)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = NeonEmerald
+                            )
+                        }
+                        if (idx < cm.recentCollections.take(3).lastIndex) {
+                            HorizontalDivider(color = GlassNavyElevated.copy(alpha = 0.45f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ErpProfitSummaryCard(
+    metrics: ErpEnterpriseMetrics,
+    dashboard: DailyOpsDashboardUi,
+    onAddExpenseClick: () -> Unit,
+    onEditExpense: (DailyExpense) -> Unit,
+    onEditProfitSettingsClick: () -> Unit = {}
+) {
+    val pm = metrics.profitMetrics
+    val allTime = pm.allTime
+    val netAccent = if (allTime.netProfit >= 0.0) NeonEmerald else NeonRose
+    val todayKey = DateKeyUtils.todayKey()
+    val isNonTodayDateSelected = !dashboard.showAllDates && dashboard.selectedDateKey != todayKey
+    val middleChipLabel = if (isNonTodayDateSelected) {
+        "Date ${dashboard.selectedDateKey.takeLast(5)} Net"
+    } else {
+        "This Month Net"
+    }
+    val middleChipNet = if (isNonTodayDateSelected) {
+        pm.selectedDate.netProfit
+    } else {
+        pm.month.netProfit
+    }
+
+    GlassNeonCard(
+        cornerRadius = 20.dp,
+        borderStart = netAccent.copy(alpha = 0.8f),
+        borderEnd = PrestigeGold.copy(alpha = 0.65f),
+        contentPadding = PaddingValues(15.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("erp_profit_summary_card")
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.TrendingUp,
+                        contentDescription = null,
+                        tint = netAccent,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "Net Profit & Expenses",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = TextIcePrimary
+                        )
+                        Text(
+                            text = "Cost ${pm.ordersWithCostCount} • % ${pm.ordersWithPercentProfitCount} / ${pm.ordersCount} ord • ${pm.grossMarginPercent}% margin",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextNebulaMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = DateKeyUtils.formatCurrency(allTime.netProfit),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.Bold,
+                        color = netAccent,
+                        modifier = Modifier.testTag("erp_total_net_profit_value")
+                    )
+                    Text(
+                        text = "Excl. VAT/Tax",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextNebulaMuted
+                    )
+                }
+            }
+
+            // Formula Breakdown Strip: Gross Profit -> Deductions -> Net Profit
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = DeepNavyBg.copy(alpha = 0.68f),
+                border = BorderStroke(0.8.dp, GlassNavyElevated),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (allTime.itemCost > 0.0) {
+                                "Sales (Excl. VAT/Tax) − Cost"
+                            } else {
+                                "Total Sales (Excl. VAT/Tax)"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextNebulaMuted
+                        )
+                        Text(
+                            text = if (allTime.itemCost > 0.0) {
+                                "${DateKeyUtils.formatCurrency(allTime.revenueExclTax)} − ${DateKeyUtils.formatCurrency(allTime.itemCost)}"
+                            } else {
+                                DateKeyUtils.formatCurrency(allTime.revenueExclTax)
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFamily,
+                            color = TextIcePrimary
+                        )
+                    }
+                    if (allTime.percentBasedGrossProfit > 0.0) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Sell % Profit Added",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = PrestigeGold
+                            )
+                            Text(
+                                text = "+ ${DateKeyUtils.formatCurrency(allTime.percentBasedGrossProfit)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFamily,
+                                color = PrestigeGold
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Gross Profit",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = NeonCyan
+                        )
+                        Text(
+                            text = DateKeyUtils.formatCurrency(allTime.grossProfit),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                            color = NeonCyan
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Own Courier + Daily Expenses",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextNebulaMuted
+                        )
+                        Text(
+                            text = "-${DateKeyUtils.formatCurrency(allTime.ownCourierExpense)} − ${DateKeyUtils.formatCurrency(allTime.dailyExpenses)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFamily,
+                            color = NeonRose
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TotalItemQtyChip(
+                    label = "Today Net",
+                    value = DateKeyUtils.formatCurrency(pm.today.netProfit),
+                    accent = if (pm.today.netProfit >= 0.0) NeonEmerald else NeonRose,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("erp_profit_today_chip")
+                )
+                TotalItemQtyChip(
+                    label = middleChipLabel,
+                    value = DateKeyUtils.formatCurrency(middleChipNet),
+                    accent = if (middleChipNet >= 0.0) NeonCyan else NeonRose,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("erp_profit_period_chip")
+                )
+                TotalItemQtyChip(
+                    label = "All Expenses",
+                    value = DateKeyUtils.formatCurrency(allTime.dailyExpenses),
+                    accent = PrestigeGold,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("erp_profit_expenses_chip")
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilledTonalButton(
+                    onClick = onEditProfitSettingsClick,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = if (pm.globalDefaultProfitPercent > 0.0) {
+                            NeonEmerald.copy(alpha = 0.2f)
+                        } else {
+                            NeonCyan.copy(alpha = 0.16f)
+                        },
+                        contentColor = if (pm.globalDefaultProfitPercent > 0.0) NeonEmerald else NeonCyan
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("erp_edit_sell_profit_percent_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Percent,
+                        contentDescription = "Configure global sell profit percentage",
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = if (pm.globalDefaultProfitPercent > 0.0) {
+                            "Sell Profit: ${DateKeyUtils.formatQty(pm.globalDefaultProfitPercent)}%"
+                        } else {
+                            "Set Sell Profit %"
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                FilledTonalButton(
+                    onClick = onAddExpenseClick,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = PrestigeGold.copy(alpha = 0.18f),
+                        contentColor = PrestigeGold
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("erp_add_expense_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = "Add daily operating expense",
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = "Add Expense",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (pm.recentExpenses.isNotEmpty()) {
+                HorizontalDivider(color = GlassNavyElevated.copy(alpha = 0.85f))
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Recent Daily Expenses",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = PrestigeGold
+                    )
+                    pm.recentExpenses.take(3).forEachIndexed { idx, expense ->
+                        val meta = buildString {
+                            append(expense.dateKey)
+                            if (expense.category.isNotBlank()) {
+                                append(" • ${expense.category}")
+                            }
+                            if (expense.paymentMethod.isNotBlank()) {
+                                append(" • ${expense.paymentMethod}")
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .heightIn(min = 48.dp)
+                                .clickable { onEditExpense(expense) }
+                                .padding(vertical = 4.dp)
+                                .testTag("dashboard_recent_expense_$idx"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = expense.title,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = TextIcePrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = meta,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextNebulaMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "-${DateKeyUtils.formatCurrency(expense.amount)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = NeonRose
+                            )
+                        }
+                        if (idx < pm.recentExpenses.take(3).lastIndex) {
+                            HorizontalDivider(color = GlassNavyElevated.copy(alpha = 0.45f))
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -957,3 +1538,214 @@ fun ErpPreviousDueAlertCard(
         }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun GlobalProfitPercentDialog(
+    currentPercent: Double,
+    totalRevenueExclTax: Double,
+    totalOperatingExpenses: Double,
+    isSaving: Boolean,
+    saveError: String?,
+    onDismiss: () -> Unit,
+    onSave: (Double) -> Unit
+) {
+    var percentText by remember(currentPercent) {
+        mutableStateOf(
+            if (currentPercent > 0.0) DateKeyUtils.formatQty(currentPercent) else ""
+        )
+    }
+    var validationError by remember { mutableStateOf<String?>(null) }
+    val parsedPct = if (percentText.isBlank()) 0.0 else DateKeyUtils.parseNumber(percentText)
+    val validPct = parsedPct?.takeIf { it in 0.0..100.0 } ?: 0.0
+    val estGlobalGross = totalRevenueExclTax * (validPct / 100.0)
+    val estGlobalNet = estGlobalGross - totalOperatingExpenses
+    val displayedError = validationError?.takeIf { it.isNotBlank() } ?: saveError?.takeIf { it.isNotBlank() }
+
+    AlertDialog(
+        onDismissRequest = { if (!isSaving) onDismiss() },
+        containerColor = CosmicNavySurface,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Percent,
+                    contentDescription = null,
+                    tint = NeonEmerald
+                )
+                Text(
+                    text = "Global Sell Profit %",
+                    color = TextIcePrimary,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Set a default profit % on Total Sell (Excl. VAT/Tax). Any item cost price, item %, customer %, or order % automatically takes priority when set.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextNebulaMuted
+                )
+
+                OutlinedTextField(
+                    value = percentText,
+                    onValueChange = { raw ->
+                        percentText = raw.take(8)
+                        validationError = null
+                    },
+                    label = { Text("Default Profit % on Total Sell") },
+                    placeholder = { Text("0 to 100 (leave blank for 0%)") },
+                    suffix = { Text("%") },
+                    singleLine = true,
+                    enabled = !isSaving,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("global_profit_percent_input")
+                )
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    listOf(0, 5, 10, 15, 20, 25, 30).forEach { preset ->
+                        val isSelected = validPct == preset.toDouble() && (preset > 0 || percentText.isBlank() || percentText == "0")
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = {
+                                if (!isSaving) {
+                                    percentText = if (preset == 0) "" else preset.toString()
+                                    validationError = null
+                                }
+                            },
+                            label = { Text(if (preset == 0) "0% (Off)" else "$preset%") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = NeonEmerald.copy(alpha = 0.22f),
+                                selectedLabelColor = NeonEmerald,
+                                containerColor = GlassNavySurface,
+                                labelColor = TextIcePrimary
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("global_profit_preset_$preset")
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = DeepNavyBg.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Total Sell (Excl. VAT/Tax)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextNebulaMuted
+                            )
+                            Text(
+                                text = DateKeyUtils.formatCurrency(totalRevenueExclTax),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFamily,
+                                color = TextIcePrimary
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "At ${DateKeyUtils.formatQty(validPct)}% Est. Gross",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NeonCyan
+                            )
+                            Text(
+                                text = DateKeyUtils.formatCurrency(estGlobalGross),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = NeonCyan
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Est. Net After Expenses",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (estGlobalNet >= 0.0) NeonEmerald else NeonRose
+                            )
+                            Text(
+                                text = DateKeyUtils.formatCurrency(estGlobalNet),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = if (estGlobalNet >= 0.0) NeonEmerald else NeonRose
+                            )
+                        }
+                    }
+                }
+
+                if (!displayedError.isNullOrBlank()) {
+                    Text(
+                        text = displayedError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NeonRose
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !isSaving,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text("Cancel")
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !isSaving,
+                onClick = {
+                    val value = if (percentText.isBlank()) 0.0 else DateKeyUtils.parseNumber(percentText)
+                    if (value == null || value < 0.0 || value > 100.0) {
+                        validationError = "Enter a valid profit percentage between 0 and 100."
+                    } else {
+                        validationError = null
+                        onSave(value)
+                    }
+                },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("save_global_profit_percent_btn")
+            ) {
+                if (isSaving) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                Text("Save %")
+            }
+        }
+    )
+}
+
