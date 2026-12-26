@@ -53,7 +53,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.CustomerOrder
 import com.example.data.model.DateKeyUtils
+import com.example.data.model.DeliveryPaymentTerm
+import com.example.data.model.DeliveryRecord
 import com.example.data.model.OrderStatus
+import com.example.data.model.PaymentChannels
 import com.example.data.model.PaymentStatus
 import com.example.ui.components.BackSubheaderButton
 import com.example.ui.components.BackToHome3DButton
@@ -91,7 +94,9 @@ private enum class DueListFilter(val label: String) {
 fun DueListScreen(
     dashboard: DailyOpsDashboardUi,
     onCollectPayment: (CustomerOrder) -> Unit,
+    onCollectDeliveryPayment: (DeliveryRecord) -> Unit = {},
     onEditOrder: (CustomerOrder) -> Unit,
+    onEditDelivery: (DeliveryRecord) -> Unit = {},
     onBackToHome: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -177,6 +182,28 @@ fun DueListScreen(
         }
     }
 
+    val dueDeliveries = remember(dashboard.allDeliveries, searchQuery, selectedFilter) {
+        val q = searchQuery.trim().lowercase()
+        dashboard.allDeliveries.filter { d ->
+            val termMatch = when (selectedFilter) {
+                DueListFilter.ALL_DUE -> d.hasRemainingDue
+                DueListFilter.UNPAID_ONLY -> d.paymentTermType == DeliveryPaymentTerm.DUE && d.hasRemainingDue
+                DueListFilter.PARTIAL_ONLY -> d.paymentTermType == DeliveryPaymentTerm.PARTIAL && d.hasRemainingDue
+                DueListFilter.SETTLED -> d.paymentTermType == DeliveryPaymentTerm.PAID || d.paymentHistory.isNotEmpty()
+            }
+            val queryMatch = q.isEmpty() ||
+                d.customerName.lowercase().contains(q) ||
+                d.customerPhone.lowercase().contains(q) ||
+                d.itemsSummary.lowercase().contains(q) ||
+                d.lastPaymentMethod.lowercase().contains(q) ||
+                d.companyChallanNo.lowercase().contains(q)
+            termMatch && queryMatch
+        }
+    }
+    val totalDeliveryDue = remember(dashboard.allDeliveries) {
+        dashboard.allDeliveries.filter { it.hasRemainingDue }.sumOf { it.effectiveDueAmount }
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -205,7 +232,12 @@ fun DueListScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${allDueOrders.size} due order(s) • ${DateKeyUtils.formatCurrency(totalDueAmount)} receivable",
+                        text = buildString {
+                            append("${allDueOrders.size} due order(s) • ${DateKeyUtils.formatCurrency(totalDueAmount)}")
+                            if (totalDeliveryDue > 0.009) {
+                                append(" + Deliv Due ${DateKeyUtils.formatCurrency(totalDeliveryDue)}")
+                            }
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = PrestigeGold,
                         maxLines = 1,
@@ -374,7 +406,7 @@ fun DueListScreen(
             }
         }
 
-        if (filteredList.isEmpty()) {
+        if (filteredList.isEmpty() && dueDeliveries.isEmpty()) {
             GlassNeonCard(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -432,6 +464,142 @@ fun DueListScreen(
                         businessType = businessType,
                         onCollectPayment = { onCollectPayment(order) },
                         onEditOrder = { onEditOrder(order) }
+                    )
+                }
+
+                if (dueDeliveries.isNotEmpty()) {
+                    item(key = "due_deliveries_header") {
+                        Text(
+                            text = if (selectedFilter == DueListFilter.SETTLED) {
+                                "Paid Delivery Payments (${dueDeliveries.size})"
+                            } else {
+                                "Delivery Due Receivables (${dueDeliveries.size})"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = PrestigeGold,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                    }
+                    items(dueDeliveries, key = { "due_deliv_${it.id}" }) { delivery ->
+                        DueDeliveryCard(
+                            delivery = delivery,
+                            onCollectPayment = { onCollectDeliveryPayment(delivery) },
+                            onEditDelivery = { onEditDelivery(delivery) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DueDeliveryCard(
+    delivery: DeliveryRecord,
+    onCollectPayment: () -> Unit,
+    onEditDelivery: () -> Unit
+) {
+    val hasDue = delivery.hasRemainingDue
+    val term = delivery.paymentTermType
+    val accent = when {
+        !hasDue -> NeonEmerald
+        term == DeliveryPaymentTerm.DUE -> NeonRose
+        else -> PrestigeGold
+    }
+    GlassNeonCard(
+        cornerRadius = 18.dp,
+        borderStart = accent.copy(alpha = 0.72f),
+        borderEnd = NeonCyan.copy(alpha = 0.45f),
+        contentPadding = PaddingValues(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("due_delivery_card_${delivery.id}")
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = delivery.customerName,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextIcePrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Dispatch #${delivery.dispatchNumber} • ${delivery.dateKey} • ${delivery.itemsSummary}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextNebulaMuted,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = if (hasDue) {
+                            "Due ${DateKeyUtils.formatCurrency(delivery.effectiveDueAmount)}"
+                        } else {
+                            "Paid ${DateKeyUtils.formatCurrency(delivery.effectivePaidAmount)}"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.Bold,
+                        color = accent
+                    )
+                    Text(
+                        text = "Bill ${DateKeyUtils.formatCurrency(delivery.effectiveDeliveryAmount)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = JetBrainsMonoFamily,
+                        color = TextNebulaMuted
+                    )
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                StatusBadge(term.shortLabel, accent.copy(alpha = 0.2f), accent)
+                if (delivery.lastPaymentMethod.isNotBlank()) {
+                    StatusBadge(
+                        "${delivery.lastPaymentMethod} (${PaymentChannels.channelGroup(delivery.lastPaymentMethod)})",
+                        CyberPurple.copy(alpha = 0.2f),
+                        NeonCyan
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = onEditDelivery,
+                    border = BorderStroke(1.dp, NeonCyan.copy(0.45f)),
+                    modifier = Modifier.weight(0.9f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Edit,
+                        contentDescription = null,
+                        tint = NeonCyan,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("Delivery", color = NeonCyan)
+                }
+                if (hasDue) {
+                    FuturisticGradientButton(
+                        text = "Collect Due",
+                        icon = Icons.Outlined.Payments,
+                        gradientColors = listOf(NeonEmerald, NeonCyan),
+                        contentColor = DeepNavyBg,
+                        onClick = onCollectPayment,
+                        modifier = Modifier
+                            .weight(1.4f)
+                            .testTag("due_screen_collect_deliv_${delivery.id}")
                     )
                 }
             }

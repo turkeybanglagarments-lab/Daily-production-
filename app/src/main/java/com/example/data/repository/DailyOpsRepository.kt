@@ -9,6 +9,7 @@ import com.example.data.model.CustomerItemPreset
 import com.example.data.model.CustomerOrder
 import com.example.data.model.CustomerProfile
 import com.example.data.model.DailyExpense
+import com.example.data.model.DailyProductionBatchItemInput
 import com.example.data.model.DailyProductionConsumption
 import com.example.data.model.DailyProductionLog
 import com.example.data.model.DailyProductionPoolCalculator
@@ -16,6 +17,7 @@ import com.example.data.model.DateKeyUtils
 import com.example.data.model.ExpenseCategory
 import com.example.data.model.DeliveryLineItem
 import com.example.data.model.DeliveryMedia
+import com.example.data.model.DeliveryPaymentTerm
 import com.example.data.model.DeliveryRecord
 import com.example.data.model.DeliveryStatus
 import com.example.data.model.ExcessProductionCarryoverCalculator
@@ -30,6 +32,17 @@ import com.example.data.model.ProductionLineItem
 import com.example.data.model.ProductionRunEntry
 import com.example.data.model.ProductionStatus
 import com.example.data.model.ProfitSettings
+import com.example.data.model.QcBatchItemInput
+import com.example.data.model.QcRecord
+import com.example.data.model.RawMaterialBalanceSummary
+import com.example.data.model.RawMaterialClassificationHelper
+import com.example.data.model.RawMaterialEntry
+import com.example.data.model.RawMaterialEntryType
+import com.example.data.model.RawMaterialLedgerCalculator
+import com.example.data.model.RawMaterialLinkSpec
+import com.example.data.model.RawMaterialNature
+import com.example.data.model.RawMaterialSourceType
+import com.example.data.model.RawMaterialUnitConverter
 import com.example.data.model.RegularPriceItem
 import com.example.data.model.SavedItem
 import com.google.android.gms.tasks.Task
@@ -393,6 +406,64 @@ class DailyOpsRepository(
                         compareByDescending<DailyExpense> { it.dateKey }
                             .thenByDescending { it.updatedAt?.seconds ?: it.createdAt?.seconds ?: 0L }
                             .thenByDescending { it.amount }
+                    )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeRawMaterialEntries(userId: String): Flow<List<RawMaterialEntry>> = flow {
+        val uid = requireMatchingUser(userId)
+        val path = "users/$uid/rawMaterialEntries"
+        emitAll(
+            db.collection("users").document(uid).collection("rawMaterialEntries")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        RawMaterialEntry::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedWith(
+                        compareByDescending<RawMaterialEntry> { it.dateKey }
+                            .thenByDescending { it.updatedAt?.seconds ?: it.createdAt?.seconds ?: 0L }
+                    )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeQcRecords(userId: String): Flow<List<QcRecord>> = flow {
+        val uid = requireMatchingUser(userId)
+        val path = "users/$uid/qcRecords"
+        emitAll(
+            db.collection("users").document(uid).collection("qcRecords")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        QcRecord::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedWith(
+                        compareByDescending<QcRecord> { it.dateKey }
+                            .thenByDescending { it.updatedAt?.seconds ?: it.createdAt?.seconds ?: 0L }
                     )
                 }
                 .catch { error ->
@@ -1179,6 +1250,7 @@ class DailyOpsRepository(
         notes: String,
         status: OrderStatus,
         paymentStatus: PaymentStatus,
+        paymentMethod: String = "Cash",
         collectedBy: String = "",
         saveCustomerToDirectory: Boolean,
         onDelayedFailure: ((Throwable) -> Unit)? = null
@@ -1200,6 +1272,7 @@ class DailyOpsRepository(
             val cleanPhone = customerPhone.trim().take(30)
             val cleanAddress = deliveryAddress.trim().take(200)
             val cleanNotes = notes.trim().take(300)
+            val cleanPaymentMethod = paymentMethod.trim().ifBlank { "Cash" }.take(60)
             val cleanCollector = collectedBy.trim().take(80)
 
             require(cleanCustomer.isNotEmpty()) { "Customer name is required." }
@@ -1302,7 +1375,7 @@ class DailyOpsRepository(
                         mapOf(
                             "amount" to resolvedPaid,
                             "paidDate" to normalizedDateKey,
-                            "paymentMethod" to "Cash",
+                            "paymentMethod" to cleanPaymentMethod,
                             "collectedBy" to cleanCollector,
                             "referenceNote" to if (paymentStatus == PaymentStatus.PAID) "Full payment on order" else "Advance payment"
                         )
@@ -1338,7 +1411,7 @@ class DailyOpsRepository(
                     "status" to status.name,
                     "paymentStatus" to paymentStatus.name,
                     "lastPaidDate" to if (resolvedPaid > 0.0) normalizedDateKey else "",
-                    "lastPaymentMethod" to if (resolvedPaid > 0.0) "Cash" else "",
+                    "lastPaymentMethod" to if (resolvedPaid > 0.0) cleanPaymentMethod else "",
                     "lastCollectedBy" to if (resolvedPaid > 0.0) cleanCollector else "",
                     "paymentHistory" to initialHistoryMapList,
                     "createdAt" to FieldValue.serverTimestamp(),
@@ -1436,6 +1509,10 @@ class DailyOpsRepository(
                     latestOrder?.lastCollectedBy?.trim()?.take(80).orEmpty()
                 }
 
+                val resolvedMethodForDelta = paymentMethod.trim().takeIf { it.isNotBlank() }
+                    ?: latestOrder?.lastPaymentMethod?.ifBlank { "Cash" }
+                    ?: "Cash"
+
                 val updatedHistoryMaps: List<Map<String, Any>>? = when {
                     resolvedPaid <= 0.0 -> emptyList()
                     resolvedPaid > prevPaid + 0.009 -> {
@@ -1446,7 +1523,7 @@ class DailyOpsRepository(
                                 PaymentEntry(
                                     amount = prevPaid,
                                     paidDate = DateKeyUtils.normalizeDateKey(latestOrder?.dateKey ?: normalizedDateKey) ?: normalizedDateKey,
-                                    paymentMethod = latestOrder?.lastPaymentMethod?.ifBlank { "Cash" } ?: "Cash",
+                                    paymentMethod = latestOrder?.lastPaymentMethod?.ifBlank { resolvedMethodForDelta } ?: resolvedMethodForDelta,
                                     collectedBy = latestOrder?.lastCollectedBy?.trim()?.take(80).orEmpty(),
                                     referenceNote = "Prior paid balance"
                                 )
@@ -1456,7 +1533,7 @@ class DailyOpsRepository(
                             PaymentEntry(
                                 amount = delta,
                                 paidDate = todayKey,
-                                paymentMethod = latestOrder?.lastPaymentMethod?.ifBlank { "Cash" } ?: "Cash",
+                                paymentMethod = resolvedMethodForDelta,
                                 collectedBy = resolvedCollectorForDelta,
                                 referenceNote = "Updated via order edit"
                             )
@@ -1465,7 +1542,7 @@ class DailyOpsRepository(
                             mapOf(
                                 "amount" to entry.amount.coerceIn(0.01, 100_000_000.0),
                                 "paidDate" to (DateKeyUtils.normalizeDateKey(entry.paidDate) ?: todayKey),
-                                "paymentMethod" to entry.paymentMethod.trim().ifBlank { "Cash" }.take(60),
+                                "paymentMethod" to entry.paymentMethod.trim().ifBlank { resolvedMethodForDelta }.take(60),
                                 "collectedBy" to entry.collectedBy.trim().take(80),
                                 "referenceNote" to entry.referenceNote.trim().take(150)
                             )
@@ -1509,11 +1586,16 @@ class DailyOpsRepository(
                     orderUpdateFields["paymentHistory"] = emptyList<Map<String, Any>>()
                 } else if (updatedHistoryMaps != null) {
                     orderUpdateFields["lastPaidDate"] = todayKey
-                    orderUpdateFields["lastPaymentMethod"] = latestOrder?.lastPaymentMethod?.ifBlank { "Cash" } ?: "Cash"
+                    orderUpdateFields["lastPaymentMethod"] = resolvedMethodForDelta
                     orderUpdateFields["lastCollectedBy"] = resolvedCollectorForDelta
                     orderUpdateFields["paymentHistory"] = updatedHistoryMaps
-                } else if (cleanCollector.isNotBlank() && cleanCollector != latestOrder?.lastCollectedBy) {
-                    orderUpdateFields["lastCollectedBy"] = cleanCollector
+                } else {
+                    if (cleanCollector.isNotBlank() && cleanCollector != latestOrder?.lastCollectedBy) {
+                        orderUpdateFields["lastCollectedBy"] = cleanCollector
+                    }
+                    if (paymentMethod.trim().isNotBlank() && cleanPaymentMethod != latestOrder?.lastPaymentMethod) {
+                        orderUpdateFields["lastPaymentMethod"] = cleanPaymentMethod
+                    }
                 }
 
                 val writeBatch = db.batch()
@@ -1782,6 +1864,7 @@ class DailyOpsRepository(
                 val delivUpdateMap = mutableMapOf<String, Any>(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
+                val existingDelivDue = (delivDoc.getDouble("dueAmount") ?: 0.0).coerceAtLeast(0.0)
                 if (delivStatus != DeliveryStatus.DELIVERED.name || shouldMarkCond) {
                     val updatedCod = if (delivDocs.size <= 1 && delivAmt > 0.0) {
                         (delivAmt - finalPaid).coerceAtLeast(0.0).coerceAtMost(finalDue)
@@ -1789,6 +1872,18 @@ class DailyOpsRepository(
                         (existingCod - appliedNow).coerceAtLeast(0.0).coerceAtMost(finalDue)
                     }
                     delivUpdateMap["codAmount"] = updatedCod
+                }
+                if (existingDelivDue > 0.009) {
+                    val updatedDelivDue = (existingDelivDue - appliedNow).coerceAtLeast(0.0).coerceAtMost(finalDue)
+                    val existingDelivPaid = (delivDoc.getDouble("paidAmount") ?: 0.0).coerceAtLeast(0.0)
+                    val delivApplied = (existingDelivDue - updatedDelivDue).coerceAtLeast(0.0)
+                    delivUpdateMap["dueAmount"] = updatedDelivDue
+                    delivUpdateMap["paidAmount"] = existingDelivPaid + delivApplied
+                    delivUpdateMap["paymentTerm"] = if (updatedDelivDue <= 0.009) {
+                        DeliveryPaymentTerm.PAID.name
+                    } else {
+                        DeliveryPaymentTerm.PARTIAL.name
+                    }
                 }
                 if (shouldMarkCond) {
                     delivUpdateMap["conditionReceived"] = true
@@ -2001,6 +2096,158 @@ class DailyOpsRepository(
             )
         }
 
+    // --- Raw Material Auto-Deduction Helpers (Uncountable -> Daily Prod, Countable -> QC) ---
+
+    private suspend fun loadRawMaterialBalanceIndex(
+        userDoc: DocumentReference
+    ): Map<String, RawMaterialBalanceSummary> {
+        val snap = getQuerySafe(userDoc.collection("rawMaterialEntries")) ?: return emptyMap()
+        val entries = snap.documents.mapNotNull { doc ->
+            doc.toObject(RawMaterialEntry::class.java)?.let {
+                if (it.id.isBlank()) it.copy(id = doc.id) else it
+            }
+        }
+        return RawMaterialLedgerCalculator.buildBalances(entries)
+            .associateBy { it.balanceKey }
+    }
+
+    private suspend fun syncLinkedRawMaterialOutEntriesInBatch(
+        uid: String,
+        userDoc: DocumentReference,
+        writeBatch: com.google.firebase.firestore.WriteBatch,
+        sourceType: RawMaterialSourceType,
+        sourceId: String,
+        dateKey: String,
+        usedForLabel: String,
+        baseQty: Double,
+        expectedNature: RawMaterialNature,
+        links: List<RawMaterialLinkSpec>,
+        previousLinkedIds: List<String>,
+        balanceIndex: Map<String, RawMaterialBalanceSummary>
+    ): Pair<List<Map<String, Any>>, List<String>> {
+        val rawCol = userDoc.collection("rawMaterialEntries")
+        val cleanedLinks = links
+            .map { link ->
+                val cleanName = RawMaterialLedgerCalculator.normalizeMaterialName(link.materialName)
+                val cleanUnit = link.materialUnit.trim().ifBlank {
+                    if (expectedNature == RawMaterialNature.COUNTABLE) "pcs" else "kg"
+                }.take(20)
+                link.copy(
+                    materialName = cleanName,
+                    materialUnit = cleanUnit,
+                    inputUnit = link.inputUnit.trim().ifBlank { cleanUnit }.take(20)
+                )
+            }
+            .filter { it.materialName.isNotEmpty() && it.qtyPerPiece > 0.0 }
+            .take(20)
+
+        val finalLinkMaps = mutableListOf<Map<String, Any>>()
+        val finalIds = mutableListOf<String>()
+
+        for (link in cleanedLinks) {
+            val balKey = RawMaterialLedgerCalculator.normalizeMaterialKey(link.materialName, link.materialUnit)
+            val matchedBalance = balanceIndex[balKey]
+            val resolvedNature = matchedBalance?.materialNature
+                ?: RawMaterialClassificationHelper.inferNature(
+                    name = link.materialName,
+                    unit = link.materialUnit,
+                    explicitNature = link.materialNature
+                )
+            require(resolvedNature == expectedNature) {
+                if (expectedNature == RawMaterialNature.UNCOUNTABLE) {
+                    "Only Uncountable raw materials (e.g., Sugar, Coffee, Milk, Creamer) can be linked in Daily Production. '${link.materialName}' is ${resolvedNature.label}."
+                } else {
+                    "Only Countable raw materials (e.g., Straw, Paper Cup, Spoon, Stirrer) can be linked in QC & Pack. '${link.materialName}' is ${resolvedNature.label}."
+                }
+            }
+
+            val deductedQty = RawMaterialUnitConverter.calculateDeductedQty(
+                producedOrPassedQty = baseQty,
+                qtyPerPiece = link.qtyPerPiece,
+                inputUnit = link.inputUnit,
+                materialUnit = link.materialUnit
+            ).coerceIn(0.0, 1_000_000.0)
+            require(deductedQty > 0.0) {
+                "Calculated stock deduction for '${link.materialName}' must be greater than 0."
+            }
+
+            val avgUnitCost = (matchedBalance?.avgUnitCost ?: 0.0).coerceIn(0.0, 10_000_000.0)
+            val totalCost = (deductedQty * avgUnitCost).coerceIn(0.0, 100_000_000.0)
+            val cleanCategory = matchedBalance?.materialCategory.orEmpty().take(60)
+            val cleanSize = matchedBalance?.materialSize.orEmpty().take(60)
+            val perPieceNote = "${DateKeyUtils.formatQty(link.qtyPerPiece)} ${link.inputUnit}/pc × ${DateKeyUtils.formatQty(baseQty)} = ${DateKeyUtils.formatQty(deductedQty)} ${link.materialUnit}"
+
+            val existingOutId = link.outEntryId.trim().takeIf {
+                it.isNotEmpty() && it.matches(Regex("^[a-zA-Z0-9_\\-]+$"))
+            }
+            val existingOutSnap = if (existingOutId != null) {
+                getDocumentSafe(rawCol.document(existingOutId))
+            } else {
+                null
+            }
+            val outRef = if (existingOutSnap != null && existingOutSnap.exists()) {
+                existingOutSnap.reference
+            } else if (existingOutId != null && existingOutId.startsWith("auto_")) {
+                rawCol.document(existingOutId)
+            } else {
+                rawCol.document()
+            }
+
+            val payloadCommon = mapOf(
+                "dateKey" to dateKey,
+                "entryType" to RawMaterialEntryType.OUT.name,
+                "materialName" to link.materialName,
+                "materialNameLower" to link.materialName.lowercase(),
+                "materialCategory" to cleanCategory,
+                "materialSize" to cleanSize,
+                "materialNature" to expectedNature.name,
+                "lowStockThreshold" to (matchedBalance?.lowStockThreshold ?: 0.0).coerceIn(0.0, 1_000_000.0),
+                "sourceType" to sourceType.name,
+                "sourceId" to sourceId.take(128),
+                "quantity" to deductedQty,
+                "unit" to link.materialUnit,
+                "unitCost" to avgUnitCost,
+                "totalCost" to totalCost,
+                "paidAmount" to 0.0,
+                "supplierName" to "",
+                "referenceNo" to if (sourceType == RawMaterialSourceType.DAILY_PRODUCTION) "AUTO-PROD" else "AUTO-QC",
+                "usedFor" to usedForLabel.take(100),
+                "notes" to perPieceNote.take(300),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (existingOutSnap != null && existingOutSnap.exists()) {
+                writeBatch.update(outRef, payloadCommon)
+            } else {
+                writeBatch.set(
+                    outRef,
+                    payloadCommon + mapOf(
+                        "userId" to uid,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            finalIds.add(outRef.id)
+            finalLinkMaps.add(
+                link.copy(
+                    materialNature = expectedNature.name,
+                    deductedQty = deductedQty,
+                    outEntryId = outRef.id
+                ).toFirestoreMap(computedDeductedQty = deductedQty, entryId = outRef.id)
+            )
+        }
+
+        previousLinkedIds
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it !in finalIds }
+            .distinct()
+            .forEach { staleId ->
+                writeBatch.delete(rawCol.document(staleId))
+            }
+
+        return finalLinkMaps to finalIds
+    }
+
     // --- Daily Production Pool CRUD & Atomic Consumption ---
 
     suspend fun saveDailyProduction(
@@ -2017,6 +2264,7 @@ class DailyOpsRepository(
         shiftOrLine: String,
         supervisor: String,
         notes: String,
+        rawMaterialLinks: List<RawMaterialLinkSpec> = emptyList(),
         onDelayedFailure: ((Throwable) -> Unit)? = null
     ): Result<Boolean> {
         var docPath = "users/$userId/dailyProductions"
@@ -2070,9 +2318,38 @@ class DailyOpsRepository(
                 )
             }
 
+            val docRef = if (existingLog == null || existingLog.id.isBlank()) {
+                col.document()
+            } else {
+                col.document(existingLog.id)
+            }
+            docPath = docRef.path
+
+            val prevLinkedIds = existingLog?.let {
+                (it.linkedRawMaterialIds + it.rawMaterialLinks.mapNotNull { l -> l.outEntryId.takeIf(String::isNotBlank) }).distinct()
+            }.orEmpty()
+            val balanceIndex = if (rawMaterialLinks.isNotEmpty() || prevLinkedIds.isNotEmpty()) {
+                loadRawMaterialBalanceIndex(userDoc)
+            } else {
+                emptyMap()
+            }
+            val usedForLabel = "$cleanItem (${DateKeyUtils.formatQty(producedQty)} $cleanUnit)"
+            val (linkMaps, linkedIds) = syncLinkedRawMaterialOutEntriesInBatch(
+                uid = uid,
+                userDoc = userDoc,
+                writeBatch = writeBatch,
+                sourceType = RawMaterialSourceType.DAILY_PRODUCTION,
+                sourceId = docRef.id,
+                dateKey = normalizedDateKey,
+                usedForLabel = usedForLabel,
+                baseQty = producedQty,
+                expectedNature = RawMaterialNature.UNCOUNTABLE,
+                links = rawMaterialLinks,
+                previousLinkedIds = prevLinkedIds,
+                balanceIndex = balanceIndex
+            )
+
             val synced = if (existingLog == null || existingLog.id.isBlank()) {
-                val docRef = col.document()
-                docPath = docRef.path
                 writeBatch.set(
                     docRef,
                     mapOf(
@@ -2090,14 +2367,14 @@ class DailyOpsRepository(
                         "shiftOrLine" to cleanShift,
                         "supervisor" to cleanSupervisor,
                         "notes" to cleanNotes,
+                        "rawMaterialLinks" to linkMaps,
+                        "linkedRawMaterialIds" to linkedIds,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
                 writeBatch.commit().awaitWrite(OperationType.CREATE, docPath, onDelayedFailure)
             } else {
-                val docRef = col.document(existingLog.id)
-                docPath = docRef.path
                 writeBatch.update(
                     docRef,
                     mapOf(
@@ -2114,6 +2391,8 @@ class DailyOpsRepository(
                         "shiftOrLine" to cleanShift,
                         "supervisor" to cleanSupervisor,
                         "notes" to cleanNotes,
+                        "rawMaterialLinks" to linkMaps,
+                        "linkedRawMaterialIds" to linkedIds,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
@@ -2132,14 +2411,184 @@ class DailyOpsRepository(
         }
     }
 
+    suspend fun saveDailyProductionBatch(
+        userId: String,
+        dateKey: String,
+        items: List<DailyProductionBatchItemInput>,
+        shiftOrLine: String,
+        supervisor: String,
+        notes: String,
+        onDelayedFailure: ((Throwable) -> Unit)? = null
+    ): Result<Boolean> {
+        var docPath = "users/$userId/dailyProductions"
+        return try {
+            val uid = requireMatchingUser(userId)
+            val normalizedDateKey = validateDateKey(dateKey)
+            require(items.isNotEmpty()) { "Add at least 1 daily production item." }
+            require(items.size <= 50) { "Maximum 50 items can be saved in one batch." }
+
+            val cleanShift = shiftOrLine.trim().take(60)
+            val cleanSupervisor = supervisor.trim().take(60)
+            val cleanNotes = notes.trim().take(300)
+
+            data class SanitizedDailyItem(
+                val cleanCustomer: String,
+                val cleanCustomerLower: String,
+                val cleanItem: String,
+                val cleanItemLower: String,
+                val cleanSize: String,
+                val cleanBrand: String,
+                val producedQty: Double,
+                val cleanUnit: String,
+                val rawMaterialLinks: List<RawMaterialLinkSpec>
+            )
+
+            val sanitized = items.mapIndexed { idx, raw ->
+                val cleanBrand = ItemCatalogUtils.normalizeBrandType(raw.brandType)
+                    .ifBlank { ItemCatalogUtils.BRANDED }
+                require(
+                    cleanBrand == ItemCatalogUtils.BRANDED || cleanBrand == ItemCatalogUtils.NON_BRANDED
+                ) { "Item #${idx + 1}: Brand type must be Branded or Non Branded." }
+
+                val cleanCustomer = DailyProductionPoolCalculator.normalizeCustomerName(raw.customerName)
+                val cleanCustomerLower = DailyProductionPoolCalculator.normalizeCustomerKey(cleanCustomer)
+                if (cleanBrand == ItemCatalogUtils.BRANDED) {
+                    require(cleanCustomer.isNotEmpty()) {
+                        "Item #${idx + 1}: Customer name is required for Branded production."
+                    }
+                }
+
+                val cleanItem = ItemCatalogUtils.normalizeItemName(raw.itemName)
+                require(cleanItem.isNotEmpty()) { "Item #${idx + 1}: Item name is required." }
+                require(raw.producedQty > 0.0 && raw.producedQty <= 1_000_000.0) {
+                    "Item #${idx + 1}: Produced quantity must be greater than 0."
+                }
+                SanitizedDailyItem(
+                    cleanCustomer = cleanCustomer,
+                    cleanCustomerLower = cleanCustomerLower,
+                    cleanItem = cleanItem,
+                    cleanItemLower = cleanItem.lowercase(),
+                    cleanSize = ItemCatalogUtils.normalizeItemSize(raw.itemSize),
+                    cleanBrand = cleanBrand,
+                    producedQty = raw.producedQty,
+                    cleanUnit = raw.unit.trim().ifBlank { "pcs" }.take(20),
+                    rawMaterialLinks = raw.rawMaterialLinks
+                )
+            }
+
+            val userDoc = db.collection("users").document(uid)
+            val col = userDoc.collection("dailyProductions")
+            val writeBatch = db.batch()
+
+            // Deduplicate missing catalog entries so existing item unitPrice is preserved and WriteBatch has no duplicate writes
+            val missingCatalogEntries = mutableListOf<CatalogItemDraft>()
+            val checkedCatalogIds = mutableSetOf<String>()
+            for (entry in sanitized) {
+                val catalogDocId = ItemCatalogUtils.catalogDocId(entry.cleanItem)
+                if (checkedCatalogIds.add(catalogDocId)) {
+                    val itemRef = userDoc.collection("items").document(catalogDocId)
+                    val existingDoc = getDocumentSafe(itemRef)
+                    if (existingDoc == null || !existingDoc.exists()) {
+                        missingCatalogEntries.add(
+                            CatalogItemDraft(
+                                name = entry.cleanItem,
+                                defaultSize = entry.cleanSize,
+                                defaultBrandType = entry.cleanBrand,
+                                unit = entry.cleanUnit,
+                                unitPrice = 0.0
+                            )
+                        )
+                    }
+                }
+            }
+            if (missingCatalogEntries.isNotEmpty()) {
+                upsertSavedItemsInBatch(
+                    uid = uid,
+                    userDoc = userDoc,
+                    batch = writeBatch,
+                    entries = missingCatalogEntries
+                )
+            }
+
+            val hasAnyLinks = sanitized.any { it.rawMaterialLinks.isNotEmpty() }
+            val balanceIndex = if (hasAnyLinks) loadRawMaterialBalanceIndex(userDoc) else emptyMap()
+
+            for (entry in sanitized) {
+                val docRef = col.document()
+                docPath = docRef.path
+                val usedForLabel = "${entry.cleanItem} (${DateKeyUtils.formatQty(entry.producedQty)} ${entry.cleanUnit})"
+                val (linkMaps, linkedIds) = syncLinkedRawMaterialOutEntriesInBatch(
+                    uid = uid,
+                    userDoc = userDoc,
+                    writeBatch = writeBatch,
+                    sourceType = RawMaterialSourceType.DAILY_PRODUCTION,
+                    sourceId = docRef.id,
+                    dateKey = normalizedDateKey,
+                    usedForLabel = usedForLabel,
+                    baseQty = entry.producedQty,
+                    expectedNature = RawMaterialNature.UNCOUNTABLE,
+                    links = entry.rawMaterialLinks,
+                    previousLinkedIds = emptyList(),
+                    balanceIndex = balanceIndex
+                )
+                writeBatch.set(
+                    docRef,
+                    mapOf(
+                        "userId" to uid,
+                        "dateKey" to normalizedDateKey,
+                        "customerName" to entry.cleanCustomer,
+                        "customerNameLower" to entry.cleanCustomerLower,
+                        "itemName" to entry.cleanItem,
+                        "itemNameLower" to entry.cleanItemLower,
+                        "itemSize" to entry.cleanSize,
+                        "brandType" to entry.cleanBrand,
+                        "producedQty" to entry.producedQty,
+                        "usedQty" to 0.0,
+                        "unit" to entry.cleanUnit,
+                        "shiftOrLine" to cleanShift,
+                        "supervisor" to cleanSupervisor,
+                        "notes" to cleanNotes,
+                        "rawMaterialLinks" to linkMaps,
+                        "linkedRawMaterialIds" to linkedIds,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            val synced = writeBatch.commit().awaitWrite(OperationType.CREATE, docPath, onDelayedFailure)
+            Result.success(synced)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun deleteDailyProduction(userId: String, logId: String): Result<Unit> {
         var docPath = "users/$userId/dailyProductions/$logId"
         return try {
             val uid = requireMatchingUser(userId)
             require(logId.isNotBlank()) { "Daily production ID is required." }
-            val docRef = db.collection("users").document(uid).collection("dailyProductions").document(logId)
+            val userDoc = db.collection("users").document(uid)
+            val docRef = userDoc.collection("dailyProductions").document(logId)
             docPath = docRef.path
-            docRef.delete().await()
+            val existingLog = getDocumentSafe(docRef)?.toObject(DailyProductionLog::class.java)
+            val writeBatch = db.batch()
+            val rawCol = userDoc.collection("rawMaterialEntries")
+            val linkedIds = (
+                existingLog?.linkedRawMaterialIds.orEmpty() +
+                    existingLog?.rawMaterialLinks.orEmpty().mapNotNull { it.outEntryId.takeIf(String::isNotBlank) }
+                ).filter { it.isNotBlank() }.toMutableSet()
+            val queriedLinked = getQuerySafe(
+                rawCol.whereEqualTo("sourceType", RawMaterialSourceType.DAILY_PRODUCTION.name)
+                    .whereEqualTo("sourceId", logId)
+            )
+            queriedLinked?.documents?.forEach { linkedIds.add(it.id) }
+            linkedIds.forEach { outId -> writeBatch.delete(rawCol.document(outId)) }
+            writeBatch.delete(docRef)
+            writeBatch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -2982,6 +3431,7 @@ class DailyOpsRepository(
         courierName: String = "",
         courierBranch: String = "",
         courierSlipNo: String = "",
+        companyChallanNo: String = "",
         conditionEnabled: Boolean = false,
         conditionAmount: Double = 0.0,
         conditionReceived: Boolean = false,
@@ -2990,6 +3440,11 @@ class DailyOpsRepository(
         codAmount: Double,
         deliveryFee: Double,
         courierChargePayer: com.example.data.model.CourierChargePayer = com.example.data.model.CourierChargePayer.COMPANY,
+        paymentTerm: DeliveryPaymentTerm = DeliveryPaymentTerm.COD,
+        paidAmount: Double = 0.0,
+        dueAmount: Double = 0.0,
+        paymentMethod: String = "",
+        collectedBy: String = "",
         notes: String,
         dailyProdConsumptions: List<DailyProductionConsumption> = emptyList(),
         onDelayedFailure: ((Throwable) -> Unit)? = null
@@ -3111,6 +3566,7 @@ class DailyOpsRepository(
             val cleanCourierName = courierName.trim().take(80)
             val cleanCourierBranch = courierBranch.trim().take(80)
             val cleanCourierSlipNo = courierSlipNo.trim().take(60)
+            val cleanCompanyChallanNo = companyChallanNo.trim().take(60)
             val cleanConditionAmt = if (conditionEnabled) conditionAmount.coerceIn(0.0, 100_000_000.0) else 0.0
             val cleanConditionReceived = conditionEnabled && conditionReceived
             val cleanConditionReceivedDate = if (cleanConditionReceived) {
@@ -3120,7 +3576,71 @@ class DailyOpsRepository(
             }
             val cleanNotes = notes.trim().take(300)
             val cleanDeliveryAmt = deliveryAmount.coerceIn(0.0, 100_000_000.0)
-            val cleanCod = codAmount.coerceIn(0.0, 100_000_000.0)
+            val cleanPaidAmt = paidAmount.coerceIn(0.0, 100_000_000.0)
+            val cleanDueAmt = dueAmount.coerceIn(0.0, 100_000_000.0)
+            val resolvedTerm = when (paymentTerm) {
+                DeliveryPaymentTerm.DUE -> if (cleanPaidAmt > 0.0 && cleanDueAmt > 0.009) {
+                    DeliveryPaymentTerm.PARTIAL
+                } else if (cleanDueAmt <= 0.009 && cleanPaidAmt > 0.0) {
+                    DeliveryPaymentTerm.PAID
+                } else {
+                    DeliveryPaymentTerm.DUE
+                }
+                DeliveryPaymentTerm.PARTIAL -> if (cleanDueAmt <= 0.009) DeliveryPaymentTerm.PAID else DeliveryPaymentTerm.PARTIAL
+                DeliveryPaymentTerm.PAID -> DeliveryPaymentTerm.PAID
+                DeliveryPaymentTerm.COD -> DeliveryPaymentTerm.COD
+            }
+            val cleanCod = if (resolvedTerm == DeliveryPaymentTerm.COD) {
+                codAmount.coerceIn(0.0, 100_000_000.0)
+            } else {
+                0.0
+            }
+            val resolvedFinalDue = when (resolvedTerm) {
+                DeliveryPaymentTerm.COD -> 0.0
+                DeliveryPaymentTerm.PAID -> 0.0
+                DeliveryPaymentTerm.DUE, DeliveryPaymentTerm.PARTIAL -> cleanDueAmt
+            }
+            val resolvedFinalPaid = when (resolvedTerm) {
+                DeliveryPaymentTerm.PAID -> if (cleanPaidAmt > 0.0) cleanPaidAmt else cleanDeliveryAmt
+                else -> cleanPaidAmt
+            }
+            val cleanMethod = paymentMethod.trim().take(60)
+            val cleanCollector = collectedBy.trim().take(80)
+            val existingHist = existingDelivery?.paymentHistory.orEmpty()
+            val resolvedPaymentHistoryMaps = if (existingHist.isNotEmpty()) {
+                existingHist.takeLast(50).map { entry ->
+                    mapOf(
+                        "amount" to entry.amount.coerceIn(0.01, 100_000_000.0),
+                        "paidDate" to (DateKeyUtils.normalizeDateKey(entry.paidDate) ?: normalizedDispatchDateKey),
+                        "paymentMethod" to entry.paymentMethod.trim().ifBlank { "Cash" }.take(60),
+                        "collectedBy" to entry.collectedBy.trim().take(80),
+                        "referenceNote" to entry.referenceNote.trim().take(150)
+                    )
+                }
+            } else if (resolvedFinalPaid > 0.0 && resolvedTerm != DeliveryPaymentTerm.COD) {
+                listOf(
+                    mapOf(
+                        "amount" to resolvedFinalPaid.coerceIn(0.01, 100_000_000.0),
+                        "paidDate" to normalizedDispatchDateKey,
+                        "paymentMethod" to cleanMethod.ifBlank { "Cash" },
+                        "collectedBy" to cleanCollector,
+                        "referenceNote" to "Paid at dispatch"
+                    )
+                )
+            } else {
+                emptyList()
+            }
+            val resolvedLastPaidDate = when {
+                existingDelivery?.lastPaidDate?.isNotBlank() == true -> existingDelivery.lastPaidDate
+                resolvedFinalPaid > 0.0 && resolvedTerm != DeliveryPaymentTerm.COD -> normalizedDispatchDateKey
+                else -> ""
+            }
+            val resolvedLastMethod = when {
+                existingDelivery?.lastPaymentMethod?.isNotBlank() == true -> existingDelivery.lastPaymentMethod
+                resolvedFinalPaid > 0.0 && resolvedTerm != DeliveryPaymentTerm.COD -> cleanMethod.ifBlank { "Cash" }
+                else -> ""
+            }
+            val resolvedLastCollector = existingDelivery?.lastCollectedBy?.takeIf { it.isNotBlank() } ?: cleanCollector
             val cleanFee = deliveryFee.coerceIn(0.0, 1_000_000.0)
 
             val itemsSummary = if (cleanDispatchedItems.isNotEmpty()) {
@@ -3191,11 +3711,19 @@ class DailyOpsRepository(
                         "courierName" to cleanCourierName,
                         "courierBranch" to cleanCourierBranch,
                         "courierSlipNo" to cleanCourierSlipNo,
+                        "companyChallanNo" to cleanCompanyChallanNo,
                         "conditionEnabled" to conditionEnabled,
                         "conditionAmount" to cleanConditionAmt,
                         "conditionReceived" to cleanConditionReceived,
                         "conditionReceivedDate" to cleanConditionReceivedDate,
                         "deliveryAmount" to cleanDeliveryAmt,
+                        "paymentTerm" to resolvedTerm.name,
+                        "paidAmount" to resolvedFinalPaid,
+                        "dueAmount" to resolvedFinalDue,
+                        "lastPaidDate" to resolvedLastPaidDate,
+                        "lastPaymentMethod" to resolvedLastMethod,
+                        "lastCollectedBy" to resolvedLastCollector,
+                        "paymentHistory" to resolvedPaymentHistoryMaps,
                         "codAmount" to cleanCod,
                         "deliveryFee" to cleanFee,
                         "courierChargePayer" to courierChargePayer.name,
@@ -3225,11 +3753,19 @@ class DailyOpsRepository(
                         "courierName" to cleanCourierName,
                         "courierBranch" to cleanCourierBranch,
                         "courierSlipNo" to cleanCourierSlipNo,
+                        "companyChallanNo" to cleanCompanyChallanNo,
                         "conditionEnabled" to conditionEnabled,
                         "conditionAmount" to cleanConditionAmt,
                         "conditionReceived" to cleanConditionReceived,
                         "conditionReceivedDate" to cleanConditionReceivedDate,
                         "deliveryAmount" to cleanDeliveryAmt,
+                        "paymentTerm" to resolvedTerm.name,
+                        "paidAmount" to resolvedFinalPaid,
+                        "dueAmount" to resolvedFinalDue,
+                        "lastPaidDate" to resolvedLastPaidDate,
+                        "lastPaymentMethod" to resolvedLastMethod,
+                        "lastCollectedBy" to resolvedLastCollector,
+                        "paymentHistory" to resolvedPaymentHistoryMaps,
                         "codAmount" to cleanCod,
                         "deliveryFee" to cleanFee,
                         "courierChargePayer" to courierChargePayer.name,
@@ -3392,10 +3928,15 @@ class DailyOpsRepository(
         courierName: String,
         courierBranch: String,
         courierSlipNo: String,
+        companyChallanNo: String = "",
         conditionEnabled: Boolean,
         conditionAmount: Double,
         conditionReceived: Boolean = false,
         conditionReceivedDate: String = "",
+        deliveryAmount: Double = delivery.deliveryAmount,
+        paymentTerm: DeliveryPaymentTerm = delivery.paymentTermType,
+        paidAmount: Double = delivery.paidAmount,
+        dueAmount: Double = delivery.dueAmount,
         codAmount: Double,
         deliveryFee: Double,
         courierChargePayer: com.example.data.model.CourierChargePayer = com.example.data.model.CourierChargePayer.COMPANY,
@@ -3422,6 +3963,31 @@ class DailyOpsRepository(
             require(cleanCustomer.isNotEmpty()) { "Recipient name is required." }
             require(cleanItems.isNotEmpty()) { "Items summary is required." }
 
+            val cleanDeliveryAmt = deliveryAmount.coerceIn(0.0, 100_000_000.0)
+            val cleanPaid = paidAmount.coerceIn(0.0, 100_000_000.0)
+            val cleanDue = dueAmount.coerceIn(0.0, 100_000_000.0)
+            val resolvedTerm = when (paymentTerm) {
+                DeliveryPaymentTerm.DUE -> if (cleanPaid > 0.0 && cleanDue > 0.009) {
+                    DeliveryPaymentTerm.PARTIAL
+                } else if (cleanDue <= 0.009 && cleanPaid > 0.0) {
+                    DeliveryPaymentTerm.PAID
+                } else {
+                    DeliveryPaymentTerm.DUE
+                }
+                DeliveryPaymentTerm.PARTIAL -> if (cleanDue <= 0.009) DeliveryPaymentTerm.PAID else DeliveryPaymentTerm.PARTIAL
+                DeliveryPaymentTerm.PAID -> DeliveryPaymentTerm.PAID
+                DeliveryPaymentTerm.COD -> DeliveryPaymentTerm.COD
+            }
+            val finalCod = if (resolvedTerm == DeliveryPaymentTerm.COD) {
+                codAmount.coerceIn(0.0, 100_000_000.0)
+            } else {
+                0.0
+            }
+            val finalDue = when (resolvedTerm) {
+                DeliveryPaymentTerm.COD, DeliveryPaymentTerm.PAID -> 0.0
+                else -> cleanDue
+            }
+
             val docRef = db.collection("users").document(uid).collection("deliveries").document(delivery.id)
             docPath = docRef.path
             val synced = docRef.update(
@@ -3439,12 +4005,16 @@ class DailyOpsRepository(
                     "courierName" to courierName.trim().take(80),
                     "courierBranch" to courierBranch.trim().take(80),
                     "courierSlipNo" to courierSlipNo.trim().take(60),
+                    "companyChallanNo" to companyChallanNo.trim().take(60),
                     "conditionEnabled" to conditionEnabled,
                     "conditionAmount" to cleanConditionAmt,
                     "conditionReceived" to cleanConditionReceived,
                     "conditionReceivedDate" to cleanConditionReceivedDate,
-                    "deliveryAmount" to delivery.deliveryAmount.coerceIn(0.0, 100_000_000.0),
-                    "codAmount" to codAmount.coerceIn(0.0, 100_000_000.0),
+                    "deliveryAmount" to cleanDeliveryAmt,
+                    "paymentTerm" to resolvedTerm.name,
+                    "paidAmount" to cleanPaid,
+                    "dueAmount" to finalDue,
+                    "codAmount" to finalCod,
                     "deliveryFee" to deliveryFee.coerceIn(0.0, 1_000_000.0),
                     "courierChargePayer" to courierChargePayer.name,
                     "notes" to notes.trim().take(300),
@@ -3452,6 +4022,188 @@ class DailyOpsRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).awaitWrite(OperationType.UPDATE, docPath, onDelayedFailure)
+            Result.success(synced)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun collectDeliveryPayment(
+        userId: String,
+        delivery: DeliveryRecord,
+        amountPaidNow: Double,
+        paidDate: String,
+        paymentMethod: String,
+        collectedBy: String,
+        referenceNote: String,
+        alsoSyncLinkedOrder: Boolean = true,
+        onDelayedFailure: ((Throwable) -> Unit)? = null
+    ): Result<Boolean> {
+        var docPath = "users/$userId/deliveries/${delivery.id}"
+        return try {
+            val uid = requireMatchingUser(userId)
+            require(delivery.id.isNotBlank()) { "Delivery ID is required." }
+            val normalizedPaidDate = validateDateKey(paidDate)
+            val cleanMethod = paymentMethod.trim().ifBlank { "Cash" }.take(60)
+            val cleanCollector = collectedBy.trim().take(80)
+            val cleanRef = referenceNote.trim().take(150)
+
+            val userDoc = db.collection("users").document(uid)
+            val delivRef = userDoc.collection("deliveries").document(delivery.id)
+            docPath = delivRef.path
+
+            val latestDeliv = getDocumentSafe(delivRef)?.toObject(DeliveryRecord::class.java) ?: delivery
+            val currentPaid = latestDeliv.effectivePaidAmount
+            val currentDue = maxOf(latestDeliv.effectiveDueAmount, latestDeliv.codAmount)
+            require(currentDue > 0.009) { "This delivery has no remaining due or COD balance." }
+            require(amountPaidNow > 0.0 && amountPaidNow <= 100_000_000.0) {
+                "Payment amount must be greater than 0."
+            }
+
+            val appliedNow = amountPaidNow.coerceAtMost(currentDue)
+            val nextPaid = (currentPaid + appliedNow).coerceIn(0.0, 100_000_000.0)
+            val rawRemainingAfter = (currentDue - appliedNow).coerceAtLeast(0.0)
+            val finalDue = if (rawRemainingAfter <= 0.009) 0.0 else rawRemainingAfter
+            val nextTerm = if (finalDue <= 0.009) DeliveryPaymentTerm.PAID else DeliveryPaymentTerm.PARTIAL
+            val nextCod = if (finalDue <= 0.009 || latestDeliv.isDeferredDueOrPartial) {
+                0.0
+            } else {
+                (latestDeliv.codAmount - appliedNow).coerceAtLeast(0.0)
+            }
+
+            val baseHistory = latestDeliv.paymentHistory.toMutableList()
+            if (baseHistory.isEmpty() && currentPaid > 0.0) {
+                baseHistory.add(
+                    PaymentEntry(
+                        amount = currentPaid,
+                        paidDate = DateKeyUtils.normalizeDateKey(latestDeliv.lastPaidDate.ifBlank { latestDeliv.dateKey })
+                            ?: normalizedPaidDate,
+                        paymentMethod = latestDeliv.lastPaymentMethod.ifBlank { "Previous Payment" },
+                        collectedBy = latestDeliv.lastCollectedBy.trim().take(80),
+                        referenceNote = "Prior paid balance"
+                    )
+                )
+            }
+            baseHistory.add(
+                PaymentEntry(
+                    amount = appliedNow,
+                    paidDate = normalizedPaidDate,
+                    paymentMethod = cleanMethod,
+                    collectedBy = cleanCollector,
+                    referenceNote = cleanRef
+                )
+            )
+            val boundedHistoryMaps = baseHistory.takeLast(50).map { entry ->
+                mapOf(
+                    "amount" to entry.amount.coerceIn(0.01, 100_000_000.0),
+                    "paidDate" to (DateKeyUtils.normalizeDateKey(entry.paidDate) ?: normalizedPaidDate),
+                    "paymentMethod" to entry.paymentMethod.trim().ifBlank { cleanMethod }.take(60),
+                    "collectedBy" to entry.collectedBy.trim().take(80),
+                    "referenceNote" to entry.referenceNote.trim().take(150)
+                )
+            }
+
+            val writeBatch = db.batch()
+            writeBatch.update(
+                delivRef,
+                mapOf(
+                    "paymentTerm" to nextTerm.name,
+                    "paidAmount" to nextPaid,
+                    "dueAmount" to finalDue,
+                    "codAmount" to nextCod,
+                    "lastPaidDate" to normalizedPaidDate,
+                    "lastPaymentMethod" to cleanMethod,
+                    "lastCollectedBy" to cleanCollector,
+                    "paymentHistory" to boundedHistoryMaps,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+
+            if (alsoSyncLinkedOrder && latestDeliv.orderId.isNotBlank()) {
+                val orderRef = userDoc.collection("orders").document(latestDeliv.orderId)
+                val latestOrder = getDocumentSafe(orderRef)?.toObject(CustomerOrder::class.java)
+                if (latestOrder != null &&
+                    latestOrder.orderStatus != OrderStatus.CANCELLED &&
+                    latestOrder.dueAmount > 0.009
+                ) {
+                    val orderApplied = appliedNow.coerceAtMost(latestOrder.dueAmount)
+                    if (orderApplied > 0.009) {
+                        val orderTotal = latestOrder.totalAmount.coerceAtLeast(0.0)
+                        val orderPrevPaid = latestOrder.effectivePaidAmount
+                        val rawOrderPaid = (orderPrevPaid + orderApplied).coerceIn(0.0, orderTotal)
+                        val orderRem = (orderTotal - rawOrderPaid).coerceAtLeast(0.0)
+                        val nextOrderPayStatus = when {
+                            orderRem <= 0.009 -> PaymentStatus.PAID
+                            rawOrderPaid > 0.0 -> PaymentStatus.PARTIAL
+                            else -> PaymentStatus.UNPAID
+                        }
+                        val finalOrderPaid = if (nextOrderPayStatus == PaymentStatus.PAID) orderTotal else rawOrderPaid
+                        val finalOrderDue = (orderTotal - finalOrderPaid).coerceAtLeast(0.0)
+
+                        val orderHistory = latestOrder.paymentHistory.toMutableList()
+                        if (orderHistory.isEmpty() && orderPrevPaid > 0.0) {
+                            orderHistory.add(
+                                PaymentEntry(
+                                    amount = orderPrevPaid,
+                                    paidDate = DateKeyUtils.normalizeDateKey(latestOrder.dateKey) ?: normalizedPaidDate,
+                                    paymentMethod = latestOrder.lastPaymentMethod.ifBlank { "Previous Payment" },
+                                    collectedBy = latestOrder.lastCollectedBy.trim().take(80),
+                                    referenceNote = "Prior paid balance"
+                                )
+                            )
+                        }
+                        orderHistory.add(
+                            PaymentEntry(
+                                amount = orderApplied,
+                                paidDate = normalizedPaidDate,
+                                paymentMethod = cleanMethod,
+                                collectedBy = cleanCollector,
+                                referenceNote = cleanRef.ifBlank { "Delivery #${latestDeliv.dispatchNumber} payment" }
+                            )
+                        )
+                        val orderHistMaps = orderHistory.takeLast(50).map { entry ->
+                            mapOf(
+                                "amount" to entry.amount.coerceIn(0.01, 100_000_000.0),
+                                "paidDate" to (DateKeyUtils.normalizeDateKey(entry.paidDate) ?: normalizedPaidDate),
+                                "paymentMethod" to entry.paymentMethod.trim().ifBlank { cleanMethod }.take(60),
+                                "collectedBy" to entry.collectedBy.trim().take(80),
+                                "referenceNote" to entry.referenceNote.trim().take(150)
+                            )
+                        }
+                        writeBatch.update(
+                            orderRef,
+                            mapOf(
+                                "paymentStatus" to nextOrderPayStatus.name,
+                                "paidAmount" to finalOrderPaid,
+                                "lastPaidDate" to normalizedPaidDate,
+                                "lastPaymentMethod" to cleanMethod,
+                                "lastCollectedBy" to cleanCollector,
+                                "paymentHistory" to orderHistMaps,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+
+                        val linkedProds = getQuerySafe(
+                            userDoc.collection("productions").whereEqualTo("orderId", latestOrder.id)
+                        )
+                        linkedProds?.documents?.forEach { prodDoc ->
+                            writeBatch.update(
+                                prodDoc.reference,
+                                mapOf(
+                                    "orderPaidAmount" to finalOrderPaid,
+                                    "codAmount" to finalOrderDue,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+            val synced = writeBatch.commit().awaitWrite(OperationType.UPDATE, docPath, onDelayedFailure)
             Result.success(synced)
         } catch (e: CancellationException) {
             throw e
@@ -3521,7 +4273,8 @@ class DailyOpsRepository(
                         }.take(60)
                         val challanRef = listOfNotNull(
                             delivery.courierBranch.trim().takeIf { it.isNotBlank() }?.let { "Branch: $it" },
-                            delivery.courierSlipNo.trim().takeIf { it.isNotBlank() }?.let { "Challan/Inv: $it" }
+                            delivery.courierSlipNo.trim().takeIf { it.isNotBlank() }?.let { "Challan/Inv: $it" },
+                            delivery.companyChallanNo.trim().takeIf { it.isNotBlank() }?.let { "Co. Challan: $it" }
                         ).joinToString(" • ").take(150)
 
                         val baseHistory = latestOrder.paymentHistory.toMutableList()
@@ -3713,6 +4466,513 @@ class DailyOpsRepository(
             }
 
             writeBatch.delete(delivRef)
+            writeBatch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // --- Raw Material IN / OUT Ledger CRUD ---
+
+    suspend fun saveRawMaterialEntry(
+        userId: String,
+        existingEntry: RawMaterialEntry?,
+        dateKey: String,
+        entryType: RawMaterialEntryType,
+        materialName: String,
+        materialCategory: String,
+        materialSize: String,
+        materialNature: RawMaterialNature? = null,
+        lowStockThreshold: Double = existingEntry?.lowStockThreshold ?: 0.0,
+        quantity: Double,
+        unit: String,
+        unitCost: Double,
+        totalCost: Double,
+        paidAmount: Double,
+        supplierName: String,
+        referenceNo: String,
+        usedFor: String,
+        notes: String,
+        onDelayedFailure: ((Throwable) -> Unit)? = null
+    ): Result<Boolean> {
+        var docPath = "users/$userId/rawMaterialEntries"
+        return try {
+            val uid = requireMatchingUser(userId)
+            val normalizedDateKey = validateDateKey(dateKey)
+            val cleanName = RawMaterialLedgerCalculator.normalizeMaterialName(materialName)
+            require(cleanName.isNotEmpty()) { "Raw material name is required." }
+            val cleanNameLower = cleanName.lowercase()
+            val cleanCategory = materialCategory.trim().take(60)
+            val cleanSize = materialSize.trim().take(60)
+            val cleanUnit = unit.trim().ifBlank { "kg" }.take(20)
+            val resolvedNature = materialNature ?: RawMaterialClassificationHelper.inferNature(
+                name = cleanName,
+                category = cleanCategory,
+                unit = cleanUnit,
+                explicitNature = existingEntry?.materialNature.orEmpty()
+            )
+            val safeThreshold = lowStockThreshold.coerceIn(0.0, 1_000_000.0)
+            val cleanSourceType = existingEntry?.sourceType?.takeIf { it.isNotBlank() } ?: RawMaterialSourceType.MANUAL.name
+            val cleanSourceId = existingEntry?.sourceId.orEmpty().take(128)
+            require(quantity > 0.0 && quantity <= 1_000_000.0) {
+                "Quantity must be greater than 0."
+            }
+            val safeUnitCost = unitCost.coerceIn(0.0, 10_000_000.0)
+            val safeTotalCost = (if (totalCost > 0.0) totalCost else quantity * safeUnitCost)
+                .coerceIn(0.0, 100_000_000.0)
+            val safePaid = if (entryType == RawMaterialEntryType.IN) {
+                paidAmount.coerceIn(0.0, 100_000_000.0)
+            } else {
+                0.0
+            }
+            val cleanSupplier = if (entryType == RawMaterialEntryType.IN) supplierName.trim().take(80) else ""
+            val cleanRef = referenceNo.trim().take(60)
+            val cleanUsedFor = if (entryType == RawMaterialEntryType.OUT) usedFor.trim().take(100) else ""
+            val cleanNotes = notes.trim().take(300)
+
+            val col = db.collection("users").document(uid).collection("rawMaterialEntries")
+            val synced = if (existingEntry == null || existingEntry.id.isBlank()) {
+                val docRef = col.document()
+                docPath = docRef.path
+                docRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "dateKey" to normalizedDateKey,
+                        "entryType" to entryType.name,
+                        "materialName" to cleanName,
+                        "materialNameLower" to cleanNameLower,
+                        "materialCategory" to cleanCategory,
+                        "materialSize" to cleanSize,
+                        "materialNature" to resolvedNature.name,
+                        "lowStockThreshold" to safeThreshold,
+                        "sourceType" to cleanSourceType,
+                        "sourceId" to cleanSourceId,
+                        "quantity" to quantity,
+                        "unit" to cleanUnit,
+                        "unitCost" to safeUnitCost,
+                        "totalCost" to safeTotalCost,
+                        "paidAmount" to safePaid,
+                        "supplierName" to cleanSupplier,
+                        "referenceNo" to cleanRef,
+                        "usedFor" to cleanUsedFor,
+                        "notes" to cleanNotes,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).awaitWrite(OperationType.CREATE, docPath, onDelayedFailure)
+            } else {
+                val docRef = col.document(existingEntry.id)
+                docPath = docRef.path
+                docRef.update(
+                    mapOf(
+                        "dateKey" to normalizedDateKey,
+                        "entryType" to entryType.name,
+                        "materialName" to cleanName,
+                        "materialNameLower" to cleanNameLower,
+                        "materialCategory" to cleanCategory,
+                        "materialSize" to cleanSize,
+                        "materialNature" to resolvedNature.name,
+                        "lowStockThreshold" to safeThreshold,
+                        "sourceType" to cleanSourceType,
+                        "sourceId" to cleanSourceId,
+                        "quantity" to quantity,
+                        "unit" to cleanUnit,
+                        "unitCost" to safeUnitCost,
+                        "totalCost" to safeTotalCost,
+                        "paidAmount" to safePaid,
+                        "supplierName" to cleanSupplier,
+                        "referenceNo" to cleanRef,
+                        "usedFor" to cleanUsedFor,
+                        "notes" to cleanNotes,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).awaitWrite(OperationType.UPDATE, docPath, onDelayedFailure)
+            }
+            Result.success(synced)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(
+                e,
+                if (existingEntry == null) OperationType.CREATE else OperationType.UPDATE,
+                docPath
+            )
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteRawMaterialEntry(userId: String, entryId: String): Result<Unit> {
+        var docPath = "users/$userId/rawMaterialEntries/$entryId"
+        return try {
+            val uid = requireMatchingUser(userId)
+            require(entryId.isNotBlank()) { "Raw material entry ID is required." }
+            val docRef = db.collection("users").document(uid).collection("rawMaterialEntries").document(entryId)
+            docPath = docRef.path
+            docRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // --- QC Inspection & Packing CRUD / Batch / Dispatch ---
+
+    suspend fun saveQcRecord(
+        userId: String,
+        existingRecord: QcRecord?,
+        dateKey: String,
+        customerName: String,
+        itemName: String,
+        itemSize: String,
+        brandType: String,
+        qcPassedQty: Double,
+        packedQty: Double,
+        rejectedQty: Double,
+        dispatchedQty: Double = existingRecord?.dispatchedQty ?: 0.0,
+        unit: String,
+        inspectorName: String,
+        packBatchNo: String,
+        notes: String,
+        rawMaterialLinks: List<RawMaterialLinkSpec> = emptyList(),
+        onDelayedFailure: ((Throwable) -> Unit)? = null
+    ): Result<Boolean> {
+        var docPath = "users/$userId/qcRecords"
+        return try {
+            val uid = requireMatchingUser(userId)
+            val normalizedDateKey = validateDateKey(dateKey)
+            val cleanBrand = ItemCatalogUtils.normalizeBrandType(brandType)
+                .ifBlank { ItemCatalogUtils.BRANDED }
+            require(
+                cleanBrand == ItemCatalogUtils.BRANDED || cleanBrand == ItemCatalogUtils.NON_BRANDED
+            ) { "Brand type must be Branded or Non Branded." }
+
+            val cleanCustomer = DailyProductionPoolCalculator.normalizeCustomerName(customerName)
+            val cleanCustomerLower = DailyProductionPoolCalculator.normalizeCustomerKey(cleanCustomer)
+            if (cleanBrand == ItemCatalogUtils.BRANDED) {
+                require(cleanCustomer.isNotEmpty()) { "Customer name is required for Branded QC entry." }
+            }
+
+            val cleanItem = ItemCatalogUtils.normalizeItemName(itemName)
+            require(cleanItem.isNotEmpty()) { "Item name is required." }
+            val cleanItemLower = cleanItem.lowercase()
+            val cleanSize = ItemCatalogUtils.normalizeItemSize(itemSize)
+            val cleanUnit = unit.trim().ifBlank { "pcs" }.take(20)
+            val cleanInspector = inspectorName.trim().take(60)
+            val cleanPackBatch = packBatchNo.trim().take(60)
+            val cleanNotes = notes.trim().take(300)
+
+            require(qcPassedQty > 0.0 && qcPassedQty <= 1_000_000.0) {
+                "QC passed quantity must be greater than 0."
+            }
+            require(packedQty >= 0.0 && packedQty <= 1_000_000.0) {
+                "Packed quantity must be between 0 and 1,000,000."
+            }
+            require(rejectedQty >= 0.0 && rejectedQty <= 1_000_000.0) {
+                "Rejected quantity must be between 0 and 1,000,000."
+            }
+            if (existingRecord != null && existingRecord.id.isNotBlank()) {
+                require(packedQty >= existingRecord.dispatchedQty - 0.001) {
+                    "Packed qty cannot be less than already dispatched qty (${DateKeyUtils.formatQty(existingRecord.dispatchedQty)})."
+                }
+            }
+            val safeDispatchedQty = dispatchedQty.coerceIn(0.0, packedQty)
+
+            val userDoc = db.collection("users").document(uid)
+            val col = userDoc.collection("qcRecords")
+            val writeBatch = db.batch()
+            val docRef = if (existingRecord == null || existingRecord.id.isBlank()) {
+                col.document()
+            } else {
+                col.document(existingRecord.id)
+            }
+            docPath = docRef.path
+
+            val prevLinkedIds = existingRecord?.let {
+                (it.linkedRawMaterialIds + it.rawMaterialLinks.mapNotNull { l -> l.outEntryId.takeIf(String::isNotBlank) }).distinct()
+            }.orEmpty()
+            val balanceIndex = if (rawMaterialLinks.isNotEmpty() || prevLinkedIds.isNotEmpty()) {
+                loadRawMaterialBalanceIndex(userDoc)
+            } else {
+                emptyMap()
+            }
+            val usedForLabel = "QC: $cleanItem (${DateKeyUtils.formatQty(qcPassedQty)} $cleanUnit)"
+            val (linkMaps, linkedIds) = syncLinkedRawMaterialOutEntriesInBatch(
+                uid = uid,
+                userDoc = userDoc,
+                writeBatch = writeBatch,
+                sourceType = RawMaterialSourceType.QC,
+                sourceId = docRef.id,
+                dateKey = normalizedDateKey,
+                usedForLabel = usedForLabel,
+                baseQty = qcPassedQty,
+                expectedNature = RawMaterialNature.COUNTABLE,
+                links = rawMaterialLinks,
+                previousLinkedIds = prevLinkedIds,
+                balanceIndex = balanceIndex
+            )
+
+            val synced = if (existingRecord == null || existingRecord.id.isBlank()) {
+                writeBatch.set(
+                    docRef,
+                    mapOf(
+                        "userId" to uid,
+                        "dateKey" to normalizedDateKey,
+                        "customerName" to cleanCustomer,
+                        "customerNameLower" to cleanCustomerLower,
+                        "itemName" to cleanItem,
+                        "itemNameLower" to cleanItemLower,
+                        "itemSize" to cleanSize,
+                        "brandType" to cleanBrand,
+                        "qcPassedQty" to qcPassedQty,
+                        "packedQty" to packedQty,
+                        "rejectedQty" to rejectedQty,
+                        "dispatchedQty" to safeDispatchedQty,
+                        "unit" to cleanUnit,
+                        "inspectorName" to cleanInspector,
+                        "packBatchNo" to cleanPackBatch,
+                        "notes" to cleanNotes,
+                        "rawMaterialLinks" to linkMaps,
+                        "linkedRawMaterialIds" to linkedIds,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                writeBatch.commit().awaitWrite(OperationType.CREATE, docPath, onDelayedFailure)
+            } else {
+                writeBatch.update(
+                    docRef,
+                    mapOf(
+                        "dateKey" to normalizedDateKey,
+                        "customerName" to cleanCustomer,
+                        "customerNameLower" to cleanCustomerLower,
+                        "itemName" to cleanItem,
+                        "itemNameLower" to cleanItemLower,
+                        "itemSize" to cleanSize,
+                        "brandType" to cleanBrand,
+                        "qcPassedQty" to qcPassedQty,
+                        "packedQty" to packedQty,
+                        "rejectedQty" to rejectedQty,
+                        "dispatchedQty" to safeDispatchedQty,
+                        "unit" to cleanUnit,
+                        "inspectorName" to cleanInspector,
+                        "packBatchNo" to cleanPackBatch,
+                        "notes" to cleanNotes,
+                        "rawMaterialLinks" to linkMaps,
+                        "linkedRawMaterialIds" to linkedIds,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                writeBatch.commit().awaitWrite(OperationType.UPDATE, docPath, onDelayedFailure)
+            }
+            Result.success(synced)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(
+                e,
+                if (existingRecord == null) OperationType.CREATE else OperationType.UPDATE,
+                docPath
+            )
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveQcRecordBatch(
+        userId: String,
+        dateKey: String,
+        items: List<QcBatchItemInput>,
+        inspectorName: String,
+        packBatchNo: String,
+        notes: String,
+        onDelayedFailure: ((Throwable) -> Unit)? = null
+    ): Result<Boolean> {
+        var docPath = "users/$userId/qcRecords"
+        return try {
+            val uid = requireMatchingUser(userId)
+            val normalizedDateKey = validateDateKey(dateKey)
+            require(items.isNotEmpty()) { "Add at least 1 QC item." }
+            require(items.size <= 50) { "Maximum 50 QC items can be saved in one batch." }
+
+            val cleanInspector = inspectorName.trim().take(60)
+            val cleanPackBatch = packBatchNo.trim().take(60)
+            val cleanNotes = notes.trim().take(300)
+
+            data class SanitizedQcItem(
+                val cleanCustomer: String,
+                val cleanCustomerLower: String,
+                val cleanItem: String,
+                val cleanItemLower: String,
+                val cleanSize: String,
+                val cleanBrand: String,
+                val qcPassedQty: Double,
+                val packedQty: Double,
+                val rejectedQty: Double,
+                val cleanUnit: String,
+                val rawMaterialLinks: List<RawMaterialLinkSpec>
+            )
+
+            val sanitized = items.mapIndexed { idx, raw ->
+                val cleanBrand = ItemCatalogUtils.normalizeBrandType(raw.brandType)
+                    .ifBlank { ItemCatalogUtils.BRANDED }
+                require(
+                    cleanBrand == ItemCatalogUtils.BRANDED || cleanBrand == ItemCatalogUtils.NON_BRANDED
+                ) { "Item #${idx + 1}: Brand type must be Branded or Non Branded." }
+
+                val cleanCustomer = DailyProductionPoolCalculator.normalizeCustomerName(raw.customerName)
+                val cleanCustomerLower = DailyProductionPoolCalculator.normalizeCustomerKey(cleanCustomer)
+                if (cleanBrand == ItemCatalogUtils.BRANDED) {
+                    require(cleanCustomer.isNotEmpty()) {
+                        "Item #${idx + 1}: Customer name is required for Branded QC entry."
+                    }
+                }
+
+                val cleanItem = ItemCatalogUtils.normalizeItemName(raw.itemName)
+                require(cleanItem.isNotEmpty()) { "Item #${idx + 1}: Item name is required." }
+                require(raw.qcPassedQty > 0.0 && raw.qcPassedQty <= 1_000_000.0) {
+                    "Item #${idx + 1}: QC passed quantity must be greater than 0."
+                }
+                require(raw.packedQty >= 0.0 && raw.packedQty <= 1_000_000.0) {
+                    "Item #${idx + 1}: Packed quantity must be 0 or more."
+                }
+                require(raw.rejectedQty >= 0.0 && raw.rejectedQty <= 1_000_000.0) {
+                    "Item #${idx + 1}: Rejected quantity must be 0 or more."
+                }
+                SanitizedQcItem(
+                    cleanCustomer = cleanCustomer,
+                    cleanCustomerLower = cleanCustomerLower,
+                    cleanItem = cleanItem,
+                    cleanItemLower = cleanItem.lowercase(),
+                    cleanSize = ItemCatalogUtils.normalizeItemSize(raw.itemSize),
+                    cleanBrand = cleanBrand,
+                    qcPassedQty = raw.qcPassedQty,
+                    packedQty = raw.packedQty,
+                    rejectedQty = raw.rejectedQty,
+                    cleanUnit = raw.unit.trim().ifBlank { "pcs" }.take(20),
+                    rawMaterialLinks = raw.rawMaterialLinks
+                )
+            }
+
+            val userDoc = db.collection("users").document(uid)
+            val col = userDoc.collection("qcRecords")
+            val writeBatch = db.batch()
+            val hasAnyLinks = sanitized.any { it.rawMaterialLinks.isNotEmpty() }
+            val balanceIndex = if (hasAnyLinks) loadRawMaterialBalanceIndex(userDoc) else emptyMap()
+
+            for (entry in sanitized) {
+                val docRef = col.document()
+                docPath = docRef.path
+                val usedForLabel = "QC: ${entry.cleanItem} (${DateKeyUtils.formatQty(entry.qcPassedQty)} ${entry.cleanUnit})"
+                val (linkMaps, linkedIds) = syncLinkedRawMaterialOutEntriesInBatch(
+                    uid = uid,
+                    userDoc = userDoc,
+                    writeBatch = writeBatch,
+                    sourceType = RawMaterialSourceType.QC,
+                    sourceId = docRef.id,
+                    dateKey = normalizedDateKey,
+                    usedForLabel = usedForLabel,
+                    baseQty = entry.qcPassedQty,
+                    expectedNature = RawMaterialNature.COUNTABLE,
+                    links = entry.rawMaterialLinks,
+                    previousLinkedIds = emptyList(),
+                    balanceIndex = balanceIndex
+                )
+                writeBatch.set(
+                    docRef,
+                    mapOf(
+                        "userId" to uid,
+                        "dateKey" to normalizedDateKey,
+                        "customerName" to entry.cleanCustomer,
+                        "customerNameLower" to entry.cleanCustomerLower,
+                        "itemName" to entry.cleanItem,
+                        "itemNameLower" to entry.cleanItemLower,
+                        "itemSize" to entry.cleanSize,
+                        "brandType" to entry.cleanBrand,
+                        "qcPassedQty" to entry.qcPassedQty,
+                        "packedQty" to entry.packedQty,
+                        "rejectedQty" to entry.rejectedQty,
+                        "dispatchedQty" to 0.0,
+                        "unit" to entry.cleanUnit,
+                        "inspectorName" to cleanInspector,
+                        "packBatchNo" to cleanPackBatch,
+                        "notes" to cleanNotes,
+                        "rawMaterialLinks" to linkMaps,
+                        "linkedRawMaterialIds" to linkedIds,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            val synced = writeBatch.commit().awaitWrite(OperationType.CREATE, docPath, onDelayedFailure)
+            Result.success(synced)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateQcDispatchedQty(
+        userId: String,
+        record: QcRecord,
+        newDispatchedQty: Double,
+        onDelayedFailure: ((Throwable) -> Unit)? = null
+    ): Result<Boolean> {
+        var docPath = "users/$userId/qcRecords/${record.id}"
+        return try {
+            val uid = requireMatchingUser(userId)
+            require(record.id.isNotBlank()) { "QC record ID is required." }
+            require(newDispatchedQty >= 0.0 && newDispatchedQty <= record.packedQty + 0.001) {
+                "Dispatched qty cannot exceed packed qty (${DateKeyUtils.formatQty(record.packedQty)})."
+            }
+            val safeDispatched = newDispatchedQty.coerceIn(0.0, record.packedQty)
+            val docRef = db.collection("users").document(uid).collection("qcRecords").document(record.id)
+            docPath = docRef.path
+            val synced = docRef.update(
+                mapOf(
+                    "dispatchedQty" to safeDispatched,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).awaitWrite(OperationType.UPDATE, docPath, onDelayedFailure)
+            Result.success(synced)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteQcRecord(userId: String, recordId: String): Result<Unit> {
+        var docPath = "users/$userId/qcRecords/$recordId"
+        return try {
+            val uid = requireMatchingUser(userId)
+            require(recordId.isNotBlank()) { "QC record ID is required." }
+            val userDoc = db.collection("users").document(uid)
+            val docRef = userDoc.collection("qcRecords").document(recordId)
+            docPath = docRef.path
+            val existingQc = getDocumentSafe(docRef)?.toObject(QcRecord::class.java)
+            val writeBatch = db.batch()
+            val rawCol = userDoc.collection("rawMaterialEntries")
+            val linkedIds = (
+                existingQc?.linkedRawMaterialIds.orEmpty() +
+                    existingQc?.rawMaterialLinks.orEmpty().mapNotNull { it.outEntryId.takeIf(String::isNotBlank) }
+                ).filter { it.isNotBlank() }.toMutableSet()
+            val queriedLinked = getQuerySafe(
+                rawCol.whereEqualTo("sourceType", RawMaterialSourceType.QC.name)
+                    .whereEqualTo("sourceId", recordId)
+            )
+            queriedLinked?.documents?.forEach { linkedIds.add(it.id) }
+            linkedIds.forEach { outId -> writeBatch.delete(rawCol.document(outId)) }
+            writeBatch.delete(docRef)
             writeBatch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {

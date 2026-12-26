@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.outlined.AccountBalance
 import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -65,6 +66,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
+import com.example.data.model.DateKeyUtils
 import com.example.data.model.ItemCatalogUtils
 import com.example.ui.theme.CosmicNavySurface
 import com.example.ui.theme.CyberPurple
@@ -83,7 +85,10 @@ enum class SidebarDestination {
     ORDERS,
     PRODUCTION,
     DAILY_PRODUCTION,
+    RAW_MATERIAL,
+    QC,
     DELIVERY,
+    BANK_MOBILE,
     ITEMS,
     CUSTOMERS,
     REGULAR_PRICE,
@@ -102,7 +107,11 @@ fun DailyOpsSidebarContent(
     ordersCount: Int,
     batchesCount: Int,
     dailyProdDueCount: Int = 0,
+    rawMaterialCount: Int = 0,
+    qcReadyItemsCount: Int = 0,
     deliveriesCount: Int,
+    bankMobileTxCount: Int = 0,
+    bankMobileNetAmount: Double = 0.0,
     trackedItemsCount: Int,
     customersCount: Int,
     brandedPriceCount: Int,
@@ -114,6 +123,8 @@ fun DailyOpsSidebarContent(
     onAddOrder: () -> Unit,
     onAddProduction: () -> Unit,
     onAddDailyProduction: () -> Unit = {},
+    onAddRawMaterial: () -> Unit = {},
+    onAddQc: () -> Unit = {},
     onAddCustomer: () -> Unit,
     onAddExpense: () -> Unit = {},
     onAddRegularPrice: (brandType: String) -> Unit,
@@ -238,6 +249,24 @@ fun DailyOpsSidebarContent(
                 testTag = "drawer_nav_daily_production"
             )
             SidebarMenuItem(
+                label = "Raw Material",
+                icon = Icons.Outlined.Inventory2,
+                selected = activeDestination == SidebarDestination.RAW_MATERIAL,
+                badge = rawMaterialCount.toString(),
+                accent = PrestigeGold,
+                onClick = { onSelectDestination(SidebarDestination.RAW_MATERIAL) },
+                testTag = "drawer_nav_raw_material"
+            )
+            SidebarMenuItem(
+                label = "QC & Pack",
+                icon = Icons.Outlined.Verified,
+                selected = activeDestination == SidebarDestination.QC,
+                badge = if (qcReadyItemsCount > 0) "$qcReadyItemsCount Ready" else "0",
+                accent = NeonEmerald,
+                onClick = { onSelectDestination(SidebarDestination.QC) },
+                testTag = "drawer_nav_qc"
+            )
+            SidebarMenuItem(
                 label = "Delivery",
                 icon = Icons.Outlined.LocalShipping,
                 selected = activeDestination == SidebarDestination.DELIVERY,
@@ -245,6 +274,15 @@ fun DailyOpsSidebarContent(
                 accent = NeonBlue,
                 onClick = { onSelectDestination(SidebarDestination.DELIVERY) },
                 testTag = "drawer_nav_delivery"
+            )
+            SidebarMenuItem(
+                label = "Bank & Mobile",
+                icon = Icons.Outlined.AccountBalance,
+                selected = activeDestination == SidebarDestination.BANK_MOBILE,
+                badge = if (bankMobileTxCount > 0) DateKeyUtils.formatCurrency(bankMobileNetAmount) else "0",
+                accent = NeonCyan,
+                onClick = { onSelectDestination(SidebarDestination.BANK_MOBILE) },
+                testTag = "drawer_nav_bank_mobile"
             )
             SidebarMenuItem(
                 label = "Items",
@@ -305,6 +343,22 @@ fun DailyOpsSidebarContent(
                 accent = NeonEmerald,
                 onClick = onAddDailyProduction,
                 testTag = "drawer_action_add_daily_production"
+            )
+            SidebarMenuItem(
+                label = "+ Raw Material IN/OUT",
+                icon = Icons.Outlined.Inventory2,
+                selected = false,
+                accent = PrestigeGold,
+                onClick = onAddRawMaterial,
+                testTag = "drawer_action_add_raw_material"
+            )
+            SidebarMenuItem(
+                label = "+ Log QC & Pack",
+                icon = Icons.Outlined.Verified,
+                selected = false,
+                accent = NeonEmerald,
+                onClick = onAddQc,
+                testTag = "drawer_action_add_qc"
             )
             SidebarMenuItem(
                 label = "+ New Customer",

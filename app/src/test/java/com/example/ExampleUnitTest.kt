@@ -1,5 +1,7 @@
 package com.example
 
+import com.example.data.model.BankMobileChannelType
+import com.example.data.model.BankMobileStatementCalculator
 import com.example.data.model.CourierChargePayer
 import com.example.data.model.CustomerIdentityUtils
 import com.example.data.model.CustomerItemPreset
@@ -7,9 +9,14 @@ import com.example.data.model.CustomerOrder
 import com.example.data.model.CustomerProfile
 import com.example.data.model.CustomerSuggestionLookup
 import com.example.data.model.DailyExpense
+import com.example.data.model.DailyProductionLedgerCalculator
+import com.example.data.model.DailyProductionLog
+import com.example.data.model.DailyProductionPoolCalculator
 import com.example.data.model.DashboardCollectionCalculator
 import com.example.data.model.DashboardProfitCalculator
+import com.example.data.model.DeliveryMedia
 import com.example.data.model.DeliveryRecord
+import com.example.data.model.DeliveryStatus
 import com.example.data.model.ExcessProductionCarryoverCalculator
 import com.example.data.model.ExpenseCategory
 import com.example.data.model.ItemCatalogUtils
@@ -22,13 +29,27 @@ import com.example.data.model.PaymentEntry
 import com.example.data.model.PaymentStatus
 import com.example.data.model.ProductionBatch
 import com.example.data.model.ProductionLineItem
+import com.example.data.model.DeliveryPaymentTerm
+import com.example.data.model.PaymentChannels
 import com.example.data.model.ProfitSettings
 import com.example.data.model.ProfitSource
+import com.example.data.model.QcLedgerCalculator
+import com.example.data.model.QcRecord
+import com.example.data.model.RawMaterialClassificationHelper
+import com.example.data.model.RawMaterialEntry
+import com.example.data.model.RawMaterialEntryType
+import com.example.data.model.RawMaterialLedgerCalculator
+import com.example.data.model.RawMaterialNature
+import com.example.data.model.RawMaterialSourceType
+import com.example.data.model.RawMaterialUnitConverter
 import com.example.data.model.RegularPriceItem
 import com.example.data.model.SavedItem
+import com.example.data.model.StatementDirection
 import com.example.reports.ReportCustomerOption
 import com.example.reports.ReportDataBuilder
 import com.example.reports.ReportMode
+import com.example.ui.components.ErpEnterpriseMetrics
+import com.example.ui.viewmodel.DailyOpsDashboardUi
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -904,5 +925,733 @@ class ExampleUnitTest {
       val expectedNet = if (mode == ReportMode.DAILY_WISE || mode == ReportMode.DATE_WISE) "৳1,000" else "৳1,100"
       assertEquals("Mode $mode Net Profit mismatch", expectedNet, doc.kpis.first { it.label == "Net Profit" }.value)
     }
+  }
+
+  @Test
+  fun delivery_companyChallanNo_surfacesInSummaryAndReports() {
+    val riderDeliv = DeliveryRecord(
+      id = "del_rider_challan",
+      dateKey = "2026-12-25",
+      orderId = "ord_ch_1",
+      productionId = "prod_ch_1",
+      dispatchNumber = 1,
+      totalDispatchedQty = 20.0,
+      customerName = "Delta Mart",
+      deliveryMedia = DeliveryMedia.RIDER.name,
+      driverName = "Rafiq",
+      vehicleNote = "Pickup-02",
+      companyChallanNo = "CH-9081",
+      deliveryAmount = 4000.0,
+      codAmount = 4000.0,
+      status = DeliveryStatus.OUT_FOR_DELIVERY.name
+    )
+    val courierDeliv = DeliveryRecord(
+      id = "del_courier_challan",
+      dateKey = "2026-12-25",
+      orderId = "ord_ch_2",
+      productionId = "prod_ch_2",
+      dispatchNumber = 1,
+      totalDispatchedQty = 10.0,
+      customerName = "Omega Store",
+      deliveryMedia = DeliveryMedia.COURIER.name,
+      courierName = "Sundarban",
+      courierSlipNo = "CN-554",
+      companyChallanNo = "CH-9082",
+      deliveryAmount = 2000.0,
+      codAmount = 2000.0,
+      status = DeliveryStatus.PENDING.name
+    )
+
+    assertFalse(riderDeliv.hasCourierDetails)
+    assertTrue(courierDeliv.hasCourierDetails)
+    assertTrue(courierDeliv.conditionCourierSummary.contains("Co. Challan: CH-9082"))
+
+    val orders = listOf(
+      CustomerOrder(
+        id = "ord_ch_1",
+        dateKey = "2026-12-25",
+        customerName = "Delta Mart",
+        itemName = "Carton Box",
+        quantity = 20.0,
+        unit = "pcs",
+        unitPrice = 200.0,
+        subtotalAmount = 4000.0,
+        totalAmount = 4000.0
+      ),
+      CustomerOrder(
+        id = "ord_ch_2",
+        dateKey = "2026-12-25",
+        customerName = "Omega Store",
+        itemName = "Paper Bag",
+        quantity = 10.0,
+        unit = "pcs",
+        unitPrice = 200.0,
+        subtotalAmount = 2000.0,
+        totalAmount = 2000.0
+      )
+    )
+
+    val allReport = ReportDataBuilder.build(
+      mode = ReportMode.DAILY_WISE,
+      selectedDateKey = "2026-12-25",
+      startDateKey = "2026-12-25",
+      endDateKey = "2026-12-25",
+      filterQuery = "",
+      allOrders = orders,
+      allProductions = emptyList(),
+      allDeliveries = listOf(riderDeliv, courierDeliv)
+    )
+    assertEquals(2, allReport.rows.size)
+    assertTrue(allReport.rows.any { row -> row.cells.any { it.contains("Co. Challan: CH-9081") } })
+    assertTrue(allReport.rows.any { row -> row.cells.any { it.contains("Co. Challan: CH-9082") } })
+
+    val filteredReport = ReportDataBuilder.build(
+      mode = ReportMode.DAILY_WISE,
+      selectedDateKey = "2026-12-25",
+      startDateKey = "2026-12-25",
+      endDateKey = "2026-12-25",
+      filterQuery = "ch-9081",
+      allOrders = orders,
+      allProductions = emptyList(),
+      allDeliveries = listOf(riderDeliv, courierDeliv)
+    )
+    assertEquals(1, filteredReport.rows.size)
+    assertTrue(filteredReport.rows.first().cells.any { it.contains("Delta Mart") })
+  }
+
+  @Test
+  fun dailyProductionLedger_aggregatesMixedBrandedAndNonBrandedAndStaysSeparateFromProductAndOrderMetrics() {
+    val periodDailyLogs = listOf(
+      DailyProductionLog(
+        id = "dp_1",
+        dateKey = "2026-12-25",
+        customerName = "Rahim Traders",
+        customerNameLower = "rahim traders",
+        itemName = "Printed Cake Box",
+        itemNameLower = "printed cake box",
+        itemSize = "10x10",
+        brandType = ItemCatalogUtils.BRANDED,
+        producedQty = 120.0,
+        usedQty = 20.0,
+        unit = "pcs"
+      ),
+      DailyProductionLog(
+        id = "dp_2",
+        dateKey = "2026-12-25",
+        customerName = "",
+        customerNameLower = "",
+        itemName = "Kraft Carry Bag",
+        itemNameLower = "kraft carry bag",
+        itemSize = "8x10",
+        brandType = ItemCatalogUtils.NON_BRANDED,
+        producedQty = 80.0,
+        usedQty = 10.0,
+        unit = "pcs"
+      )
+    )
+    val olderDailyLog = DailyProductionLog(
+      id = "dp_0",
+      dateKey = "2026-12-24",
+      customerName = "Karim Enterprise",
+      customerNameLower = "karim enterprise",
+      itemName = "Foil Sticker",
+      itemNameLower = "foil sticker",
+      brandType = ItemCatalogUtils.BRANDED,
+      producedQty = 50.0,
+      usedQty = 50.0,
+      unit = "pcs"
+    )
+    val allDailyLogs = periodDailyLogs + olderDailyLog
+    val pools = DailyProductionPoolCalculator.buildPools(allDailyLogs)
+
+    val ledger = DailyProductionLedgerCalculator.compute(
+      periodLogs = periodDailyLogs,
+      allLogs = allDailyLogs,
+      pools = pools
+    )
+
+    assertEquals(2, ledger.periodEntriesCount)
+    assertEquals(200.0, ledger.periodProducedQty, 0.001)
+    assertEquals(30.0, ledger.periodUsedQty, 0.001)
+    assertEquals(170.0, ledger.periodRemainingQty, 0.001)
+    assertEquals(1, ledger.periodBrandedEntriesCount)
+    assertEquals(120.0, ledger.periodBrandedProducedQty, 0.001)
+    assertEquals(1, ledger.periodNonBrandedEntriesCount)
+    assertEquals(80.0, ledger.periodNonBrandedProducedQty, 0.001)
+    assertEquals(3, ledger.allTimeEntriesCount)
+    assertEquals(250.0, ledger.allTimeProducedQty, 0.001)
+    assertEquals(80.0, ledger.allTimeUsedQty, 0.001)
+    assertEquals(170.0, ledger.allTimeRemainingQty, 0.001)
+    assertEquals(170.0, ledger.allTimeBrandedProducedQty, 0.001)
+    assertEquals(80.0, ledger.allTimeNonBrandedProducedQty, 0.001)
+    assertEquals(2, ledger.activePoolsCount)
+
+    val baseOrder = CustomerOrder(
+      id = "ord_sep_1",
+      dateKey = "2026-12-25",
+      customerName = "Alpha Bakery",
+      itemName = "Standard Box",
+      quantity = 40.0,
+      unit = "pcs",
+      unitPrice = 50.0,
+      subtotalAmount = 2000.0,
+      totalAmount = 2000.0,
+      paidAmount = 1500.0
+    )
+    val baseProd = ProductionBatch(
+      id = "prod_sep_1",
+      dateKey = "2026-12-25",
+      orderId = "ord_sep_1",
+      customerName = "Alpha Bakery",
+      productName = "Standard Box",
+      targetQty = 40.0,
+      producedQty = 25.0,
+      unit = "pcs"
+    )
+    val savedItemOnlyInDaily = SavedItem(
+      id = "item_only_daily",
+      name = "Printed Cake Box",
+      nameLower = "printed cake box"
+    )
+
+    val dashboardWithoutDaily = DailyOpsDashboardUi(
+      selectedDateKey = "2026-12-25",
+      allOrders = listOf(baseOrder),
+      allProductions = listOf(baseProd),
+      savedItems = listOf(savedItemOnlyInDaily)
+    )
+    val dashboardWithDaily = dashboardWithoutDaily.copy(
+      dailyProductions = periodDailyLogs,
+      allDailyProductions = allDailyLogs,
+      dailyProductionPools = pools
+    )
+
+    val metricsWithoutDaily = ErpEnterpriseMetrics.fromDashboard(dashboardWithoutDaily)
+    val metricsWithDaily = ErpEnterpriseMetrics.fromDashboard(dashboardWithDaily)
+
+    // Product / Order / Profit metrics stay 100% isolated from Daily Production logs
+    assertEquals(metricsWithoutDaily.allOrderValue, metricsWithDaily.allOrderValue, 0.001)
+    assertEquals(metricsWithoutDaily.allPaidValue, metricsWithDaily.allPaidValue, 0.001)
+    assertEquals(metricsWithoutDaily.allTargetQty, metricsWithDaily.allTargetQty, 0.001)
+    assertEquals(metricsWithoutDaily.allProducedQty, metricsWithDaily.allProducedQty, 0.001)
+    assertEquals(metricsWithoutDaily.trackedItemsCount, metricsWithDaily.trackedItemsCount)
+    assertEquals(metricsWithoutDaily.totalItemsOrderedQty, metricsWithDaily.totalItemsOrderedQty, 0.001)
+    assertEquals(metricsWithoutDaily.totalItemsProducedQty, metricsWithDaily.totalItemsProducedQty, 0.001)
+    assertEquals(metricsWithoutDaily.profitMetrics.allTime.grossProfit, metricsWithDaily.profitMetrics.allTime.grossProfit, 0.001)
+    assertEquals(metricsWithoutDaily.profitMetrics.allTime.netProfit, metricsWithDaily.profitMetrics.allTime.netProfit, 0.001)
+    assertEquals(1, metricsWithDaily.trackedItemsCount)
+    assertEquals(25.0, metricsWithDaily.totalItemsProducedQty, 0.001)
+
+    // Meanwhile Daily Production summary on Dashboard reflects only DailyProductionLog data
+    assertEquals(0.0, metricsWithoutDaily.dailyProductionSummary.allTimeProducedQty, 0.001)
+    assertEquals(200.0, metricsWithDaily.dailyProductionSummary.periodProducedQty, 0.001)
+    assertEquals(250.0, metricsWithDaily.dailyProductionSummary.allTimeProducedQty, 0.001)
+    assertEquals(170.0, metricsWithDaily.dailyProductionSummary.allTimeRemainingQty, 0.001)
+
+    val itemOptionsWithDaily = ReportDataBuilder.collectItemOptions(
+      allOrders = listOf(baseOrder),
+      allProductions = listOf(baseProd),
+      allDeliveries = emptyList(),
+      savedItems = listOf(savedItemOnlyInDaily)
+    )
+    assertEquals(1, itemOptionsWithDaily.size)
+    assertEquals("Standard Box", itemOptionsWithDaily.first().itemName)
+  }
+
+  @Test
+  fun rawMaterialLedgerCalculator_tracksInOutBalanceAndSupplierDueAccurately() {
+    val artBoardIn1 = RawMaterialEntry(
+      id = "rm_1",
+      dateKey = "2026-12-24",
+      entryType = RawMaterialEntryType.IN.name,
+      materialName = "Art Card 300gsm",
+      materialCategory = "Paper & Board",
+      materialSize = "22x28",
+      quantity = 500.0,
+      unit = "kg",
+      unitCost = 120.0,
+      totalCost = 60000.0,
+      paidAmount = 40000.0,
+      supplierName = "Bashundhara Paper",
+      referenceNo = "INV-101"
+    )
+    val artBoardIn2 = RawMaterialEntry(
+      id = "rm_2",
+      dateKey = "2026-12-25",
+      entryType = RawMaterialEntryType.IN.name,
+      materialName = "Art Card 300gsm",
+      materialCategory = "Paper & Board",
+      quantity = 300.0,
+      unit = "kg",
+      unitCost = 100.0,
+      totalCost = 30000.0,
+      paidAmount = 30000.0,
+      supplierName = "Bashundhara Paper"
+    )
+    val artBoardOut = RawMaterialEntry(
+      id = "rm_3",
+      dateKey = "2026-12-25",
+      entryType = RawMaterialEntryType.OUT.name,
+      materialName = "Art Card 300gsm",
+      materialCategory = "Paper & Board",
+      quantity = 200.0,
+      unit = "kg",
+      usedFor = "Cake Box Shift A"
+    )
+    val inkIn = RawMaterialEntry(
+      id = "rm_4",
+      dateKey = "2026-12-25",
+      entryType = RawMaterialEntryType.IN.name,
+      materialName = "Cyan Offset Ink",
+      materialCategory = "Ink & Chemical",
+      quantity = 20.0,
+      unit = "kg",
+      unitCost = 500.0,
+      totalCost = 10000.0,
+      paidAmount = 6000.0,
+      supplierName = "ColorLab"
+    )
+    val inkOutAll = RawMaterialEntry(
+      id = "rm_5",
+      dateKey = "2026-12-25",
+      entryType = RawMaterialEntryType.OUT.name,
+      materialName = "Cyan Offset Ink",
+      materialCategory = "Ink & Chemical",
+      quantity = 20.0,
+      unit = "kg",
+      usedFor = "Offset Run"
+    )
+
+    val allEntries = listOf(artBoardIn1, artBoardIn2, artBoardOut, inkIn, inkOutAll)
+    val periodEntries = listOf(artBoardIn2, artBoardOut, inkIn, inkOutAll)
+    val summary = RawMaterialLedgerCalculator.compute(
+      periodEntries = periodEntries,
+      allEntries = allEntries
+    )
+
+    // Period: IN = 300 + 20 = 320, OUT = 200 + 20 = 220, Cost = 40,000, Paid = 36,000, Due = 4,000
+    assertEquals(4, summary.periodEntriesCount)
+    assertEquals(320.0, summary.periodInQty, 0.001)
+    assertEquals(220.0, summary.periodOutQty, 0.001)
+    assertEquals(40000.0, summary.periodPurchaseCost, 0.001)
+    assertEquals(36000.0, summary.periodPaidAmount, 0.001)
+    assertEquals(4000.0, summary.periodDueAmount, 0.001)
+
+    // All-time totals across 2 materials: IN=820, OUT=220, Balance=600, Bought=100,000, Paid=76,000, Due=24,000
+    assertEquals(2, summary.totalMaterialsCount)
+    assertEquals(820.0, summary.allTimeInQty, 0.001)
+    assertEquals(220.0, summary.allTimeOutQty, 0.001)
+    assertEquals(600.0, summary.allTimeBalanceQty, 0.001)
+    assertEquals(100000.0, summary.allTimePurchaseCost, 0.001)
+    assertEquals(76000.0, summary.allTimePaidAmount, 0.001)
+    assertEquals(24000.0, summary.allTimeSupplierDue, 0.001)
+    assertEquals(1, summary.lowOrOutCount)
+
+    // Art Card weighted avg cost = 90,000 / 800 = 112.5; remaining balance 600kg => stock value 67,500
+    val artBal = summary.balances.first { it.materialName == "Art Card 300gsm" }
+    assertEquals(600.0, artBal.balanceQty, 0.001)
+    assertEquals(112.5, artBal.avgUnitCost, 0.001)
+    assertEquals(67500.0, artBal.estimatedStockValue, 0.001)
+    assertEquals(20000.0, artBal.supplierDueAmount, 0.001)
+    assertEquals("22x28", artBal.materialSize)
+    assertEquals(67500.0, summary.allTimeStockValue, 0.001)
+  }
+
+  @Test
+  fun qcLedgerCalculator_tracksDailyQcPackAndItemWiseReadyBalances() {
+    val brandedDay1 = QcRecord(
+      id = "qc_1",
+      dateKey = "2026-12-24",
+      customerName = "Rahim Traders",
+      customerNameLower = "rahim traders",
+      itemName = "Cake Box",
+      itemNameLower = "cake box",
+      itemSize = "10x10",
+      brandType = ItemCatalogUtils.BRANDED,
+      qcPassedQty = 100.0,
+      packedQty = 90.0,
+      rejectedQty = 5.0,
+      dispatchedQty = 40.0,
+      unit = "pcs"
+    )
+    val brandedDay2 = QcRecord(
+      id = "qc_2",
+      dateKey = "2026-12-25",
+      customerName = "Rahim Traders",
+      customerNameLower = "rahim traders",
+      itemName = "Cake Box",
+      itemNameLower = "cake box",
+      itemSize = "10x10",
+      brandType = ItemCatalogUtils.BRANDED,
+      qcPassedQty = 80.0,
+      packedQty = 80.0,
+      rejectedQty = 2.0,
+      dispatchedQty = 0.0,
+      unit = "pcs"
+    )
+    val nonBrandedDay2 = QcRecord(
+      id = "qc_3",
+      dateKey = "2026-12-25",
+      customerName = "",
+      customerNameLower = "",
+      itemName = "Cake Box",
+      itemNameLower = "cake box",
+      itemSize = "8x8",
+      brandType = ItemCatalogUtils.NON_BRANDED,
+      qcPassedQty = 60.0,
+      packedQty = 50.0,
+      rejectedQty = 4.0,
+      dispatchedQty = 50.0,
+      unit = "pcs"
+    )
+
+    val allRecords = listOf(brandedDay1, brandedDay2, nonBrandedDay2)
+    val periodRecords = listOf(brandedDay2, nonBrandedDay2)
+    val summary = QcLedgerCalculator.compute(
+      periodRecords = periodRecords,
+      allRecords = allRecords
+    )
+
+    // Period (Dec 25): QC = 140, Packed = 130, Rejected = 6, ReadyAvail = 80 + 0 = 80
+    assertEquals(2, summary.periodEntriesCount)
+    assertEquals(140.0, summary.periodQcPassedQty, 0.001)
+    assertEquals(130.0, summary.periodPackedQty, 0.001)
+    assertEquals(6.0, summary.periodRejectedQty, 0.001)
+    assertEquals(80.0, summary.periodReadyAvailableQty, 0.001)
+    assertEquals(80.0, summary.periodBrandedPackedQty, 0.001)
+    assertEquals(50.0, summary.periodNonBrandedPackedQty, 0.001)
+
+    // All-time totals: QC = 240, Packed = 220, Rejected = 11, Dispatched = 90, Ready = 130, PendingPack = 20
+    assertEquals(240.0, summary.allTimeQcPassedQty, 0.001)
+    assertEquals(220.0, summary.allTimePackedQty, 0.001)
+    assertEquals(11.0, summary.allTimeRejectedQty, 0.001)
+    assertEquals(90.0, summary.allTimeDispatchedQty, 0.001)
+    assertEquals(130.0, summary.allTimeReadyAvailableQty, 0.001)
+    assertEquals(20.0, summary.allTimePendingPackQty, 0.001)
+    assertEquals(1, summary.readyItemsCount)
+    assertEquals(2, summary.itemSummaries.size)
+
+    // Branded Rahim Traders Cake Box: Packed 170 - Dispatched 40 = 130 ready, Pending Pack = 180 - 170 = 10
+    val brandedSummary = summary.itemSummaries.first { !it.isNonBranded }
+    assertEquals("Rahim Traders", brandedSummary.customerName)
+    assertEquals(130.0, brandedSummary.readyAvailableQty, 0.001)
+    assertEquals(10.0, brandedSummary.pendingPackQty, 0.001)
+
+    // Non-Branded Cake Box kept separate: Packed 50 - Dispatched 50 = 0 ready, Pending Pack = 10
+    val nonBrandedSummary = summary.itemSummaries.first { it.isNonBranded }
+    assertEquals(0.0, nonBrandedSummary.readyAvailableQty, 0.001)
+    assertEquals(10.0, nonBrandedSummary.pendingPackQty, 0.001)
+  }
+
+  @Test
+  fun rawMaterialUnitConverter_whiteSugar5gFor10000PcsDeducts50KgAndSupportsDozenVolume() {
+    val sugarDeductedKg = RawMaterialUnitConverter.calculateDeductedQty(
+      producedOrPassedQty = 10_000.0,
+      qtyPerPiece = 5.0,
+      inputUnit = "g",
+      materialUnit = "kg"
+    )
+    assertEquals(50.0, sugarDeductedKg, 0.0001)
+
+    val milkDeductedLiters = RawMaterialUnitConverter.calculateDeductedQty(
+      producedOrPassedQty = 1_000.0,
+      qtyPerPiece = 250.0,
+      inputUnit = "ml",
+      materialUnit = "L"
+    )
+    assertEquals(250.0, milkDeductedLiters, 0.0001)
+
+    val spoonsInPcs = RawMaterialUnitConverter.calculateDeductedQty(
+      producedOrPassedQty = 20.0,
+      qtyPerPiece = 1.0,
+      inputUnit = "dozen",
+      materialUnit = "pcs"
+    )
+    assertEquals(240.0, spoonsInPcs, 0.0001)
+  }
+
+  @Test
+  fun rawMaterialClassificationHelper_separatesUncountableAndCountableItems() {
+    val uncountableSamples = listOf(
+      "White Sugar" to "kg",
+      "হোয়াইট সুগার" to "kg",
+      "Brown Sugar" to "kg",
+      "Coffee" to "kg",
+      "Creamer" to "kg",
+      "Milk" to "L"
+    )
+    uncountableSamples.forEach { (name, unit) ->
+      assertEquals(
+        "Expected $name to be UNCOUNTABLE",
+        RawMaterialNature.UNCOUNTABLE,
+        RawMaterialClassificationHelper.inferNature(name = name, unit = unit)
+      )
+    }
+
+    val countableSamples = listOf(
+      "Straw" to "pcs",
+      "Paper Cup" to "pcs",
+      "Plastic Cup" to "pcs",
+      "Wooden Spoon" to "pcs",
+      "Coffee Stirrer" to "pcs",
+      "Wooden Fork" to "pcs",
+      "Wooden Knife" to "pcs",
+      "স্ট্র" to "pcs",
+      "পেপার কাপ" to "pcs"
+    )
+    countableSamples.forEach { (name, unit) ->
+      assertEquals(
+        "Expected $name to be COUNTABLE",
+        RawMaterialNature.COUNTABLE,
+        RawMaterialClassificationHelper.inferNature(name = name, unit = unit)
+      )
+    }
+  }
+
+  @Test
+  fun rawMaterialLedgerCalculator_triggersLowAndOutOfStockWarningsFromAutoOut() {
+    val sugarIn = RawMaterialEntry(
+      id = "rm_sugar_in",
+      dateKey = "2026-12-25",
+      entryType = RawMaterialEntryType.IN.name,
+      materialName = "White Sugar",
+      materialNameLower = "white sugar",
+      materialNature = RawMaterialNature.UNCOUNTABLE.name,
+      lowStockThreshold = 5.0,
+      quantity = 50.0,
+      unit = "kg",
+      unitCost = 130.0,
+      totalCost = 6500.0
+    )
+    val sugarAutoOut = RawMaterialEntry(
+      id = "rm_sugar_out",
+      dateKey = "2026-12-26",
+      entryType = RawMaterialEntryType.OUT.name,
+      materialName = "White Sugar",
+      materialNameLower = "white sugar",
+      materialNature = RawMaterialNature.UNCOUNTABLE.name,
+      sourceType = RawMaterialSourceType.DAILY_PRODUCTION.name,
+      sourceId = "prod_1",
+      quantity = 50.0,
+      unit = "kg"
+    )
+    val strawIn = RawMaterialEntry(
+      id = "rm_straw_in",
+      dateKey = "2026-12-25",
+      entryType = RawMaterialEntryType.IN.name,
+      materialName = "Straw",
+      materialNameLower = "straw",
+      materialNature = RawMaterialNature.COUNTABLE.name,
+      lowStockThreshold = 250.0,
+      quantity = 1000.0,
+      unit = "pcs",
+      unitCost = 0.5,
+      totalCost = 500.0
+    )
+    val strawAutoOut = RawMaterialEntry(
+      id = "rm_straw_out",
+      dateKey = "2026-12-26",
+      entryType = RawMaterialEntryType.OUT.name,
+      materialName = "Straw",
+      materialNameLower = "straw",
+      materialNature = RawMaterialNature.COUNTABLE.name,
+      sourceType = RawMaterialSourceType.QC.name,
+      sourceId = "qc_1",
+      quantity = 800.0,
+      unit = "pcs"
+    )
+
+    val allEntries = listOf(sugarIn, sugarAutoOut, strawIn, strawAutoOut)
+    val summary = RawMaterialLedgerCalculator.compute(
+      periodEntries = listOf(sugarAutoOut, strawAutoOut),
+      allEntries = allEntries
+    )
+
+    assertEquals(2, summary.totalMaterialsCount)
+    assertEquals(1, summary.uncountableCount)
+    assertEquals(1, summary.countableCount)
+    assertEquals(2, summary.lowOrOutCount)
+    assertEquals(2, summary.warningBalances.size)
+
+    val sugarBal = summary.balances.first { it.materialName == "White Sugar" }
+    assertEquals(0.0, sugarBal.balanceQty, 0.001)
+    assertTrue(sugarBal.isOutOfStock)
+    assertFalse(sugarBal.isLowStock)
+    assertTrue(sugarBal.hasStockWarning)
+    assertEquals(RawMaterialNature.UNCOUNTABLE, sugarBal.materialNature)
+
+    val strawBal = summary.balances.first { it.materialName == "Straw" }
+    assertEquals(200.0, strawBal.balanceQty, 0.001)
+    assertFalse(strawBal.isOutOfStock)
+    assertTrue(strawBal.isLowStock)
+    assertTrue(strawBal.hasStockWarning)
+    assertEquals(RawMaterialNature.COUNTABLE, strawBal.materialNature)
+  }
+
+  @Test
+  fun deliveryRecord_supportsDeferredDuePartialPaidAndMultiChannelCollection() {
+    val dueDelivery = DeliveryRecord(
+      id = "del_due",
+      customerName = "Metro Cafe",
+      deliveryAmount = 15000.0,
+      paymentTerm = DeliveryPaymentTerm.DUE.name,
+      paidAmount = 0.0,
+      dueAmount = 15000.0,
+      codAmount = 0.0
+    )
+    assertEquals(DeliveryPaymentTerm.DUE, dueDelivery.paymentTermType)
+    assertEquals(15000.0, dueDelivery.effectiveDeliveryAmount, 0.001)
+    assertEquals(15000.0, dueDelivery.effectiveDueAmount, 0.001)
+    assertTrue(dueDelivery.hasRemainingDue)
+    assertTrue(dueDelivery.isDeferredDueOrPartial)
+
+    val partialDelivery = DeliveryRecord(
+      id = "del_partial",
+      customerName = "Metro Cafe",
+      deliveryAmount = 15000.0,
+      paymentTerm = DeliveryPaymentTerm.PARTIAL.name,
+      paidAmount = 6000.0,
+      dueAmount = 9000.0,
+      lastPaymentMethod = "bKash",
+      paymentHistory = listOf(
+        PaymentEntry(amount = 6000.0, paidDate = "2026-12-26", paymentMethod = "bKash")
+      )
+    )
+    assertEquals(DeliveryPaymentTerm.PARTIAL, partialDelivery.paymentTermType)
+    assertEquals(6000.0, partialDelivery.effectivePaidAmount, 0.001)
+    assertEquals(9000.0, partialDelivery.effectiveDueAmount, 0.001)
+    assertTrue(partialDelivery.hasRemainingDue)
+
+    val settledDelivery = DeliveryRecord(
+      id = "del_paid",
+      customerName = "Metro Cafe",
+      deliveryAmount = 15000.0,
+      paymentTerm = DeliveryPaymentTerm.PAID.name,
+      paidAmount = 15000.0,
+      dueAmount = 0.0,
+      lastPaymentMethod = "Bank Transfer"
+    )
+    assertEquals(DeliveryPaymentTerm.PAID, settledDelivery.paymentTermType)
+    assertEquals(0.0, settledDelivery.effectiveDueAmount, 0.001)
+    assertFalse(settledDelivery.hasRemainingDue)
+
+    assertEquals("Cash", PaymentChannels.channelGroup("Cash"))
+    assertEquals("Bank", PaymentChannels.channelGroup("Bank"))
+    assertEquals("Bank", PaymentChannels.channelGroup("Bank Transfer"))
+    assertEquals("Bank", PaymentChannels.channelGroup("Cheque"))
+    assertEquals("Bank", PaymentChannels.channelGroup("Card"))
+    assertEquals("Mobile Banking", PaymentChannels.channelGroup("Mobile Banking"))
+    assertEquals("Mobile Banking", PaymentChannels.channelGroup("bKash"))
+    assertEquals("Mobile Banking", PaymentChannels.channelGroup("Nagad"))
+    assertEquals("Mobile Banking", PaymentChannels.channelGroup("Rocket"))
+  }
+
+  @Test
+  fun bankMobileStatementCalculator_buildsRunningStatementAndDeduplicatesSyncedDeliveries() {
+    val ord1 = CustomerOrder(
+      id = "ord_1",
+      dateKey = "2026-12-24",
+      customerName = "Alpha Cafe",
+      itemName = "Sugar Sachets",
+      totalAmount = 20_000.0,
+      paidAmount = 12_000.0,
+      status = OrderStatus.READY.name,
+      paymentStatus = PaymentStatus.PARTIAL.name,
+      lastPaidDate = "2026-12-25",
+      lastPaymentMethod = "bKash",
+      paymentHistory = listOf(
+        PaymentEntry(amount = 5_000.0, paidDate = "2026-12-24", paymentMethod = "Cash"), // ignored
+        PaymentEntry(amount = 7_000.0, paidDate = "2026-12-25", paymentMethod = "bKash", referenceNote = "TRX-101")
+      )
+    )
+    // Linked delivery synced the exact same 7,000 bKash entry on 2026-12-25 -> must NOT double count!
+    val delivSynced = DeliveryRecord(
+      id = "del_1",
+      dateKey = "2026-12-25",
+      orderId = "ord_1",
+      dispatchNumber = 1,
+      customerName = "Alpha Cafe",
+      deliveryAmount = 20_000.0,
+      paymentTerm = DeliveryPaymentTerm.PARTIAL.name,
+      paidAmount = 7_000.0,
+      dueAmount = 8_000.0,
+      lastPaidDate = "2026-12-25",
+      lastPaymentMethod = "bKash",
+      paymentHistory = listOf(
+        PaymentEntry(amount = 7_000.0, paidDate = "2026-12-25", paymentMethod = "bKash", referenceNote = "TRX-101")
+      )
+    )
+    // Standalone delivery paid at dispatch via Bank Transfer -> MUST be included!
+    val delivBank = DeliveryRecord(
+      id = "del_2",
+      dateKey = "2026-12-26",
+      orderId = "",
+      dispatchNumber = 2,
+      customerName = "Beta Foods",
+      itemsSummary = "Paper Cups",
+      deliveryAmount = 15_000.0,
+      paymentTerm = DeliveryPaymentTerm.PAID.name,
+      paidAmount = 15_000.0,
+      dueAmount = 0.0,
+      lastPaidDate = "2026-12-26",
+      lastPaymentMethod = "Bank Transfer",
+      companyChallanNo = "CH-88",
+      paymentHistory = listOf(
+        PaymentEntry(amount = 15_000.0, paidDate = "2026-12-26", paymentMethod = "Bank Transfer")
+      )
+    )
+    val expenseNagad = DailyExpense(
+      id = "exp_1",
+      dateKey = "2026-12-26",
+      category = ExpenseCategory.TRANSPORT.label,
+      title = "Van Fuel",
+      amount = 2_000.0,
+      paymentMethod = "Nagad"
+    )
+    val expenseCash = DailyExpense(
+      id = "exp_cash",
+      dateKey = "2026-12-26",
+      category = ExpenseCategory.OTHER.label,
+      title = "Tea",
+      amount = 500.0,
+      paymentMethod = "Cash" // ignored
+    )
+
+    val stmt = BankMobileStatementCalculator.compute(
+      allOrders = listOf(ord1),
+      allDeliveries = listOf(delivSynced, delivBank),
+      allExpenses = listOf(expenseNagad, expenseCash),
+      selectedDateKey = "2026-12-26",
+      showAllDates = false
+    )
+
+    assertEquals(3, stmt.totalTxCount) // 7000 bKash + 15000 Bank Transfer - 2000 Nagad
+    assertEquals(15_000.0, stmt.totalBankCredit, 0.001)
+    assertEquals(0.0, stmt.totalBankDebit, 0.001)
+    assertEquals(15_000.0, stmt.totalBankNet, 0.001)
+
+    assertEquals(7_000.0, stmt.totalMobileCredit, 0.001)
+    assertEquals(2_000.0, stmt.totalMobileDebit, 0.001)
+    assertEquals(5_000.0, stmt.totalMobileNet, 0.001)
+
+    assertEquals(22_000.0, stmt.combinedCredit, 0.001)
+    assertEquals(2_000.0, stmt.combinedDebit, 0.001)
+    assertEquals(20_000.0, stmt.combinedNet, 0.001)
+    assertEquals(15_000.0, stmt.periodBankCredit, 0.001)
+    assertEquals(0.0, stmt.periodMobileCredit, 0.001)
+
+    // Verify chronological running balances: 7,000 -> 22,000 -> 20,000
+    assertEquals(3, stmt.entriesOldestFirst.size)
+    assertEquals(7_000.0, stmt.entriesOldestFirst[0].runningBalance, 0.001)
+    assertEquals(22_000.0, stmt.entriesOldestFirst[1].runningBalance, 0.001)
+    assertEquals(20_000.0, stmt.entriesOldestFirst[2].runningBalance, 0.001)
+    assertEquals(StatementDirection.DEBIT, stmt.entriesOldestFirst[2].direction)
+    assertEquals(BankMobileChannelType.MOBILE_BANKING, stmt.entriesOldestFirst[2].channelType)
+
+    // Newest first reverses properly
+    assertEquals("exp_1", stmt.entriesNewestFirst[0].sourceId)
+    assertTrue(stmt.methodBreakdowns.any { it.methodName == "bKash" && it.creditTotal == 7_000.0 })
+    assertTrue(stmt.methodBreakdowns.any { it.methodName == "Bank Transfer" && it.creditTotal == 15_000.0 })
+    assertTrue(stmt.methodBreakdowns.any { it.methodName == "Nagad" && it.debitTotal == 2_000.0 })
   }
 }

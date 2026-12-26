@@ -54,21 +54,28 @@ import com.example.R
 import com.example.data.model.CustomerOrder
 import com.example.data.model.CustomerProfile
 import com.example.data.model.DailyExpense
+import com.example.data.model.DailyProductionLog
 import com.example.data.model.DateKeyUtils
 import com.example.data.model.DeliveryMedia
+import com.example.data.model.DeliveryPaymentTerm
 import com.example.data.model.DeliveryRecord
 import com.example.data.model.DeliveryStatus
 import com.example.data.model.OrderStatus
 import com.example.data.model.ProductionBatch
 import com.example.data.model.ProductionStatus
+import com.example.data.model.QcRecord
+import com.example.data.model.RawMaterialEntry
 import com.example.ui.components.EmptyLedgerCard
 import com.example.ui.components.ErpCollectedAmountCard
+import com.example.ui.components.ErpDailyProductionDashboardCard
 import com.example.ui.components.ErpEnterpriseMetrics
 import com.example.ui.components.ErpExecutiveKpiGrid
 import com.example.ui.components.ErpFinancialHealthCard
 import com.example.ui.components.ErpPipelineFlowCard
 import com.example.ui.components.ErpPreviousDueAlertCard
 import com.example.ui.components.ErpProfitSummaryCard
+import com.example.ui.components.ErpQcDashboardCard
+import com.example.ui.components.ErpRawMaterialDashboardCard
 import com.example.ui.components.FuturisticGradientButton
 import com.example.ui.components.GlassNeonCard
 import com.example.ui.components.StatusBadge
@@ -97,6 +104,10 @@ fun OverviewScreen(
     onToggleAllDates: () -> Unit,
     onAddOrderClick: () -> Unit,
     onAddProductionClick: () -> Unit,
+    onAddDailyProductionClick: () -> Unit = {},
+    onAddRawMaterialInClick: () -> Unit = {},
+    onAddRawMaterialOutClick: () -> Unit = {},
+    onAddQcClick: () -> Unit = {},
     onAddCustomerClick: () -> Unit,
     onAddExpenseClick: () -> Unit = {},
     onEditProfitSettingsClick: () -> Unit = {},
@@ -106,12 +117,19 @@ fun OverviewScreen(
     onOpenSecurityVault: () -> Unit,
     onNavigateOrders: () -> Unit,
     onNavigateProduction: () -> Unit,
+    onNavigateDailyProduction: () -> Unit = {},
+    onNavigateRawMaterial: () -> Unit = {},
+    onNavigateQc: () -> Unit = {},
     onNavigateDelivery: () -> Unit,
+    onNavigateBankMobile: () -> Unit = {},
     onNavigateCustomers: () -> Unit,
     onNavigateItems: () -> Unit = {},
     onEditOrder: (CustomerOrder) -> Unit,
     onEditExpense: (DailyExpense) -> Unit = {},
     onEditProduction: (ProductionBatch) -> Unit,
+    onEditDailyProduction: (DailyProductionLog) -> Unit = {},
+    onEditRawMaterial: (RawMaterialEntry) -> Unit = {},
+    onEditQc: (QcRecord) -> Unit = {},
     onSubmitProductionToDelivery: (ProductionBatch) -> Unit,
     onStepProduction: (ProductionBatch, Double) -> Unit,
     onEditDelivery: (DeliveryRecord) -> Unit,
@@ -123,6 +141,9 @@ fun OverviewScreen(
     val metrics = remember(dashboard) { ErpEnterpriseMetrics.fromDashboard(dashboard) }
     val hasAnyEnterpriseData = dashboard.allOrders.isNotEmpty() ||
         dashboard.allProductions.isNotEmpty() ||
+        dashboard.allDailyProductions.isNotEmpty() ||
+        dashboard.allRawMaterialEntries.isNotEmpty() ||
+        dashboard.allQcRecords.isNotEmpty() ||
         dashboard.allDeliveries.isNotEmpty() ||
         dashboard.allCustomers.isNotEmpty()
 
@@ -138,6 +159,24 @@ fun OverviewScreen(
         dashboard.allProductions.isNotEmpty()
     val batchesPreview = (if (dashboard.productions.isNotEmpty()) dashboard.productions else dashboard.allProductions)
         .sortedBy { it.productionStatus == ProductionStatus.COMPLETED && it.isSubmittedToDelivery }
+        .take(4)
+
+    val showingGlobalDailyProdsFallback = !dashboard.showAllDates &&
+        dashboard.dailyProductions.isEmpty() &&
+        dashboard.allDailyProductions.isNotEmpty()
+    val dailyProdsPreview = (if (dashboard.dailyProductions.isNotEmpty()) dashboard.dailyProductions else dashboard.allDailyProductions)
+        .take(4)
+
+    val showingGlobalRawFallback = !dashboard.showAllDates &&
+        dashboard.rawMaterialEntries.isEmpty() &&
+        dashboard.allRawMaterialEntries.isNotEmpty()
+    val rawMaterialPreview = (if (dashboard.rawMaterialEntries.isNotEmpty()) dashboard.rawMaterialEntries else dashboard.allRawMaterialEntries)
+        .take(4)
+
+    val showingGlobalQcFallback = !dashboard.showAllDates &&
+        dashboard.qcRecords.isEmpty() &&
+        dashboard.allQcRecords.isNotEmpty()
+    val qcPreview = (if (dashboard.qcRecords.isNotEmpty()) dashboard.qcRecords else dashboard.allQcRecords)
         .take(4)
 
     val showingGlobalDelivsFallback = !dashboard.showAllDates &&
@@ -252,7 +291,7 @@ fun OverviewScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             HeroMetricTile(
-                                label = "Production",
+                                label = "Order Prod",
                                 value = "${metrics.productionPercent}%",
                                 subValue = "${DateKeyUtils.formatQty(metrics.allProducedQty)} / ${DateKeyUtils.formatQty(metrics.allTargetQty)}",
                                 accent = CyberPurple,
@@ -277,6 +316,7 @@ fun OverviewScreen(
                 metrics = metrics,
                 dashboard = dashboard,
                 onOpenDueList = onOpenDueList,
+                onOpenBankMobile = onNavigateBankMobile,
                 onOpenOrderById = { orderId ->
                     dashboard.allOrders.firstOrNull { it.id == orderId }?.let(onEditOrder)
                         ?: onOpenDueList()
@@ -306,6 +346,35 @@ fun OverviewScreen(
                 onNavigateDelivery = onNavigateDelivery,
                 onNavigateCustomers = onNavigateCustomers,
                 onNavigateItems = onNavigateItems
+            )
+        }
+
+        // 2b. Daily Production Summary Card (Separate Ledger)
+        item {
+            ErpDailyProductionDashboardCard(
+                metrics = metrics,
+                dashboard = dashboard,
+                onAddDailyProductionClick = onAddDailyProductionClick,
+                onNavigateDailyProduction = onNavigateDailyProduction
+            )
+        }
+
+        // 2c. Raw Material Store Summary Card (IN / OUT / Stock Balance & Supplier Due)
+        item {
+            ErpRawMaterialDashboardCard(
+                dashboard = dashboard,
+                onAddRawMaterialInClick = onAddRawMaterialInClick,
+                onAddRawMaterialOutClick = onAddRawMaterialOutClick,
+                onNavigateRawMaterial = onNavigateRawMaterial
+            )
+        }
+
+        // 2d. QC & Pack Ready Summary Card (Daily QC/Pack & Item-Wise Ready Totals)
+        item {
+            ErpQcDashboardCard(
+                dashboard = dashboard,
+                onAddQcClick = onAddQcClick,
+                onNavigateQc = onNavigateQc
             )
         }
 
@@ -444,10 +513,10 @@ fun OverviewScreen(
                 }
             }
 
-            // 9. Production Floor Preview
+            // 9. Order Production Floor Preview
             item {
                 SectionHeaderRow(
-                    title = if (showingGlobalProdsFallback) "Recent Production Floor" else "Production Floor",
+                    title = if (showingGlobalProdsFallback) "Recent Order Production" else "Order Production Floor",
                     countText = if (showingGlobalProdsFallback) {
                         "No batches on ${dashboard.selectedDateKey} • Showing latest ${batchesPreview.size} of ${metrics.allBatchesCount}"
                     } else {
@@ -548,6 +617,302 @@ fun OverviewScreen(
                 }
             }
 
+            // 9b. Daily Production Entries Preview (Separate Ledger)
+            item {
+                val dpSummary = metrics.dailyProductionSummary
+                SectionHeaderRow(
+                    title = if (showingGlobalDailyProdsFallback) "Recent Daily Production" else "Daily Production",
+                    countText = if (showingGlobalDailyProdsFallback) {
+                        "No daily prod on ${dashboard.selectedDateKey} • Latest ${dailyProdsPreview.size} of ${dpSummary.allTimeEntriesCount} • Separate Hishab"
+                    } else {
+                        "Prod ${DateKeyUtils.formatQty(dpSummary.periodProducedQty)} • Brand ${DateKeyUtils.formatQty(dpSummary.periodBrandedProducedQty)} • Non-Br ${DateKeyUtils.formatQty(dpSummary.periodNonBrandedProducedQty)}"
+                    },
+                    onViewAll = onNavigateDailyProduction
+                )
+            }
+
+            if (dailyProdsPreview.isEmpty()) {
+                item {
+                    CompactInfoStrip("No daily production logged yet. Separate from Product/Order production.")
+                }
+            } else {
+                items(dailyProdsPreview, key = { "ov_daily_prod_${it.id}" }) { log ->
+                    val accent = if (log.isNonBranded) CyberPurple else NeonCyan
+                    val sizeSuffix = if (log.itemSize.isNotBlank()) " (${log.itemSize})" else ""
+                    GlassNeonCard(
+                        cornerRadius = 18.dp,
+                        borderStart = accent.copy(0.65f),
+                        borderEnd = PrestigeGold.copy(0.45f),
+                        onClick = { onEditDailyProduction(log) },
+                        contentPadding = PaddingValues(14.dp),
+                        modifier = Modifier.testTag("ov_daily_prod_card_${log.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    StatusBadge(
+                                        label = log.normalizedBrandType,
+                                        bgColor = accent.copy(alpha = 0.2f),
+                                        fgColor = accent
+                                    )
+                                    Text(
+                                        text = log.dateKey,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextNebulaMuted
+                                    )
+                                }
+                                Text(
+                                    text = if (log.customerName.isNotBlank()) log.customerName else "Non Branded Total Pool",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TextIcePrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${log.itemName}$sizeSuffix",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = NeonCyan,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = "${DateKeyUtils.formatQty(log.producedQty)} ${log.unit}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    color = accent
+                                )
+                                Text(
+                                    text = if (log.isDepleted) {
+                                        "Used Up"
+                                    } else {
+                                        "Due: ${DateKeyUtils.formatQty(log.remainingQty)} ${log.unit}"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    color = if (log.isDepleted) NeonEmerald else PrestigeGold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 9c. Raw Material Ledger Preview
+            item {
+                val rmSummary = dashboard.rawMaterialSummary
+                SectionHeaderRow(
+                    title = if (showingGlobalRawFallback) "Recent Raw Materials" else "Raw Material Store",
+                    countText = if (showingGlobalRawFallback) {
+                        "No entries on ${dashboard.selectedDateKey} • Stock ${DateKeyUtils.formatQty(rmSummary.allTimeBalanceQty)} • Due ${DateKeyUtils.formatCurrency(rmSummary.allTimeSupplierDue)}"
+                    } else {
+                        "IN +${DateKeyUtils.formatQty(rmSummary.periodInQty)} • OUT -${DateKeyUtils.formatQty(rmSummary.periodOutQty)} • Bal ${DateKeyUtils.formatQty(rmSummary.allTimeBalanceQty)}"
+                    },
+                    onViewAll = onNavigateRawMaterial
+                )
+            }
+
+            if (rawMaterialPreview.isEmpty()) {
+                item {
+                    CompactInfoStrip("No raw material purchases or issues logged yet. Tap IN / OUT above to start.")
+                }
+            } else {
+                items(rawMaterialPreview, key = { "ov_raw_${it.id}" }) { entry ->
+                    val accent = if (entry.isStockIn) NeonEmerald else NeonRose
+                    val sizePart = if (entry.materialSize.isNotBlank()) " (${entry.materialSize})" else ""
+                    GlassNeonCard(
+                        cornerRadius = 18.dp,
+                        borderStart = accent.copy(0.65f),
+                        borderEnd = PrestigeGold.copy(0.45f),
+                        onClick = { onEditRawMaterial(entry) },
+                        contentPadding = PaddingValues(14.dp),
+                        modifier = Modifier.testTag("ov_raw_material_card_${entry.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    StatusBadge(
+                                        label = entry.type.label,
+                                        bgColor = accent.copy(alpha = 0.2f),
+                                        fgColor = accent
+                                    )
+                                    Text(
+                                        text = entry.dateKey,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextNebulaMuted
+                                    )
+                                }
+                                Text(
+                                    text = "${entry.materialName}$sizePart",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TextIcePrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val meta = if (entry.isStockIn) {
+                                    listOfNotNull(
+                                        entry.materialCategory.takeIf { it.isNotBlank() },
+                                        entry.supplierName.takeIf { it.isNotBlank() }?.let { "Supplier: $it" }
+                                    ).joinToString(" • ").ifBlank { "Raw Material Purchase" }
+                                } else {
+                                    listOfNotNull(
+                                        entry.materialCategory.takeIf { it.isNotBlank() },
+                                        entry.usedFor.takeIf { it.isNotBlank() }?.let { "Used: $it" }
+                                    ).joinToString(" • ").ifBlank { "Issued to Production" }
+                                }
+                                Text(
+                                    text = meta,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextNebulaMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = "${if (entry.isStockIn) "+" else "-"}${DateKeyUtils.formatQty(entry.quantity)} ${entry.unit}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    color = accent
+                                )
+                                if (entry.isStockIn && entry.effectiveTotalCost > 0.0) {
+                                    Text(
+                                        text = DateKeyUtils.formatCurrency(entry.effectiveTotalCost),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = if (entry.dueAmount > 0.01) PrestigeGold else NeonCyan
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 9d. QC & Pack Ready Preview
+            item {
+                val qcSummary = dashboard.qcSummary
+                SectionHeaderRow(
+                    title = if (showingGlobalQcFallback) "Recent QC & Pack" else "QC & Pack Ready",
+                    countText = if (showingGlobalQcFallback) {
+                        "No QC on ${dashboard.selectedDateKey} • Ready ${DateKeyUtils.formatQty(qcSummary.allTimeReadyAvailableQty)} across ${qcSummary.readyItemsCount} item(s)"
+                    } else {
+                        "QC ${DateKeyUtils.formatQty(qcSummary.periodQcPassedQty)} • Pack ${DateKeyUtils.formatQty(qcSummary.periodPackedQty)} • Ready ${DateKeyUtils.formatQty(qcSummary.allTimeReadyAvailableQty)}"
+                    },
+                    onViewAll = onNavigateQc
+                )
+            }
+
+            if (qcPreview.isEmpty()) {
+                item {
+                    CompactInfoStrip("No daily QC & Pack records logged yet. Tap Log QC above to track ready items.")
+                }
+            } else {
+                items(qcPreview, key = { "ov_qc_${it.id}" }) { rec ->
+                    val accent = if (rec.isNonBranded) CyberPurple else NeonEmerald
+                    val sizeSuffix = if (rec.itemSize.isNotBlank()) " (${rec.itemSize})" else ""
+                    GlassNeonCard(
+                        cornerRadius = 18.dp,
+                        borderStart = accent.copy(0.65f),
+                        borderEnd = NeonCyan.copy(0.45f),
+                        onClick = { onEditQc(rec) },
+                        contentPadding = PaddingValues(14.dp),
+                        modifier = Modifier.testTag("ov_qc_card_${rec.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    StatusBadge(
+                                        label = rec.normalizedBrandType,
+                                        bgColor = accent.copy(alpha = 0.2f),
+                                        fgColor = accent
+                                    )
+                                    Text(
+                                        text = rec.dateKey,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextNebulaMuted
+                                    )
+                                }
+                                Text(
+                                    text = "${rec.itemName}$sizeSuffix",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TextIcePrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (rec.customerName.isNotBlank()) {
+                                        "${rec.customerName} • QC ${DateKeyUtils.formatQty(rec.qcPassedQty)} • Pack ${DateKeyUtils.formatQty(rec.packedQty)}"
+                                    } else {
+                                        "Non Branded • QC ${DateKeyUtils.formatQty(rec.qcPassedQty)} • Pack ${DateKeyUtils.formatQty(rec.packedQty)}"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = NeonCyan,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = "Ready ${DateKeyUtils.formatQty(rec.readyAvailableQty)} ${rec.unit}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (rec.readyAvailableQty > 0.001) NeonEmerald else TextNebulaMuted
+                                )
+                                if (rec.dispatchedQty > 0.001) {
+                                    Text(
+                                        text = "Out ${DateKeyUtils.formatQty(rec.dispatchedQty)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = PrestigeGold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // 10. Logistics & Delivery Queue Preview
             item {
                 SectionHeaderRow(
@@ -600,6 +965,7 @@ fun OverviewScreen(
                                         add("Courier: ${delivery.courierName.ifBlank { "Courier" }}")
                                         delivery.courierBranch.trim().takeIf { it.isNotBlank() }?.let { add("Branch: $it") }
                                         delivery.courierSlipNo.trim().takeIf { it.isNotBlank() }?.let { add("Challan/Inv: $it") }
+                                        delivery.companyChallanNo.trim().takeIf { it.isNotBlank() }?.let { add("Co. Challan: $it") }
                                         if (delivery.conditionEnabled) {
                                             val condAmt = DateKeyUtils.formatCurrency(
                                                 if (delivery.conditionAmount > 0.0) delivery.conditionAmount else delivery.codAmount
@@ -613,20 +979,49 @@ fun OverviewScreen(
                                         }
                                     }.joinToString(" • ")
                                 } else {
-                                    "Rider: ${delivery.driverName.ifBlank { "Unassigned" }}"
+                                    buildList {
+                                        add("Rider: ${delivery.driverName.ifBlank { "Unassigned" }}")
+                                        delivery.companyChallanNo.trim().takeIf { it.isNotBlank() }?.let { add("Co. Challan: $it") }
+                                    }.joinToString(" • ")
                                 }
                                 val feeNote = if (delivery.deliveryFee > 0.0) {
                                     " • Fee ${DateKeyUtils.formatCurrency(delivery.deliveryFee)} (${delivery.chargePayer.shortLabel})"
                                 } else ""
+                                val paySummary = when {
+                                    delivery.effectiveDueAmount > 0.009 ->
+                                        "Due ${DateKeyUtils.formatCurrency(delivery.effectiveDueAmount)}"
+                                    delivery.paymentTermType == DeliveryPaymentTerm.PAID ->
+                                        "Paid ${DateKeyUtils.formatCurrency(delivery.effectivePaidAmount)}"
+                                    else -> "COD ${DateKeyUtils.formatCurrency(delivery.codAmount)}"
+                                }
                                 Text(
-                                    text = "$mediaText$feeNote • COD ${DateKeyUtils.formatCurrency(delivery.codAmount)}",
+                                    text = "$mediaText$feeNote • $paySummary",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = PrestigeGold,
+                                    color = if (delivery.effectiveDueAmount > 0.009) NeonRose else PrestigeGold,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
-                                StatusBadge(delivery.deliveryStatus.label, bg, fg)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    StatusBadge(delivery.deliveryStatus.label, bg, fg)
+                                    val term = delivery.paymentTermType
+                                    if (term != DeliveryPaymentTerm.COD) {
+                                        val tc = when (term) {
+                                            DeliveryPaymentTerm.PAID -> NeonEmerald
+                                            DeliveryPaymentTerm.DUE -> NeonRose
+                                            DeliveryPaymentTerm.PARTIAL -> PrestigeGold
+                                            DeliveryPaymentTerm.COD -> NeonCyan
+                                        }
+                                        StatusBadge(term.shortLabel, tc.copy(alpha = 0.2f), tc)
+                                    }
+                                    if (delivery.lastPaymentMethod.isNotBlank()) {
+                                        StatusBadge(
+                                            delivery.lastPaymentMethod,
+                                            CyberPurple.copy(alpha = 0.2f),
+                                            NeonCyan
+                                        )
+                                    }
+                                }
                             }
                             Spacer(modifier = Modifier.width(8.dp))
                             if (delivery.deliveryStatus != DeliveryStatus.DELIVERED) {
@@ -651,11 +1046,11 @@ fun OverviewScreen(
                 }
             }
 
-            // 10b. Total Items Breakdown Preview
+            // 10b. Total Items Breakdown Preview (Product Section Hishab)
             if (metrics.itemOptions.isNotEmpty()) {
                 item {
                     SectionHeaderRow(
-                        title = "Total Items Breakdown",
+                        title = "Total Items (Product Section)",
                         countText = "${metrics.trackedItemsCount} items • Ord ${DateKeyUtils.formatQty(metrics.totalItemsOrderedQty)} • Prod ${DateKeyUtils.formatQty(metrics.totalItemsProducedQty)} • Deliv ${DateKeyUtils.formatQty(metrics.totalItemsDeliveredQty)}",
                         onViewAll = onNavigateItems
                     )

@@ -73,14 +73,19 @@ import com.example.ui.theme.PrestigeGold
 import com.example.ui.theme.TextIcePrimary
 import com.example.ui.theme.TextNebulaMuted
 
+import com.example.data.model.DeliveryPaymentTerm
+import com.example.data.model.PaymentChannels
+
 val PAYMENT_METHODS = listOf(
     "Cash",
-    "Courier Condition",
+    "Bank",
+    "Bank Transfer",
+    "Mobile Banking",
     "bKash",
     "Nagad",
     "Rocket",
-    "Bank Transfer",
     "Cheque",
+    "Courier Condition",
     "Card",
     "Other"
 )
@@ -139,7 +144,8 @@ fun CollectPaymentSheet(
         val defaultChallan = pendingConditionDeliveries.firstOrNull()?.let { d ->
             listOfNotNull(
                 d.courierName.takeIf { it.isNotBlank() },
-                d.courierSlipNo.takeIf { it.isNotBlank() }?.let { "Challan #$it" }
+                d.courierSlipNo.takeIf { it.isNotBlank() }?.let { "Challan #$it" },
+                d.companyChallanNo.takeIf { it.isNotBlank() }?.let { "Co. Challan #$it" }
             ).joinToString(" • ")
         }.orEmpty()
         mutableStateOf(defaultChallan)
@@ -685,6 +691,499 @@ fun CollectPaymentSheet(
                 TextButton(onClick = { showDatePicker = false }) {
                     Text("Cancel")
                 }
+            }
+        ) {
+            DatePicker(state = pickerState)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CollectDeliveryPaymentSheet(
+    delivery: DeliveryRecord,
+    collectorSuggestions: List<String> = emptyList(),
+    isSaving: Boolean,
+    saveError: String? = null,
+    onDismiss: () -> Unit,
+    onConfirmPayment: (
+        amountPaidNow: Double,
+        paidDate: String,
+        paymentMethod: String,
+        collectedBy: String,
+        referenceNote: String,
+        alsoSyncLinkedOrder: Boolean
+    ) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden }
+    )
+    val collectibleDue = maxOf(delivery.effectiveDueAmount, delivery.codAmount).coerceAtLeast(0.0)
+    val totalDeliveryBill = delivery.effectiveDeliveryAmount.coerceAtLeast(collectibleDue)
+
+    var amountText by remember(delivery.id, collectibleDue) {
+        mutableStateOf(DateKeyUtils.formatQty(collectibleDue))
+    }
+    var paidDateKey by remember(delivery.id) {
+        mutableStateOf(DateKeyUtils.todayKey())
+    }
+    var selectedMethod by remember(delivery.id) {
+        val last = delivery.lastPaymentMethod
+        mutableStateOf(
+            when {
+                last in PaymentChannels.DELIVERY_COLLECTION_METHODS -> last
+                else -> "Cash"
+            }
+        )
+    }
+    var customMethodText by remember(delivery.id) { mutableStateOf("") }
+    var collectedBy by remember(delivery.id) {
+        mutableStateOf(delivery.lastCollectedBy.ifBlank { delivery.driverName }.trim().take(80))
+    }
+    var referenceNote by remember(delivery.id) {
+        mutableStateOf(
+            listOfNotNull(
+                delivery.companyChallanNo.takeIf { it.isNotBlank() }?.let { "Challan #$it" },
+                delivery.courierSlipNo.takeIf { it.isNotBlank() }?.let { "Slip #$it" }
+            ).joinToString(" • ")
+        )
+    }
+    var syncOrderChecked by remember(delivery.id) { mutableStateOf(delivery.orderId.isNotBlank()) }
+    var showDatePicker by remember { mutableStateOf(false) }
+    var validationError by remember { mutableStateOf<String?>(null) }
+
+    val quickCollectors = remember(collectorSuggestions) {
+        val defaults = listOf("Owner", "Manager", "Rider", "Cashier")
+        val seen = linkedSetOf<String>()
+        buildList {
+            (collectorSuggestions + defaults).forEach { raw ->
+                val clean = raw.trim().take(80)
+                if (clean.isNotEmpty() && seen.add(clean.lowercase())) add(clean)
+            }
+        }
+    }
+
+    val parsedAmount = DateKeyUtils.parseNumber(amountText) ?: 0.0
+    val appliedPreview = parsedAmount.coerceIn(0.0, collectibleDue)
+    val paidAfter = (delivery.effectivePaidAmount + appliedPreview)
+    val remainingAfter = (collectibleDue - appliedPreview).coerceAtLeast(0.0)
+    val nextTerm = if (remainingAfter <= 0.009) DeliveryPaymentTerm.PAID else DeliveryPaymentTerm.PARTIAL
+    val displayedError = validationError?.takeIf { it.isNotBlank() } ?: saveError?.takeIf { it.isNotBlank() }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        sheetGesturesEnabled = false,
+        dragHandle = null,
+        containerColor = CosmicNavySurface,
+        contentColor = TextIcePrimary
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 18.dp, end = 18.dp, top = 16.dp)
+                .navigationBarsPadding()
+                .imePadding(),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Payments,
+                        contentDescription = null,
+                        tint = NeonEmerald,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "Collect Delivery Due",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = TextIcePrimary
+                        )
+                        Text(
+                            text = "${delivery.customerName} • Dispatch #${delivery.dispatchNumber}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NeonCyan
+                        )
+                    }
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Close delivery payment sheet",
+                        tint = TextNebulaMuted
+                    )
+                }
+            }
+
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = GlassNavySurface.copy(alpha = 0.9f),
+                border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "${delivery.dateKey} • ${delivery.itemsSummary}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextNebulaMuted
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column {
+                            Text("Delivery Bill", style = MaterialTheme.typography.labelSmall, color = TextNebulaMuted)
+                            Text(
+                                text = DateKeyUtils.formatCurrency(totalDeliveryBill),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontFamily = JetBrainsMonoFamily,
+                                color = TextIcePrimary
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("Paid", style = MaterialTheme.typography.labelSmall, color = TextNebulaMuted)
+                            Text(
+                                text = DateKeyUtils.formatCurrency(delivery.effectivePaidAmount),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontFamily = JetBrainsMonoFamily,
+                                color = NeonEmerald
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = if (delivery.isDeferredDueOrPartial) "Due Balance" else "COD Balance",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextNebulaMuted
+                            )
+                            Text(
+                                text = DateKeyUtils.formatCurrency(collectibleDue),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = PrestigeGold
+                            )
+                        }
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = amountText,
+                onValueChange = { amountText = it; validationError = null },
+                label = { Text("Amount Paid Now (৳)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("deliv_collect_amount_input")
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        amountText = DateKeyUtils.formatQty(collectibleDue)
+                        validationError = null
+                    },
+                    border = BorderStroke(1.dp, NeonEmerald.copy(0.6f))
+                ) {
+                    Text("Full Due (${DateKeyUtils.formatCurrency(collectibleDue)})", color = NeonEmerald)
+                }
+                if (collectibleDue >= 2.0) {
+                    OutlinedButton(
+                        onClick = {
+                            amountText = DateKeyUtils.formatQty(collectibleDue * 0.5)
+                            validationError = null
+                        },
+                        border = BorderStroke(1.dp, PrestigeGold.copy(0.6f))
+                    ) {
+                        Text("50% (${DateKeyUtils.formatCurrency(collectibleDue * 0.5)})", color = PrestigeGold)
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = DateKeyUtils.formatDisplay(paidDateKey),
+                onValueChange = {},
+                readOnly = true,
+                label = { Text("Payment Date") },
+                trailingIcon = {
+                    IconButton(onClick = { showDatePicker = true }) {
+                        Icon(
+                            imageVector = Icons.Outlined.CalendarMonth,
+                            contentDescription = "Select payment date",
+                            tint = NeonCyan
+                        )
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showDatePicker = true }
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val group = PaymentChannels.channelGroup(selectedMethod)
+                Text(
+                    text = "Payment Channel (Cash / Bank / Mobile Banking) • $group",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = TextIcePrimary
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    (PaymentChannels.DELIVERY_COLLECTION_METHODS + "Other").forEach { method ->
+                        val selected = selectedMethod == method
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                selectedMethod = method
+                                validationError = null
+                            },
+                            label = { Text(method) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = GlassNavySurface,
+                                labelColor = TextNebulaMuted,
+                                selectedContainerColor = NeonCyan.copy(alpha = 0.22f),
+                                selectedLabelColor = NeonCyan
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = selected,
+                                borderColor = GlassNavyElevated,
+                                selectedBorderColor = NeonCyan
+                            ),
+                            modifier = Modifier.testTag("deliv_pay_channel_${method.lowercase().replace(" ", "_")}")
+                        )
+                    }
+                }
+            }
+
+            if (selectedMethod == "Other") {
+                OutlinedTextField(
+                    value = customMethodText,
+                    onValueChange = { customMethodText = it; validationError = null },
+                    label = { Text("Specify Payment Channel") },
+                    placeholder = { Text("e.g., Upay, Tap, Bank Draft") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(
+                    value = collectedBy,
+                    onValueChange = { collectedBy = it.take(80) },
+                    label = { Text("Collected By") },
+                    placeholder = { Text("e.g., Owner, Cashier, Rider") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.PersonOutline,
+                            contentDescription = null,
+                            tint = NeonCyan,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    quickCollectors.forEach { person ->
+                        val selected = collectedBy.trim().equals(person, ignoreCase = true)
+                        FilterChip(
+                            selected = selected,
+                            onClick = { collectedBy = if (selected) "" else person },
+                            label = { Text(person) }
+                        )
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = referenceNote,
+                onValueChange = { referenceNote = it.take(150) },
+                label = { Text("TrxID / Bank Ref / Challan Note (Optional)") },
+                placeholder = { Text("e.g., bKash TrxID or Bank Deposit Slip") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (delivery.orderId.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { syncOrderChecked = !syncOrderChecked },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(
+                        checked = syncOrderChecked,
+                        onCheckedChange = { syncOrderChecked = it }
+                    )
+                    Text(
+                        text = "Also update linked Order due balance",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextIcePrimary
+                    )
+                }
+            }
+
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = GlassNavySurface.copy(alpha = 0.72f),
+                border = BorderStroke(1.dp, GlassNavyElevated),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "After This Payment",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextNebulaMuted
+                        )
+                        Text(
+                            text = "Paid: ${DateKeyUtils.formatCurrency(paidAfter)} • Due: ${DateKeyUtils.formatCurrency(remainingAfter)}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontFamily = JetBrainsMonoFamily,
+                            color = if (remainingAfter <= 0.009) NeonEmerald else PrestigeGold
+                        )
+                    }
+                    StatusBadge(
+                        label = nextTerm.shortLabel,
+                        bgColor = if (nextTerm == DeliveryPaymentTerm.PAID) NeonEmerald.copy(0.2f) else PrestigeGold.copy(0.2f),
+                        fgColor = if (nextTerm == DeliveryPaymentTerm.PAID) NeonEmerald else PrestigeGold
+                    )
+                }
+            }
+
+            if (delivery.paymentHistory.isNotEmpty()) {
+                HorizontalDivider(color = GlassNavyElevated)
+                Text(
+                    text = "Delivery Payment History (${delivery.paymentHistory.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = NeonCyan
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    delivery.paymentHistory.asReversed().forEach { entry ->
+                        val bySuffix = if (entry.collectedBy.isNotBlank()) " • ${entry.collectedBy}" else ""
+                        val refSuffix = if (entry.referenceNote.isNotBlank()) " (${entry.referenceNote})" else ""
+                        Text(
+                            text = "• ${entry.paidDate} — ${DateKeyUtils.formatCurrency(entry.amount)} via ${entry.paymentMethod}$bySuffix$refSuffix",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextNebulaMuted
+                        )
+                    }
+                }
+            }
+
+            if (!displayedError.isNullOrBlank()) {
+                Text(
+                    text = displayedError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = NeonRose
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    enabled = !isSaving,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Cancel")
+                }
+                Button(
+                    onClick = {
+                        val amt = DateKeyUtils.parseNumber(amountText)
+                        val resolvedMethod = if (selectedMethod == "Other") customMethodText.trim() else selectedMethod
+                        when {
+                            amt == null || amt <= 0.0 -> {
+                                validationError = "Enter a valid payment amount greater than 0."
+                            }
+                            amt > collectibleDue + 0.01 -> {
+                                validationError = "Amount cannot exceed due balance (${DateKeyUtils.formatCurrency(collectibleDue)})."
+                            }
+                            resolvedMethod.isBlank() -> {
+                                validationError = "Select or enter payment channel (Cash / Bank / Mobile Banking)."
+                            }
+                            else -> {
+                                validationError = null
+                                onConfirmPayment(
+                                    amt.coerceAtMost(collectibleDue),
+                                    paidDateKey,
+                                    resolvedMethod,
+                                    collectedBy.trim(),
+                                    referenceNote.trim(),
+                                    syncOrderChecked
+                                )
+                            }
+                        }
+                    },
+                    enabled = !isSaving,
+                    modifier = Modifier
+                        .weight(1.5f)
+                        .testTag("confirm_deliv_collect_payment_btn")
+                ) {
+                    if (isSaving) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Outlined.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Receive Payment")
+                    }
+                }
+            }
+        }
+    }
+
+    if (showDatePicker) {
+        val pickerState = rememberDatePickerState(initialSelectedDateMillis = DateKeyUtils.toUtcMillis(paidDateKey))
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pickerState.selectedDateMillis?.let { paidDateKey = DateKeyUtils.fromUtcMillis(it) }
+                        showDatePicker = false
+                    }
+                ) { Text("Select") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) { Text("Cancel") }
             }
         ) {
             DatePicker(state = pickerState)

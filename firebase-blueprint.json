@@ -435,6 +435,10 @@
           "type": "string",
           "description": "Courier challan, invoice, or slip number."
         },
+        "companyChallanNo": {
+          "type": "string",
+          "description": "Optional company delivery challan number."
+        },
         "conditionEnabled": {
           "type": "boolean",
           "description": "Whether courier condition payment applies."
@@ -454,6 +458,35 @@
         "deliveryAmount": {
           "type": "number",
           "description": "Calculated value of produced and delivered goods."
+        },
+        "paymentTerm": {
+          "type": "string",
+          "enum": ["COD", "DUE", "PARTIAL", "PAID"],
+          "description": "Delivery settlement mode: COD (Cash on Delivery), DUE (Credit/Baki), PARTIAL, or PAID."
+        },
+        "paidAmount": {
+          "type": "number",
+          "description": "Total amount already paid against this delivery."
+        },
+        "dueAmount": {
+          "type": "number",
+          "description": "Remaining deferred receivable amount due from customer."
+        },
+        "lastPaidDate": {
+          "type": "string",
+          "description": "Most recent collection date (YYYY-MM-DD)."
+        },
+        "lastPaymentMethod": {
+          "type": "string",
+          "description": "Most recent collection method (Cash, Bank, Bank Transfer, Cheque, Mobile Banking, bKash, Nagad, Rocket)."
+        },
+        "lastCollectedBy": {
+          "type": "string",
+          "description": "Collector or receiver name."
+        },
+        "paymentHistory": {
+          "type": "array",
+          "description": "Chronological list of delivery payment collections."
         },
         "codAmount": {
           "type": "number",
@@ -775,6 +808,14 @@
           "type": "string",
           "description": "Optional daily production notes."
         },
+        "rawMaterialLinks": {
+          "type": "array",
+          "description": "Linked UNCOUNTABLE raw materials consumed per produced unit (e.g., 5g sugar per tube)."
+        },
+        "linkedRawMaterialIds": {
+          "type": "array",
+          "description": "Document IDs of auto-created RawMaterialEntry OUT records linked to this production log."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -885,6 +926,226 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "RawMaterialEntry": {
+      "title": "RawMaterialEntry",
+      "description": "Raw material stock IN (purchase) and OUT (production issue) transaction ledger for inventory balance and purchase accounting.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "dateKey": {
+          "type": "string",
+          "description": "Transaction date key in YYYY-MM-DD format."
+        },
+        "entryType": {
+          "type": "string",
+          "enum": ["IN", "OUT"],
+          "description": "IN for purchased/received stock, OUT for material issued to production."
+        },
+        "materialName": {
+          "type": "string",
+          "description": "Raw material name (e.g., Kraft Paper, Ink, Granules, Foil)."
+        },
+        "materialNameLower": {
+          "type": "string",
+          "description": "Lowercase normalized material name for balance aggregation."
+        },
+        "materialCategory": {
+          "type": "string",
+          "description": "Optional raw material category."
+        },
+        "materialSize": {
+          "type": "string",
+          "description": "Optional grade, GSM, gauge, or dimension spec."
+        },
+        "materialNature": {
+          "type": "string",
+          "enum": ["", "COUNTABLE", "UNCOUNTABLE"],
+          "description": "Material classification: UNCOUNTABLE (weight/volume deducted in Daily Production) or COUNTABLE (unit pieces deducted in QC)."
+        },
+        "lowStockThreshold": {
+          "type": "number",
+          "description": "Minimum stock level below which a low-stock warning is shown."
+        },
+        "sourceType": {
+          "type": "string",
+          "enum": ["", "MANUAL", "DAILY_PRODUCTION", "QC"],
+          "description": "Origin of the stock entry (manual vs auto-deducted from Daily Production or QC)."
+        },
+        "sourceId": {
+          "type": "string",
+          "description": "Linked DailyProductionLog or QcRecord document ID for auto-deducted entries."
+        },
+        "quantity": {
+          "type": "number",
+          "description": "Positive quantity added (IN) or issued (OUT)."
+        },
+        "unit": {
+          "type": "string",
+          "description": "Measurement unit (kg, pcs, roll, L, box, ton)."
+        },
+        "unitCost": {
+          "type": "number",
+          "description": "Unit purchase cost or valuation rate."
+        },
+        "totalCost": {
+          "type": "number",
+          "description": "Total purchase/issue value (quantity * unitCost)."
+        },
+        "paidAmount": {
+          "type": "number",
+          "description": "Amount paid to supplier for IN entries."
+        },
+        "supplierName": {
+          "type": "string",
+          "description": "Supplier or vendor name for IN purchases."
+        },
+        "referenceNo": {
+          "type": "string",
+          "description": "Optional bill, voucher, or challan reference number."
+        },
+        "usedFor": {
+          "type": "string",
+          "description": "Optional production batch/line/item name for OUT entries."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional remarks or details."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "dateKey",
+        "entryType",
+        "materialName",
+        "materialNameLower",
+        "quantity",
+        "unit",
+        "unitCost",
+        "totalCost",
+        "paidAmount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "QcRecord": {
+      "title": "QcRecord",
+      "description": "Daily Quality Control (QC) & Packing inspection log tracking passed, packed, rejected, and ready-to-dispatch item quantities.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "dateKey": {
+          "type": "string",
+          "description": "QC & packing date key in YYYY-MM-DD format."
+        },
+        "customerName": {
+          "type": "string",
+          "description": "Customer display name (required for Branded, optional for Non Branded)."
+        },
+        "customerNameLower": {
+          "type": "string",
+          "description": "Lowercase normalized customer name."
+        },
+        "itemName": {
+          "type": "string",
+          "description": "Inspected and packed item name."
+        },
+        "itemNameLower": {
+          "type": "string",
+          "description": "Lowercase normalized item name."
+        },
+        "itemSize": {
+          "type": "string",
+          "description": "Optional item size."
+        },
+        "brandType": {
+          "type": "string",
+          "enum": ["Branded", "Non Branded"],
+          "description": "Item brand classification."
+        },
+        "qcPassedQty": {
+          "type": "number",
+          "description": "Quantity that passed QC inspection."
+        },
+        "packedQty": {
+          "type": "number",
+          "description": "Quantity packed and marked ready."
+        },
+        "rejectedQty": {
+          "type": "number",
+          "description": "Quantity rejected or damaged during QC."
+        },
+        "dispatchedQty": {
+          "type": "number",
+          "description": "Quantity already issued/dispatched out of QC ready stock."
+        },
+        "unit": {
+          "type": "string",
+          "description": "Measurement unit (pcs, box, kg, pack, etc.)."
+        },
+        "inspectorName": {
+          "type": "string",
+          "description": "Optional QC inspector or packer name."
+        },
+        "packBatchNo": {
+          "type": "string",
+          "description": "Optional packing lot or carton batch identifier."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional QC inspection notes."
+        },
+        "rawMaterialLinks": {
+          "type": "array",
+          "description": "Linked COUNTABLE raw materials (e.g., straw, paper cup, spoon, stirrer) deducted per QC passed piece."
+        },
+        "linkedRawMaterialIds": {
+          "type": "array",
+          "description": "Document IDs of auto-created RawMaterialEntry OUT records linked to this QC record."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "dateKey",
+        "customerName",
+        "customerNameLower",
+        "itemName",
+        "itemNameLower",
+        "brandType",
+        "qcPassedQty",
+        "packedQty",
+        "rejectedQty",
+        "dispatchedQty",
+        "unit",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -927,6 +1188,14 @@
     "/users/{userId}/settings/{settingId}": {
       "schema": { "$ref": "#/entities/ProfitSettings" },
       "description": "User profit settings configuration (profitConfig) scoped to each authenticated user."
+    },
+    "/users/{userId}/rawMaterialEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/RawMaterialEntry" },
+      "description": "Raw material IN/OUT purchase & issue ledger scoped to each authenticated user."
+    },
+    "/users/{userId}/qcRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/QcRecord" },
+      "description": "Daily QC inspection, packing, and ready stock records scoped to each authenticated user."
     }
   }
 }

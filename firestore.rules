@@ -52,6 +52,17 @@ service cloud.firestore {
              (!('referenceNote' in entry) || (entry.referenceNote is string && entry.referenceNote.size() <= 150));
     }
 
+    function isValidRawMaterialLink0(link) {
+      return link is map &&
+             link.materialName is string && link.materialName.size() >= 1 && link.materialName.size() <= 100 &&
+             (!('materialUnit' in link) || (link.materialUnit is string && link.materialUnit.size() <= 20)) &&
+             link.materialNature in ['COUNTABLE', 'UNCOUNTABLE'] &&
+             link.qtyPerPiece is number && link.qtyPerPiece > 0 && link.qtyPerPiece <= 1000000 &&
+             (!('inputUnit' in link) || (link.inputUnit is string && link.inputUnit.size() <= 20)) &&
+             (!('deductedQty' in link) || (link.deductedQty is number && link.deductedQty >= 0 && link.deductedQty <= 10000000)) &&
+             (!('outEntryId' in link) || (link.outEntryId is string && link.outEntryId.size() <= 128));
+    }
+
     // --- Entity Validation Helpers ---
     function isValidCustomer(data, userId) {
       return data.userId == userId &&
@@ -237,12 +248,23 @@ service cloud.firestore {
              (!('courierName' in data) || (data.courierName is string && data.courierName.size() <= 80)) &&
              (!('courierBranch' in data) || (data.courierBranch is string && data.courierBranch.size() <= 80)) &&
              (!('courierSlipNo' in data) || (data.courierSlipNo is string && data.courierSlipNo.size() <= 60)) &&
+             (!('companyChallanNo' in data) || (data.companyChallanNo is string && data.companyChallanNo.size() <= 60)) &&
              (!('conditionEnabled' in data) || data.conditionEnabled is bool) &&
              (!('conditionAmount' in data) || (data.conditionAmount is number && data.conditionAmount >= 0 && data.conditionAmount <= 100000000)) &&
              (!('conditionReceived' in data) || data.conditionReceived is bool) &&
              (!('conditionReceivedDate' in data) || data.conditionReceivedDate == '' || isValidDateKey(data.conditionReceivedDate)) &&
              (!('deliveryAmount' in data) || (data.deliveryAmount is number && data.deliveryAmount >= 0 && data.deliveryAmount <= 100000000)) &&
              data.codAmount is number && data.codAmount >= 0 && data.codAmount <= 100000000 &&
+             (!('paymentTerm' in data) || data.paymentTerm in ['COD', 'DUE', 'PARTIAL', 'PAID']) &&
+             (!('paidAmount' in data) || (data.paidAmount is number && data.paidAmount >= 0 && data.paidAmount <= 100000000)) &&
+             (!('dueAmount' in data) || (data.dueAmount is number && data.dueAmount >= 0 && data.dueAmount <= 100000000)) &&
+             (!('lastPaidDate' in data) || data.lastPaidDate == '' || isValidDateKey(data.lastPaidDate)) &&
+             (!('lastPaymentMethod' in data) || (data.lastPaymentMethod is string && data.lastPaymentMethod.size() <= 60)) &&
+             (!('lastCollectedBy' in data) || (data.lastCollectedBy is string && data.lastCollectedBy.size() <= 80)) &&
+             (!('paymentHistory' in data) || (
+               data.paymentHistory is list && data.paymentHistory.size() <= 50 &&
+               (data.paymentHistory.size() == 0 || isValidPaymentEntry0(data.paymentHistory[0]))
+             )) &&
              data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 1000000 &&
              (!('courierChargePayer' in data) || data.courierChargePayer in ['COMPANY', 'CUSTOMER']) &&
              data.notes is string && data.notes.size() <= 300 &&
@@ -269,6 +291,14 @@ service cloud.firestore {
              (!('shiftOrLine' in data) || (data.shiftOrLine is string && data.shiftOrLine.size() <= 60)) &&
              (!('supervisor' in data) || (data.supervisor is string && data.supervisor.size() <= 60)) &&
              (!('notes' in data) || (data.notes is string && data.notes.size() <= 300)) &&
+             (!('rawMaterialLinks' in data) || (
+               data.rawMaterialLinks is list && data.rawMaterialLinks.size() <= 20 &&
+               (data.rawMaterialLinks.size() == 0 || (
+                 isValidRawMaterialLink0(data.rawMaterialLinks[0]) &&
+                 data.rawMaterialLinks[0].materialNature == 'UNCOUNTABLE'
+               ))
+             )) &&
+             (!('linkedRawMaterialIds' in data) || (data.linkedRawMaterialIds is list && data.linkedRawMaterialIds.size() <= 20)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -290,6 +320,63 @@ service cloud.firestore {
              data.defaultSellProfitPercent is number &&
              data.defaultSellProfitPercent >= 0 &&
              data.defaultSellProfitPercent <= 100 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidRawMaterialEntry(data, userId) {
+      return data.userId == userId &&
+             isValidDateKey(data.dateKey) &&
+             data.entryType in ['IN', 'OUT'] &&
+             data.materialName is string && data.materialName.size() >= 1 && data.materialName.size() <= 100 &&
+             data.materialNameLower is string && data.materialNameLower.size() >= 1 && data.materialNameLower.size() <= 100 &&
+             (!('materialCategory' in data) || (data.materialCategory is string && data.materialCategory.size() <= 60)) &&
+             (!('materialSize' in data) || (data.materialSize is string && data.materialSize.size() <= 60)) &&
+             (!('materialNature' in data) || data.materialNature in ['', 'COUNTABLE', 'UNCOUNTABLE']) &&
+             (!('lowStockThreshold' in data) || (data.lowStockThreshold is number && data.lowStockThreshold >= 0 && data.lowStockThreshold <= 1000000)) &&
+             (!('sourceType' in data) || data.sourceType in ['', 'MANUAL', 'DAILY_PRODUCTION', 'QC']) &&
+             (!('sourceId' in data) || (data.sourceId is string && data.sourceId.size() <= 128)) &&
+             data.quantity is number && data.quantity > 0 && data.quantity <= 1000000 &&
+             data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 20 &&
+             data.unitCost is number && data.unitCost >= 0 && data.unitCost <= 10000000 &&
+             data.totalCost is number && data.totalCost >= 0 && data.totalCost <= 100000000 &&
+             data.paidAmount is number && data.paidAmount >= 0 && data.paidAmount <= 100000000 &&
+             (!('supplierName' in data) || (data.supplierName is string && data.supplierName.size() <= 80)) &&
+             (!('referenceNo' in data) || (data.referenceNo is string && data.referenceNo.size() <= 60)) &&
+             (!('usedFor' in data) || (data.usedFor is string && data.usedFor.size() <= 100)) &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 300)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidQcRecord(data, userId) {
+      return data.userId == userId &&
+             isValidDateKey(data.dateKey) &&
+             data.brandType in ['Branded', 'Non Branded'] &&
+             data.customerName is string &&
+             data.customerName.size() <= 80 &&
+             (data.brandType == 'Non Branded' || data.customerName.size() >= 1) &&
+             data.customerNameLower is string &&
+             data.customerNameLower.size() <= 80 &&
+             data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 100 &&
+             data.itemNameLower is string && data.itemNameLower.size() >= 1 && data.itemNameLower.size() <= 100 &&
+             (!('itemSize' in data) || (data.itemSize is string && data.itemSize.size() <= 60)) &&
+             data.qcPassedQty is number && data.qcPassedQty > 0 && data.qcPassedQty <= 1000000 &&
+             data.packedQty is number && data.packedQty >= 0 && data.packedQty <= 1000000 &&
+             data.rejectedQty is number && data.rejectedQty >= 0 && data.rejectedQty <= 1000000 &&
+             data.dispatchedQty is number && data.dispatchedQty >= 0 && data.dispatchedQty <= data.packedQty &&
+             data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 20 &&
+             (!('inspectorName' in data) || (data.inspectorName is string && data.inspectorName.size() <= 60)) &&
+             (!('packBatchNo' in data) || (data.packBatchNo is string && data.packBatchNo.size() <= 60)) &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 300)) &&
+             (!('rawMaterialLinks' in data) || (
+               data.rawMaterialLinks is list && data.rawMaterialLinks.size() <= 20 &&
+               (data.rawMaterialLinks.size() == 0 || (
+                 isValidRawMaterialLink0(data.rawMaterialLinks[0]) &&
+                 data.rawMaterialLinks[0].materialNature == 'COUNTABLE'
+               ))
+             )) &&
+             (!('linkedRawMaterialIds' in data) || (data.linkedRawMaterialIds is list && data.linkedRawMaterialIds.size() <= 20)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -530,13 +617,14 @@ service cloud.firestore {
                            'itemName', 'itemNameLower', 'brandType',
                            'producedQty', 'usedQty', 'unit', 'createdAt', 'updatedAt'
                          ]) &&
-                         incoming().keys().hasOnly([
-                           'userId', 'dateKey', 'customerName', 'customerNameLower',
-                           'itemName', 'itemNameLower', 'itemSize', 'brandType',
-                           'producedQty', 'usedQty', 'unit', 'shiftOrLine', 'supervisor', 'notes',
-                           'createdAt', 'updatedAt'
-                         ]) &&
-                         isValidDailyProduction(incoming(), userId);
+                           incoming().keys().hasOnly([
+                             'userId', 'dateKey', 'customerName', 'customerNameLower',
+                             'itemName', 'itemNameLower', 'itemSize', 'brandType',
+                             'producedQty', 'usedQty', 'unit', 'shiftOrLine', 'supervisor', 'notes',
+                             'rawMaterialLinks', 'linkedRawMaterialIds',
+                             'createdAt', 'updatedAt'
+                           ]) &&
+                           isValidDailyProduction(incoming(), userId);
 
         allow update: if isOwner(userId) &&
                          isValidId(logId) &&
@@ -553,6 +641,7 @@ service cloud.firestore {
                              'dateKey', 'customerName', 'customerNameLower',
                              'itemName', 'itemNameLower', 'itemSize', 'brandType',
                              'producedQty', 'usedQty', 'unit', 'shiftOrLine', 'supervisor', 'notes',
+                             'rawMaterialLinks', 'linkedRawMaterialIds',
                              'updatedAt'
                            ]))
                          );
@@ -577,9 +666,10 @@ service cloud.firestore {
                            'dispatchNumber', 'totalDispatchedQty', 'items',
                            'customerName', 'customerPhone', 'deliveryAddress', 'itemsSummary',
                            'deliveryMedia', 'driverName', 'vehicleNote',
-                           'courierName', 'courierBranch', 'courierSlipNo',
+                           'courierName', 'courierBranch', 'courierSlipNo', 'companyChallanNo',
                            'conditionEnabled', 'conditionAmount', 'conditionReceived', 'conditionReceivedDate',
-                           'deliveryAmount',
+                           'deliveryAmount', 'paymentTerm', 'paidAmount', 'dueAmount',
+                           'lastPaidDate', 'lastPaymentMethod', 'lastCollectedBy', 'paymentHistory',
                            'codAmount', 'deliveryFee', 'courierChargePayer', 'notes', 'status',
                            'createdAt', 'updatedAt'
                          ]) &&
@@ -593,11 +683,12 @@ service cloud.firestore {
                          (
                            // Action: Quick dispatch status / notes update
                            (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt'])) ||
-                           // Action: Sync COD balance after due payment collection
-                           (incoming().diff(existing()).affectedKeys().hasOnly(['codAmount', 'updatedAt'])) ||
-                           // Action: Mark condition money received date (and optional COD sync)
+                           // Action: Collect delivery due/partial payment, sync COD, or mark condition received
                            (incoming().diff(existing()).affectedKeys().hasOnly([
-                             'conditionReceived', 'conditionReceivedDate', 'codAmount', 'updatedAt'
+                             'conditionReceived', 'conditionReceivedDate', 'codAmount',
+                             'paymentTerm', 'paidAmount', 'dueAmount',
+                             'lastPaidDate', 'lastPaymentMethod', 'lastCollectedBy', 'paymentHistory',
+                             'updatedAt'
                            ])) ||
                            // Action: Full delivery record edit or sync from production submit
                            (incoming().diff(existing()).affectedKeys().hasOnly([
@@ -605,9 +696,10 @@ service cloud.firestore {
                              'dispatchNumber', 'totalDispatchedQty', 'items',
                              'customerName', 'customerPhone',
                              'deliveryAddress', 'itemsSummary', 'deliveryMedia', 'driverName', 'vehicleNote',
-                             'courierName', 'courierBranch', 'courierSlipNo',
+                             'courierName', 'courierBranch', 'courierSlipNo', 'companyChallanNo',
                              'conditionEnabled', 'conditionAmount', 'conditionReceived', 'conditionReceivedDate',
-                             'deliveryAmount',
+                             'deliveryAmount', 'paymentTerm', 'paidAmount', 'dueAmount',
+                             'lastPaidDate', 'lastPaymentMethod', 'lastCollectedBy', 'paymentHistory',
                              'codAmount', 'deliveryFee', 'courierChargePayer', 'notes', 'status', 'updatedAt'
                            ]))
                          );
@@ -668,6 +760,86 @@ service cloud.firestore {
                          ]);
 
         allow delete: if isOwner(userId) && settingId == 'profitConfig';
+      }
+
+      match /rawMaterialEntries/{entryId} {
+        allow get: if isOwner(userId) && isValidId(entryId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(entryId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'dateKey', 'entryType', 'materialName', 'materialNameLower',
+                           'quantity', 'unit', 'unitCost', 'totalCost', 'paidAmount',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'dateKey', 'entryType', 'materialName', 'materialNameLower',
+                           'materialCategory', 'materialSize', 'materialNature', 'lowStockThreshold',
+                           'sourceType', 'sourceId', 'quantity', 'unit',
+                           'unitCost', 'totalCost', 'paidAmount', 'supplierName',
+                           'referenceNo', 'usedFor', 'notes', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidRawMaterialEntry(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(entryId) &&
+                         isValidRawMaterialEntry(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'dateKey', 'entryType', 'materialName', 'materialNameLower',
+                           'materialCategory', 'materialSize', 'materialNature', 'lowStockThreshold',
+                           'sourceType', 'sourceId', 'quantity', 'unit',
+                           'unitCost', 'totalCost', 'paidAmount', 'supplierName',
+                           'referenceNo', 'usedFor', 'notes', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(entryId);
+      }
+
+      match /qcRecords/{recordId} {
+        allow get: if isOwner(userId) && isValidId(recordId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(recordId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'dateKey', 'customerName', 'customerNameLower',
+                           'itemName', 'itemNameLower', 'brandType',
+                           'qcPassedQty', 'packedQty', 'rejectedQty', 'dispatchedQty',
+                           'unit', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'dateKey', 'customerName', 'customerNameLower',
+                           'itemName', 'itemNameLower', 'itemSize', 'brandType',
+                           'qcPassedQty', 'packedQty', 'rejectedQty', 'dispatchedQty',
+                           'unit', 'inspectorName', 'packBatchNo', 'notes',
+                           'rawMaterialLinks', 'linkedRawMaterialIds',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidQcRecord(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(recordId) &&
+                         isValidQcRecord(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           (incoming().diff(existing()).affectedKeys().hasOnly([
+                             'dispatchedQty', 'updatedAt'
+                           ])) ||
+                           (incoming().diff(existing()).affectedKeys().hasOnly([
+                             'dateKey', 'customerName', 'customerNameLower',
+                             'itemName', 'itemNameLower', 'itemSize', 'brandType',
+                             'qcPassedQty', 'packedQty', 'rejectedQty', 'dispatchedQty',
+                             'unit', 'inspectorName', 'packBatchNo', 'notes',
+                             'rawMaterialLinks', 'linkedRawMaterialIds',
+                             'updatedAt'
+                           ]))
+                         );
+
+        allow delete: if isOwner(userId) && isValidId(recordId);
       }
     }
   }

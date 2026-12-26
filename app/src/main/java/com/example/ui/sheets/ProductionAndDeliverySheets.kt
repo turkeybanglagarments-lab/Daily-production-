@@ -22,14 +22,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.LocalShipping
 import androidx.compose.material.icons.outlined.PersonSearch
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.Receipt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -41,6 +44,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -75,6 +79,7 @@ import com.example.data.model.CourierChargePayer
 import com.example.data.model.CustomerItemPreset
 import com.example.data.model.CustomerProductionDueSummary
 import com.example.data.model.CustomerProfile
+import com.example.data.model.DailyProductionBatchItemInput
 import com.example.data.model.DailyProductionConsumption
 import com.example.data.model.DailyProductionLog
 import com.example.data.model.DailyProductionPoolCalculator
@@ -82,16 +87,22 @@ import com.example.data.model.DailyProductionPoolSummary
 import com.example.data.model.DateKeyUtils
 import com.example.data.model.DeliveryLineItem
 import com.example.data.model.DeliveryMedia
+import com.example.data.model.DeliveryPaymentTerm
 import com.example.data.model.DeliveryRecord
 import com.example.data.model.DeliveryStatus
 import com.example.data.model.ExcessProductionCarryoverCalculator
 import com.example.data.model.ItemCatalogSuggestionBuilder
 import com.example.data.model.ItemCatalogUtils
+import com.example.data.model.PaymentChannels
 import com.example.data.model.ProductionBatch
 import com.example.data.model.ProductionLineItem
 import com.example.data.model.ProductionPriceCalculator
 import com.example.data.model.ProductionRunEntry
 import com.example.data.model.ProductionStatus
+import com.example.data.model.RawMaterialBalanceSummary
+import com.example.data.model.RawMaterialLinkSpec
+import com.example.data.model.RawMaterialNature
+import com.example.data.model.RawMaterialUnitConverter
 import com.example.data.model.RegularPriceItem
 import com.example.data.model.SavedItem
 import com.example.ui.components.BarcodeQrScannerDialog
@@ -125,6 +136,7 @@ data class ProductionDeliveryDraft(
     val courierName: String,
     val courierBranch: String,
     val courierSlipNo: String,
+    val companyChallanNo: String = "",
     val conditionEnabled: Boolean,
     val conditionAmount: Double,
     val conditionReceived: Boolean,
@@ -133,6 +145,11 @@ data class ProductionDeliveryDraft(
     val codAmount: Double,
     val deliveryFee: Double,
     val courierChargePayer: CourierChargePayer,
+    val paymentTerm: com.example.data.model.DeliveryPaymentTerm = com.example.data.model.DeliveryPaymentTerm.COD,
+    val paidAmount: Double = 0.0,
+    val dueAmount: Double = 0.0,
+    val paymentMethod: String = "",
+    val collectedBy: String = "",
     val notes: String
 )
 
@@ -428,6 +445,9 @@ fun ProductionEditorSheet(
     }
     var conditionEnabled by remember(existingBatch?.id, selectedTargetDeliveryId) {
         mutableStateOf(selectedExistingDeliv?.conditionEnabled ?: false)
+    }
+    var companyChallanNo by remember(existingBatch?.id, selectedTargetDeliveryId) {
+        mutableStateOf(selectedExistingDeliv?.companyChallanNo.orEmpty())
     }
     var deliveryNotes by remember(existingBatch?.id, selectedTargetDeliveryId) {
         mutableStateOf(selectedExistingDeliv?.notes ?: existingBatch?.rawMaterialNotes.orEmpty())
@@ -1869,6 +1889,24 @@ fun ProductionEditorSheet(
                                 }
 
                                 OutlinedTextField(
+                                    value = companyChallanNo,
+                                    onValueChange = { companyChallanNo = it.take(60) },
+                                    label = { Text("Company Challan No (Optional)") },
+                                    placeholder = { Text("e.g., CH-2026-001") },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Receipt,
+                                            contentDescription = null,
+                                            tint = NeonCyan
+                                        )
+                                    },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("prod_editor_company_challan_input")
+                                )
+
+                                OutlinedTextField(
                                     value = deliveryNotes,
                                     onValueChange = { deliveryNotes = it.take(300) },
                                     label = { Text("Delivery Notes (optional)") },
@@ -2082,6 +2120,7 @@ fun ProductionEditorSheet(
                                                     courierName = selectedExistingDeliv?.courierName.orEmpty(),
                                                     courierBranch = selectedExistingDeliv?.courierBranch.orEmpty(),
                                                     courierSlipNo = selectedExistingDeliv?.courierSlipNo.orEmpty(),
+                                                    companyChallanNo = companyChallanNo,
                                                     conditionEnabled = conditionEnabled,
                                                     conditionAmount = preservedCondAmt.coerceAtLeast(0.0),
                                                     conditionReceived = preservedCondReceived,
@@ -3034,6 +3073,7 @@ fun SubmitProductionToDeliverySheet(
         courierName: String,
         courierBranch: String,
         courierSlipNo: String,
+        companyChallanNo: String,
         conditionEnabled: Boolean,
         conditionAmount: Double,
         conditionReceived: Boolean,
@@ -3042,6 +3082,11 @@ fun SubmitProductionToDeliverySheet(
         codAmount: Double,
         deliveryFee: Double,
         courierChargePayer: CourierChargePayer,
+        paymentTerm: DeliveryPaymentTerm,
+        paidAmount: Double,
+        dueAmount: Double,
+        paymentMethod: String,
+        collectedBy: String,
         notes: String
     ) -> Unit
 ) {
@@ -3144,6 +3189,20 @@ fun SubmitProductionToDeliverySheet(
     }
     var conditionEnabled by remember(batch.id, selectedTargetDeliveryId) {
         mutableStateOf(selectedExistingDeliv?.conditionEnabled ?: false)
+    }
+    var companyChallanNo by remember(batch.id, selectedTargetDeliveryId) {
+        mutableStateOf(selectedExistingDeliv?.companyChallanNo.orEmpty())
+    }
+    var paymentTerm by remember(batch.id, selectedTargetDeliveryId) {
+        mutableStateOf(selectedExistingDeliv?.paymentTermType ?: DeliveryPaymentTerm.COD)
+    }
+    var initialPaidText by remember(batch.id, selectedTargetDeliveryId) {
+        mutableStateOf(
+            selectedExistingDeliv?.paidAmount?.takeIf { it > 0.0 }?.let { DateKeyUtils.formatQty(it) } ?: ""
+        )
+    }
+    var paymentChannel by remember(batch.id, selectedTargetDeliveryId) {
+        mutableStateOf(selectedExistingDeliv?.lastPaymentMethod?.ifBlank { "Cash" } ?: "Cash")
     }
     var notes by remember(batch.id, selectedTargetDeliveryId) {
         mutableStateOf(selectedExistingDeliv?.notes ?: batch.rawMaterialNotes)
@@ -3536,6 +3595,87 @@ fun SubmitProductionToDeliverySheet(
             }
 
             OutlinedTextField(
+                value = companyChallanNo,
+                onValueChange = { companyChallanNo = it.take(60) },
+                label = { Text("Company Challan No (Optional)") },
+                placeholder = { Text("e.g., CH-2026-001") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Outlined.Receipt,
+                        contentDescription = null,
+                        tint = NeonCyan
+                    )
+                },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("submit_delivery_company_challan_input")
+            )
+
+            Text("Payment Term (COD vs Due / Paid)", style = MaterialTheme.typography.labelLarge)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+            ) {
+                listOf(
+                    DeliveryPaymentTerm.COD to "COD (Cash on Deliv)",
+                    DeliveryPaymentTerm.DUE to "Due / Baki (Later)",
+                    DeliveryPaymentTerm.PAID to "Paid Now"
+                ).forEach { (term, label) ->
+                    FilterChip(
+                        selected = paymentTerm == term || (term == DeliveryPaymentTerm.DUE && paymentTerm == DeliveryPaymentTerm.PARTIAL),
+                        onClick = {
+                            paymentTerm = term
+                            validationError = null
+                        },
+                        label = { Text(label) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("submit_deliv_term_${term.name.lowercase()}")
+                    )
+                }
+            }
+
+            if (paymentTerm != DeliveryPaymentTerm.COD) {
+                val billAmt = liveBreakdown.producedValue.coerceAtLeast(0.0)
+                if (paymentTerm == DeliveryPaymentTerm.DUE || paymentTerm == DeliveryPaymentTerm.PARTIAL) {
+                    val paidInit = (DateKeyUtils.parseNumber(initialPaidText) ?: 0.0).coerceAtLeast(0.0)
+                    val dueCalc = (billAmt - paidInit).coerceAtLeast(0.0)
+                    OutlinedTextField(
+                        value = initialPaidText,
+                        onValueChange = { initialPaidText = it; validationError = null },
+                        label = { Text("Advance / Paid at Dispatch (৳) — Optional") },
+                        supportingText = {
+                            Text("Remaining Due Balance: ${DateKeyUtils.formatCurrency(dueCalc)} (collected later via Cash / Bank / Mobile)")
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("submit_deliv_initial_paid_input")
+                    )
+                }
+                Text("Payment Channel (Cash / Bank / Mobile Banking)", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    PaymentChannels.DELIVERY_COLLECTION_METHODS.forEach { method ->
+                        FilterChip(
+                            selected = paymentChannel == method,
+                            onClick = { paymentChannel = method },
+                            label = { Text(method) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
+                    }
+                }
+            }
+
+            OutlinedTextField(
                 value = notes,
                 onValueChange = { notes = it.take(300) },
                 label = { Text("Delivery Notes") },
@@ -3624,6 +3764,37 @@ fun SubmitProductionToDeliverySheet(
                                 validationError = "Customer / Recipient name is required for delivery."
                             else -> {
                                 validationError = null
+                                val billAmt = breakdown.producedValue.coerceAtLeast(0.0)
+                                val parsedPaidInit = (DateKeyUtils.parseNumber(initialPaidText) ?: 0.0).coerceAtLeast(0.0)
+                                val resolvedPaid: Double
+                                val resolvedDue: Double
+                                val resolvedTerm: DeliveryPaymentTerm
+                                val resolvedCod: Double
+                                when (paymentTerm) {
+                                    DeliveryPaymentTerm.COD -> {
+                                        resolvedTerm = DeliveryPaymentTerm.COD
+                                        resolvedPaid = 0.0
+                                        resolvedDue = 0.0
+                                        resolvedCod = preservedCod.coerceAtLeast(0.0)
+                                    }
+                                    DeliveryPaymentTerm.PAID -> {
+                                        resolvedTerm = DeliveryPaymentTerm.PAID
+                                        resolvedPaid = if (billAmt > 0.0) billAmt else parsedPaidInit
+                                        resolvedDue = 0.0
+                                        resolvedCod = 0.0
+                                    }
+                                    DeliveryPaymentTerm.DUE, DeliveryPaymentTerm.PARTIAL -> {
+                                        val baseDue = (billAmt - parsedPaidInit).coerceAtLeast(0.0)
+                                        resolvedPaid = parsedPaidInit
+                                        resolvedDue = baseDue
+                                        resolvedTerm = when {
+                                            baseDue <= 0.009 && parsedPaidInit > 0.0 -> DeliveryPaymentTerm.PAID
+                                            parsedPaidInit > 0.0 -> DeliveryPaymentTerm.PARTIAL
+                                            else -> DeliveryPaymentTerm.DUE
+                                        }
+                                        resolvedCod = 0.0
+                                    }
+                                }
                                 onSubmit(
                                     normalizedDispatchDate,
                                     totalDispatched,
@@ -3640,14 +3811,20 @@ fun SubmitProductionToDeliverySheet(
                                     selectedExistingDeliv?.courierName.orEmpty(),
                                     selectedExistingDeliv?.courierBranch.orEmpty(),
                                     selectedExistingDeliv?.courierSlipNo.orEmpty(),
+                                    companyChallanNo,
                                     conditionEnabled,
                                     preservedCondAmt.coerceAtLeast(0.0),
                                     preservedCondReceived,
                                     preservedCondReceivedDate,
-                                    breakdown.producedValue,
-                                    preservedCod.coerceAtLeast(0.0),
+                                    billAmt,
+                                    resolvedCod,
                                     selectedExistingDeliv?.deliveryFee ?: 0.0,
                                     selectedExistingDeliv?.chargePayer ?: CourierChargePayer.COMPANY,
+                                    resolvedTerm,
+                                    resolvedPaid,
+                                    resolvedDue,
+                                    if (resolvedPaid > 0.0) paymentChannel else "",
+                                    "",
                                     notes
                                 )
                             }
@@ -3726,10 +3903,15 @@ fun DeliveryEditorSheet(
         courierName: String,
         courierBranch: String,
         courierSlipNo: String,
+        companyChallanNo: String,
         conditionEnabled: Boolean,
         conditionAmount: Double,
         conditionReceived: Boolean,
         conditionReceivedDate: String,
+        deliveryAmount: Double,
+        paymentTerm: DeliveryPaymentTerm,
+        paidAmount: Double,
+        dueAmount: Double,
         codAmount: Double,
         deliveryFee: Double,
         courierChargePayer: CourierChargePayer,
@@ -3755,6 +3937,7 @@ fun DeliveryEditorSheet(
     var courierName by remember(existingDelivery) { mutableStateOf(existingDelivery.courierName) }
     var courierBranch by remember(existingDelivery) { mutableStateOf(existingDelivery.courierBranch) }
     var courierSlipNo by remember(existingDelivery) { mutableStateOf(existingDelivery.courierSlipNo) }
+    var companyChallanNo by remember(existingDelivery) { mutableStateOf(existingDelivery.companyChallanNo) }
     var conditionEnabled by remember(existingDelivery) { mutableStateOf(existingDelivery.conditionEnabled) }
     var conditionAmountText by remember(existingDelivery) {
         val initCond = if (existingDelivery.conditionAmount > 0.0) existingDelivery.conditionAmount else existingDelivery.codAmount
@@ -3764,6 +3947,22 @@ fun DeliveryEditorSheet(
     var conditionReceivedDate by remember(existingDelivery) {
         mutableStateOf(
             existingDelivery.conditionReceivedDate.ifBlank { DateKeyUtils.todayKey() }
+        )
+    }
+    var deliveryAmountText by remember(existingDelivery) {
+        mutableStateOf(DateKeyUtils.formatQty(existingDelivery.effectiveDeliveryAmount))
+    }
+    var paymentTerm by remember(existingDelivery) {
+        mutableStateOf(existingDelivery.paymentTermType)
+    }
+    var paidAmountText by remember(existingDelivery) {
+        mutableStateOf(
+            existingDelivery.effectivePaidAmount.takeIf { it > 0.0 }?.let { DateKeyUtils.formatQty(it) } ?: ""
+        )
+    }
+    var dueAmountOverrideText by remember(existingDelivery) {
+        mutableStateOf(
+            existingDelivery.effectiveDueAmount.takeIf { it > 0.0 }?.let { DateKeyUtils.formatQty(it) } ?: ""
         )
     }
     var codAmountText by remember(existingDelivery) {
@@ -3931,6 +4130,8 @@ fun DeliveryEditorSheet(
                 onCourierBranchChange = { courierBranch = it.take(80) },
                 courierSlipNo = courierSlipNo,
                 onCourierSlipNoChange = { courierSlipNo = it.take(60) },
+                companyChallanNo = companyChallanNo,
+                onCompanyChallanNoChange = { companyChallanNo = it.take(60) },
                 conditionEnabled = conditionEnabled,
                 onConditionEnabledChange = { enabled ->
                     conditionEnabled = enabled
@@ -3965,6 +4166,88 @@ fun DeliveryEditorSheet(
                     }
                 }
             )
+
+            Text("Delivery Payment Type (COD / Due / Paid)", style = MaterialTheme.typography.labelLarge)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+            ) {
+                listOf(
+                    DeliveryPaymentTerm.COD to "COD",
+                    DeliveryPaymentTerm.DUE to "Due / Baki",
+                    DeliveryPaymentTerm.PARTIAL to "Partial",
+                    DeliveryPaymentTerm.PAID to "Paid"
+                ).forEach { (term, label) ->
+                    FilterChip(
+                        selected = paymentTerm == term,
+                        onClick = {
+                            paymentTerm = term
+                            if (term == DeliveryPaymentTerm.DUE && dueAmountOverrideText.isBlank()) {
+                                val bill = DateKeyUtils.parseNumber(deliveryAmountText) ?: 0.0
+                                val paid = DateKeyUtils.parseNumber(paidAmountText) ?: 0.0
+                                if (bill > paid) {
+                                    dueAmountOverrideText = DateKeyUtils.formatQty(bill - paid)
+                                }
+                            }
+                            validationError = null
+                        },
+                        label = { Text(label) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("delivery_edit_term_${term.name.lowercase()}")
+                    )
+                }
+            }
+
+            if (paymentTerm != DeliveryPaymentTerm.COD) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedTextField(
+                        value = deliveryAmountText,
+                        onValueChange = { next ->
+                            deliveryAmountText = next
+                            val b = DateKeyUtils.parseNumber(next) ?: 0.0
+                            val p = DateKeyUtils.parseNumber(paidAmountText) ?: 0.0
+                            if (paymentTerm != DeliveryPaymentTerm.PAID) {
+                                dueAmountOverrideText = DateKeyUtils.formatQty((b - p).coerceAtLeast(0.0))
+                            }
+                        },
+                        label = { Text("Delivery Bill (৳)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = paidAmountText,
+                        onValueChange = { next ->
+                            paidAmountText = next
+                            val b = DateKeyUtils.parseNumber(deliveryAmountText) ?: 0.0
+                            val p = DateKeyUtils.parseNumber(next) ?: 0.0
+                            if (paymentTerm != DeliveryPaymentTerm.PAID && b > 0.0) {
+                                dueAmountOverrideText = DateKeyUtils.formatQty((b - p).coerceAtLeast(0.0))
+                            }
+                        },
+                        label = { Text("Paid (৳)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (paymentTerm != DeliveryPaymentTerm.PAID) {
+                        OutlinedTextField(
+                            value = dueAmountOverrideText,
+                            onValueChange = { dueAmountOverrideText = it },
+                            label = { Text("Due (৳)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
 
             Text("Dispatch Status", style = MaterialTheme.typography.labelLarge)
             Row(
@@ -4021,7 +4304,14 @@ fun DeliveryEditorSheet(
                     enabled = !isSaving,
                     onClick = {
                         val normalizedDispatchDate = DateKeyUtils.normalizeDateKey(dispatchDateKey)
-                        val cod = DateKeyUtils.parseNumber(codAmountText) ?: 0.0
+                        val billAmt = DateKeyUtils.parseNumber(deliveryAmountText) ?: 0.0
+                        val paidVal = DateKeyUtils.parseNumber(paidAmountText) ?: 0.0
+                        val dueVal = DateKeyUtils.parseNumber(dueAmountOverrideText) ?: (billAmt - paidVal).coerceAtLeast(0.0)
+                        val cod = if (paymentTerm == DeliveryPaymentTerm.COD) {
+                            DateKeyUtils.parseNumber(codAmountText) ?: 0.0
+                        } else {
+                            0.0
+                        }
                         val condAmt = if (conditionEnabled) (DateKeyUtils.parseNumber(conditionAmountText) ?: -1.0) else 0.0
                         val fee = DateKeyUtils.parseNumber(deliveryFeeText) ?: 0.0
                         val normalizedCondReceivedDate = if (conditionEnabled && conditionReceived) {
@@ -4040,9 +4330,19 @@ fun DeliveryEditorSheet(
                                 validationError = "Please enter Condition Amount greater than 0."
                             conditionEnabled && conditionReceived && normalizedCondReceivedDate == null ->
                                 validationError = "Condition received date must match YYYY-MM-DD."
-                            cod < 0.0 || fee < 0.0 -> validationError = "Amounts cannot be negative."
+                            cod < 0.0 || fee < 0.0 || billAmt < 0.0 || paidVal < 0.0 || dueVal < 0.0 ->
+                                validationError = "Amounts cannot be negative."
                             else -> {
                                 validationError = null
+                                val finalPaid = when (paymentTerm) {
+                                    DeliveryPaymentTerm.PAID -> if (paidVal > 0.0) paidVal else billAmt
+                                    DeliveryPaymentTerm.COD -> paidVal
+                                    else -> paidVal
+                                }
+                                val finalDue = when (paymentTerm) {
+                                    DeliveryPaymentTerm.COD, DeliveryPaymentTerm.PAID -> 0.0
+                                    else -> dueVal.coerceAtLeast(0.0)
+                                }
                                 onSave(
                                     normalizedDispatchDate,
                                     customerName,
@@ -4055,10 +4355,15 @@ fun DeliveryEditorSheet(
                                     courierName,
                                     courierBranch,
                                     courierSlipNo,
+                                    companyChallanNo,
                                     conditionEnabled,
                                     condAmt.coerceAtLeast(0.0),
                                     conditionEnabled && conditionReceived,
                                     normalizedCondReceivedDate.orEmpty(),
+                                    billAmt,
+                                    paymentTerm,
+                                    finalPaid,
+                                    finalDue,
                                     cod,
                                     fee,
                                     courierChargePayer,
@@ -4125,6 +4430,8 @@ private fun DeliveryMediaDetailsSection(
     onCourierBranchChange: (String) -> Unit,
     courierSlipNo: String,
     onCourierSlipNoChange: (String) -> Unit,
+    companyChallanNo: String = "",
+    onCompanyChallanNoChange: (String) -> Unit = {},
     conditionEnabled: Boolean,
     onConditionEnabledChange: (Boolean) -> Unit,
     conditionAmountText: String,
@@ -4262,6 +4569,24 @@ private fun DeliveryMediaDetailsSection(
                 color = NeonCyan
             )
         }
+
+        OutlinedTextField(
+            value = companyChallanNo,
+            onValueChange = onCompanyChallanNoChange,
+            label = { Text("Company Challan No (Optional)") },
+            placeholder = { Text("e.g., CH-2026-001") },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Outlined.Receipt,
+                    contentDescription = null,
+                    tint = NeonCyan
+                )
+            },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("delivery_company_challan_input")
+        )
 
         Row(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -4897,6 +5222,21 @@ fun DailyProductionPickerDialog(
     )
 }
 
+private data class DailyProdDraftRow(
+    val rowId: Long,
+    val brandType: String = ItemCatalogUtils.BRANDED,
+    val customerName: String = "",
+    val itemName: String = "",
+    val itemSize: String = "",
+    val producedQtyText: String = "",
+    val unit: String = "pcs",
+    val materialLinks: List<DraftMaterialLinkRow> = emptyList(),
+    val linksManuallyEdited: Boolean = false,
+    val showCustomerDropdown: Boolean = false,
+    val showItemSuggestions: Boolean = false,
+    val suppressSuggestionsForName: String? = null
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DailyProductionEditorSheet(
@@ -4911,6 +5251,8 @@ fun DailyProductionEditorSheet(
     customerItemPresets: List<CustomerItemPreset> = emptyList(),
     allRegularPrices: List<RegularPriceItem> = emptyList(),
     existingPools: List<DailyProductionPoolSummary> = emptyList(),
+    rawMaterialBalances: List<RawMaterialBalanceSummary> = emptyList(),
+    historicalDailyProductions: List<DailyProductionLog> = emptyList(),
     defaultDateKey: String,
     isSaving: Boolean,
     saveError: String? = null,
@@ -4925,8 +5267,16 @@ fun DailyProductionEditorSheet(
         unit: String,
         shiftOrLine: String,
         supervisor: String,
+        notes: String,
+        rawMaterialLinks: List<RawMaterialLinkSpec>
+    ) -> Unit,
+    onSaveBatch: ((
+        dateKey: String,
+        items: List<DailyProductionBatchItemInput>,
+        shiftOrLine: String,
+        supervisor: String,
         notes: String
-    ) -> Unit
+    ) -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
@@ -4935,6 +5285,12 @@ fun DailyProductionEditorSheet(
     var dateKey by remember(existingLog, defaultDateKey) {
         mutableStateOf(existingLog?.dateKey ?: defaultDateKey)
     }
+    var shiftOrLine by remember(existingLog) { mutableStateOf(existingLog?.shiftOrLine ?: "") }
+    var supervisor by remember(existingLog) { mutableStateOf(existingLog?.supervisor ?: "") }
+    var notes by remember(existingLog) { mutableStateOf(existingLog?.notes ?: "") }
+    var showDatePicker by remember { mutableStateOf(false) }
+
+    // Single-entry state when editing an existing DailyProductionLog
     var brandType by remember(existingLog, prefillBrandType) {
         mutableStateOf(
             existingLog?.normalizedBrandType
@@ -4958,10 +5314,67 @@ fun DailyProductionEditorSheet(
     var unit by remember(existingLog, prefillUnit) {
         mutableStateOf(existingLog?.unit?.ifBlank { "pcs" } ?: prefillUnit.ifBlank { "pcs" })
     }
-    var shiftOrLine by remember(existingLog) { mutableStateOf(existingLog?.shiftOrLine ?: "") }
-    var supervisor by remember(existingLog) { mutableStateOf(existingLog?.supervisor ?: "") }
-    var notes by remember(existingLog) { mutableStateOf(existingLog?.notes ?: "") }
-    var showDatePicker by remember { mutableStateOf(false) }
+    var nextLinkRowId by remember { mutableStateOf(5000L) }
+    val historicalProdLinksByItem = remember(historicalDailyProductions) {
+        historicalDailyProductions
+            .filter { it.rawMaterialLinks.isNotEmpty() && it.itemName.isNotBlank() }
+            .sortedByDescending { it.dateKey }
+            .groupBy { it.itemName.trim().lowercase() }
+            .mapValues { (_, list) -> list.first().rawMaterialLinks }
+    }
+    val singleLinks = remember(existingLog) {
+        mutableStateListOf<DraftMaterialLinkRow>().apply {
+            existingLog?.rawMaterialLinks?.forEach { l ->
+                add(
+                    DraftMaterialLinkRow(
+                        linkId = nextLinkRowId++,
+                        materialName = l.materialName,
+                        materialUnit = l.materialUnit,
+                        materialNature = RawMaterialNature.UNCOUNTABLE,
+                        qtyPerPieceText = if (l.qtyPerPiece > 0.0) DateKeyUtils.formatQty(l.qtyPerPiece) else "",
+                        inputUnit = l.inputUnit.ifBlank { l.materialUnit }
+                    )
+                )
+            }
+        }
+    }
+
+    // Multi-item draft rows when adding new daily production entries
+    var nextRowId by remember { mutableStateOf(2L) }
+    val draftRows = remember(
+        existingLog,
+        prefillCustomerName,
+        prefillItemName,
+        prefillItemSize,
+        prefillBrandType,
+        prefillUnit
+    ) {
+        val prefillLinks = if (prefillItemName.isNotBlank()) {
+            historicalProdLinksByItem[prefillItemName.trim().lowercase()].orEmpty().map { l ->
+                DraftMaterialLinkRow(
+                    linkId = nextLinkRowId++,
+                    materialName = l.materialName,
+                    materialUnit = l.materialUnit,
+                    materialNature = RawMaterialNature.UNCOUNTABLE,
+                    qtyPerPieceText = DateKeyUtils.formatQty(l.qtyPerPiece),
+                    inputUnit = l.inputUnit.ifBlank { l.materialUnit }
+                )
+            }
+        } else emptyList()
+        mutableStateListOf(
+            DailyProdDraftRow(
+                rowId = 1L,
+                brandType = ItemCatalogUtils.normalizeBrandType(prefillBrandType).ifBlank { ItemCatalogUtils.BRANDED },
+                customerName = prefillCustomerName,
+                itemName = prefillItemName,
+                itemSize = prefillItemSize,
+                producedQtyText = "",
+                unit = prefillUnit.ifBlank { "pcs" },
+                materialLinks = prefillLinks,
+                suppressSuggestionsForName = prefillItemName.takeIf { it.isNotBlank() }
+            )
+        )
+    }
 
     var suppressSuggestionsForName by remember(existingLog, prefillItemName) {
         mutableStateOf((existingLog?.itemName ?: prefillItemName).takeIf { it.isNotBlank() })
@@ -5004,10 +5417,12 @@ fun DailyProductionEditorSheet(
     var validationError by remember { mutableStateOf<String?>(null) }
     val displayedError = validationError?.takeIf { it.isNotBlank() } ?: saveError?.takeIf { it.isNotBlank() }
 
+    val isMultiAddMode = existingLog == null && onSaveBatch != null
+
     val isNonBranded = brandType == ItemCatalogUtils.NON_BRANDED
     val parsedNewProduced = (DateKeyUtils.parseNumber(producedQtyText) ?: 0.0).coerceAtLeast(0.0)
 
-    // Carry-forward calculation: Existing due balance + this production = new total available
+    // Carry-forward calculation (single edit mode)
     val matchingPool = remember(customerName, itemName, brandType, existingPools) {
         DailyProductionPoolCalculator.findMatchingPool(
             pools = existingPools,
@@ -5049,11 +5464,21 @@ fun DailyProductionEditorSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = if (existingLog == null) "Add Daily Production" else "Edit Daily Production",
-                    style = MaterialTheme.typography.headlineSmall,
-                    modifier = Modifier.weight(1f)
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (existingLog == null) "Add Daily Production" else "Edit Daily Production",
+                        style = MaterialTheme.typography.headlineSmall
+                    )
+                    Text(
+                        text = if (isMultiAddMode) {
+                            "Add multiple Branded & Non Branded items • Separate Daily Ledger"
+                        } else {
+                            "Separate Daily Production Ledger"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 IconButton(
                     onClick = onDismiss,
                     modifier = Modifier.testTag("close_daily_prod_sheet_button")
@@ -5065,248 +5490,659 @@ fun DailyProductionEditorSheet(
                 }
             }
 
-            Text(
-                text = "Production Type *",
-                style = MaterialTheme.typography.labelLarge
-            )
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                ItemCatalogUtils.BRAND_TYPES.forEach { option ->
-                    FilterChip(
-                        selected = brandType == option,
-                        onClick = { brandType = option },
-                        label = { Text(option) },
+            if (isMultiAddMode) {
+                val brandedRowsCount = draftRows.count { it.brandType != ItemCatalogUtils.NON_BRANDED }
+                val nonBrandedRowsCount = draftRows.count { it.brandType == ItemCatalogUtils.NON_BRANDED }
+                val brandedTotalQty = draftRows
+                    .filter { it.brandType != ItemCatalogUtils.NON_BRANDED }
+                    .sumOf { (DateKeyUtils.parseNumber(it.producedQtyText) ?: 0.0).coerceAtLeast(0.0) }
+                val nonBrandedTotalQty = draftRows
+                    .filter { it.brandType == ItemCatalogUtils.NON_BRANDED }
+                    .sumOf { (DateKeyUtils.parseNumber(it.producedQtyText) ?: 0.0).coerceAtLeast(0.0) }
+
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = NeonCyan.copy(alpha = 0.09f),
+                    border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("daily_prod_multi_summary_strip")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${draftRows.size} item(s)",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Branded ($brandedRowsCount): ${DateKeyUtils.formatQty(brandedTotalQty)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = JetBrainsMonoFamily,
+                            color = NeonCyan
+                        )
+                        Text(
+                            text = "Non-Brand ($nonBrandedRowsCount): ${DateKeyUtils.formatQty(nonBrandedTotalQty)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = JetBrainsMonoFamily,
+                            color = CyberPurple
+                        )
+                    }
+                }
+
+                draftRows.forEachIndexed { idx, row ->
+                    val rowIsNonBranded = row.brandType == ItemCatalogUtils.NON_BRANDED
+                    val rowAccent = if (rowIsNonBranded) CyberPurple else NeonCyan
+                    val rowCustomerSuggestions = remember(customerItemPresets, row.customerName, row.itemName) {
+                        ItemCatalogSuggestionBuilder.buildCustomerSuggestions(
+                            customerItemPresets = customerItemPresets,
+                            customerName = row.customerName,
+                            customerPhone = "",
+                            query = row.itemName
+                        )
+                    }
+                    val rowCatalogSuggestions = remember(allRegularPrices, savedItems, row.brandType, row.itemName) {
+                        ItemCatalogSuggestionBuilder.buildBrandedCatalogSuggestions(
+                            regularPrices = allRegularPrices,
+                            savedItems = savedItems,
+                            selectedBrandFilter = row.brandType,
+                            query = row.itemName
+                        )
+                    }
+                    val rowMatchingPool = remember(row.customerName, row.itemName, row.brandType, existingPools) {
+                        DailyProductionPoolCalculator.findMatchingPool(
+                            pools = existingPools,
+                            customerName = row.customerName,
+                            itemName = row.itemName,
+                            brandType = row.brandType
+                        )
+                    }
+                    val rowParsedQty = (DateKeyUtils.parseNumber(row.producedQtyText) ?: 0.0).coerceAtLeast(0.0)
+                    val rowPrevDue = rowMatchingPool?.totalAvailableQty ?: 0.0
+                    val rowProjectedTotal = rowPrevDue + rowParsedQty
+
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
+                        border = BorderStroke(1.2.dp, rowAccent.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("daily_prod_row_card_$idx")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "Item #${idx + 1}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = rowAccent
+                                    )
+                                    Surface(
+                                        shape = MaterialTheme.shapes.small,
+                                        color = rowAccent.copy(alpha = 0.16f),
+                                        border = BorderStroke(1.dp, rowAccent.copy(alpha = 0.5f))
+                                    ) {
+                                        Text(
+                                            text = row.brandType,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = rowAccent,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                                if (draftRows.size > 1) {
+                                    IconButton(
+                                        onClick = {
+                                            draftRows.removeAt(idx)
+                                            validationError = null
+                                        },
+                                        modifier = Modifier.testTag("remove_daily_prod_row_$idx")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.DeleteOutline,
+                                            contentDescription = "Remove item #${idx + 1}",
+                                            tint = NeonRose,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                ItemCatalogUtils.BRAND_TYPES.forEach { option ->
+                                    val isSel = row.brandType == option
+                                    FilterChip(
+                                        selected = isSel,
+                                        onClick = {
+                                            draftRows[idx] = draftRows[idx].copy(brandType = option)
+                                            validationError = null
+                                        },
+                                        label = { Text(option) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = if (option == ItemCatalogUtils.NON_BRANDED) {
+                                                CyberPurple.copy(alpha = 0.24f)
+                                            } else {
+                                                NeonCyan.copy(alpha = 0.24f)
+                                            },
+                                            selectedLabelColor = if (option == ItemCatalogUtils.NON_BRANDED) {
+                                                CyberPurple
+                                            } else {
+                                                NeonCyan
+                                            }
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("daily_prod_row_${idx}_brand_${option.lowercase().replace(" ", "_")}")
+                                    )
+                                }
+                            }
+
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                OutlinedTextField(
+                                    value = row.customerName,
+                                    onValueChange = { next ->
+                                        draftRows[idx] = draftRows[idx].copy(customerName = next.take(80))
+                                        validationError = null
+                                    },
+                                    label = {
+                                        Text(
+                                            if (rowIsNonBranded) {
+                                                "Customer Name (Optional for Non Branded)"
+                                            } else {
+                                                "Customer Name *"
+                                            }
+                                        )
+                                    },
+                                    singleLine = true,
+                                    trailingIcon = if (customerNameOptions.isNotEmpty()) {
+                                        {
+                                            IconButton(
+                                                onClick = {
+                                                    draftRows[idx] = draftRows[idx].copy(showCustomerDropdown = true)
+                                                },
+                                                modifier = Modifier.testTag("daily_prod_row_${idx}_customer_dropdown_btn")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.ArrowDropDown,
+                                                    contentDescription = "Choose customer name for item #${idx + 1}"
+                                                )
+                                            }
+                                        }
+                                    } else null,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("daily_prod_row_${idx}_customer_input")
+                                )
+                                DropdownMenu(
+                                    expanded = row.showCustomerDropdown,
+                                    onDismissRequest = {
+                                        draftRows[idx] = draftRows[idx].copy(showCustomerDropdown = false)
+                                    }
+                                ) {
+                                    customerNameOptions.forEach { nameOpt ->
+                                        DropdownMenuItem(
+                                            text = { Text(nameOpt) },
+                                            onClick = {
+                                                draftRows[idx] = draftRows[idx].copy(
+                                                    customerName = nameOpt,
+                                                    showCustomerDropdown = false
+                                                )
+                                                validationError = null
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+
+                            val rowItemInteraction = remember(row.rowId) { MutableInteractionSource() }
+                            LaunchedEffect(rowItemInteraction, row.rowId) {
+                                rowItemInteraction.interactions.collect { interaction ->
+                                    if (interaction is PressInteraction.Release) {
+                                        val curIndex = draftRows.indexOfFirst { it.rowId == row.rowId }
+                                        if (curIndex >= 0) {
+                                            draftRows[curIndex] = draftRows[curIndex].copy(
+                                                showItemSuggestions = true,
+                                                suppressSuggestionsForName = null
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = row.itemName,
+                                onValueChange = { rawVal ->
+                                    val next = rawVal.take(100)
+                                    val cur = draftRows[idx]
+                                    val autoLinks = if (!cur.linksManuallyEdited) {
+                                        historicalProdLinksByItem[next.trim().lowercase()]?.map { l ->
+                                            DraftMaterialLinkRow(
+                                                linkId = nextLinkRowId++,
+                                                materialName = l.materialName,
+                                                materialUnit = l.materialUnit,
+                                                materialNature = RawMaterialNature.UNCOUNTABLE,
+                                                qtyPerPieceText = DateKeyUtils.formatQty(l.qtyPerPiece),
+                                                inputUnit = l.inputUnit.ifBlank { l.materialUnit }
+                                            )
+                                        } ?: cur.materialLinks
+                                    } else cur.materialLinks
+                                    draftRows[idx] = cur.copy(
+                                        itemName = next,
+                                        materialLinks = autoLinks,
+                                        suppressSuggestionsForName = if (cur.suppressSuggestionsForName != next) null else cur.suppressSuggestionsForName,
+                                        showItemSuggestions = if (next.isNotBlank()) true else cur.showItemSuggestions
+                                    )
+                                    validationError = null
+                                },
+                                label = { Text("Item Name *") },
+                                supportingText = if ((allRegularPrices.isNotEmpty() || savedItems.isNotEmpty() || rowCustomerSuggestions.isNotEmpty()) && row.itemName.isBlank()) {
+                                    { Text("Tap or type to pick from Customer & ${row.brandType} saved items") }
+                                } else null,
+                                interactionSource = rowItemInteraction,
+                                trailingIcon = if (allRegularPrices.isNotEmpty() || savedItems.isNotEmpty() || customerItemPresets.isNotEmpty()) {
+                                    {
+                                        IconButton(
+                                            onClick = {
+                                                val cur = draftRows[idx]
+                                                val nextOpen = !cur.showItemSuggestions
+                                                draftRows[idx] = cur.copy(
+                                                    showItemSuggestions = nextOpen,
+                                                    suppressSuggestionsForName = if (nextOpen) null else cur.itemName
+                                                )
+                                            },
+                                            modifier = Modifier.testTag("daily_prod_row_${idx}_item_picker_btn")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.ArrowDropDown,
+                                                contentDescription = "Browse saved items for item #${idx + 1}"
+                                            )
+                                        }
+                                    }
+                                } else null,
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("daily_prod_row_${idx}_item_input")
+                            )
+
+                            val shouldShowRowSuggestions = row.showItemSuggestions ||
+                                (row.itemName.trim().isNotEmpty() &&
+                                    row.itemName != row.suppressSuggestionsForName &&
+                                    (rowCustomerSuggestions.isNotEmpty() || rowCatalogSuggestions.isNotEmpty()))
+
+                            if (shouldShowRowSuggestions) {
+                                Surface(
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (rowIsNonBranded) PrestigeGold.copy(alpha = 0.65f) else NeonCyan.copy(alpha = 0.65f)
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("daily_prod_row_${idx}_suggestions_card")
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 220.dp)
+                                            .verticalScroll(rememberScrollState())
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "Saved Items (${row.brandType})",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = if (rowIsNonBranded) PrestigeGold else NeonCyan,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            IconButton(
+                                                onClick = {
+                                                    val cur = draftRows[idx]
+                                                    draftRows[idx] = cur.copy(
+                                                        showItemSuggestions = false,
+                                                        suppressSuggestionsForName = cur.itemName
+                                                    )
+                                                }
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Close,
+                                                    contentDescription = "Close item suggestions",
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+
+                                        if (rowCustomerSuggestions.isNotEmpty()) {
+                                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                            Text(
+                                                text = "Saved for ${row.customerName.trim()} (${rowCustomerSuggestions.size})",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                            )
+                                            rowCustomerSuggestions.forEachIndexed { sIdx, suggestion ->
+                                                CatalogSuggestionRow(
+                                                    suggestion = suggestion,
+                                                    accentColor = MaterialTheme.colorScheme.primary,
+                                                    subtitlePrefix = "Customer Saved • ",
+                                                    onClick = {
+                                                        val cur = draftRows[idx]
+                                                        val presetLinks = if (!cur.linksManuallyEdited) {
+                                                            historicalProdLinksByItem[suggestion.itemName.trim().lowercase()]?.map { l ->
+                                                                DraftMaterialLinkRow(
+                                                                    linkId = nextLinkRowId++,
+                                                                    materialName = l.materialName,
+                                                                    materialUnit = l.materialUnit,
+                                                                    materialNature = RawMaterialNature.UNCOUNTABLE,
+                                                                    qtyPerPieceText = DateKeyUtils.formatQty(l.qtyPerPiece),
+                                                                    inputUnit = l.inputUnit.ifBlank { l.materialUnit }
+                                                                )
+                                                            } ?: cur.materialLinks
+                                                        } else cur.materialLinks
+                                                        draftRows[idx] = cur.copy(
+                                                            itemName = suggestion.itemName,
+                                                            itemSize = suggestion.itemSize.ifBlank { cur.itemSize },
+                                                            brandType = if (suggestion.brandType.isNotBlank()) {
+                                                                ItemCatalogUtils.normalizeBrandType(suggestion.brandType)
+                                                            } else cur.brandType,
+                                                            unit = suggestion.unit.ifBlank { cur.unit },
+                                                            materialLinks = presetLinks,
+                                                            suppressSuggestionsForName = suggestion.itemName,
+                                                            showItemSuggestions = false
+                                                        )
+                                                    }
+                                                )
+                                                if (sIdx < rowCustomerSuggestions.lastIndex) {
+                                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                                }
+                                            }
+                                        }
+
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                        Text(
+                                            text = "Saved ${row.brandType} Items (${rowCatalogSuggestions.size})",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (rowIsNonBranded) PrestigeGold else NeonCyan,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                        )
+                                        if (rowCatalogSuggestions.isEmpty()) {
+                                            Text(
+                                                text = "No saved ${row.brandType} items matching.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                            )
+                                        } else {
+                                            rowCatalogSuggestions.forEachIndexed { sIdx, suggestion ->
+                                                CatalogSuggestionRow(
+                                                    suggestion = suggestion,
+                                                    accentColor = if (rowIsNonBranded) PrestigeGold else NeonCyan,
+                                                    subtitlePrefix = if (suggestion.isFromRegularPrice) "Regular Price • " else "",
+                                                    onClick = {
+                                                        val cur = draftRows[idx]
+                                                        val presetLinks = if (!cur.linksManuallyEdited) {
+                                                            historicalProdLinksByItem[suggestion.itemName.trim().lowercase()]?.map { l ->
+                                                                DraftMaterialLinkRow(
+                                                                    linkId = nextLinkRowId++,
+                                                                    materialName = l.materialName,
+                                                                    materialUnit = l.materialUnit,
+                                                                    materialNature = RawMaterialNature.UNCOUNTABLE,
+                                                                    qtyPerPieceText = DateKeyUtils.formatQty(l.qtyPerPiece),
+                                                                    inputUnit = l.inputUnit.ifBlank { l.materialUnit }
+                                                                )
+                                                            } ?: cur.materialLinks
+                                                        } else cur.materialLinks
+                                                        draftRows[idx] = cur.copy(
+                                                            itemName = suggestion.itemName,
+                                                            itemSize = suggestion.itemSize.ifBlank { cur.itemSize },
+                                                            brandType = if (suggestion.brandType.isNotBlank()) {
+                                                                ItemCatalogUtils.normalizeBrandType(suggestion.brandType)
+                                                            } else cur.brandType,
+                                                            unit = suggestion.unit.ifBlank { cur.unit },
+                                                            materialLinks = presetLinks,
+                                                            suppressSuggestionsForName = suggestion.itemName,
+                                                            showItemSuggestions = false
+                                                        )
+                                                    }
+                                                )
+                                                if (sIdx < rowCatalogSuggestions.lastIndex) {
+                                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                OutlinedTextField(
+                                    value = row.producedQtyText,
+                                    onValueChange = { next ->
+                                        draftRows[idx] = draftRows[idx].copy(producedQtyText = next)
+                                        validationError = null
+                                    },
+                                    label = { Text("Produced Qty *") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    modifier = Modifier
+                                        .weight(1.1f)
+                                        .testTag("daily_prod_row_${idx}_qty_input")
+                                )
+                                OutlinedTextField(
+                                    value = row.itemSize,
+                                    onValueChange = { next ->
+                                        draftRows[idx] = draftRows[idx].copy(itemSize = next.take(40))
+                                    },
+                                    label = { Text("Size") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(0.95f)
+                                )
+                                OutlinedTextField(
+                                    value = row.unit,
+                                    onValueChange = { next ->
+                                        draftRows[idx] = draftRows[idx].copy(unit = next.take(20))
+                                    },
+                                    label = { Text("Unit") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(0.75f)
+                                )
+                            }
+
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                            ) {
+                                COMMON_UNITS.forEach { preset ->
+                                    FilterChip(
+                                        selected = row.unit.equals(preset, ignoreCase = true),
+                                        onClick = { draftRows[idx] = draftRows[idx].copy(unit = preset) },
+                                        label = { Text(preset) },
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    )
+                                }
+                            }
+
+                            if (row.itemName.isNotBlank() && (rowPrevDue > 0.001 || rowParsedQty > 0.0)) {
+                                Surface(
+                                    shape = MaterialTheme.shapes.small,
+                                    color = PrestigeGold.copy(alpha = 0.12f),
+                                    border = BorderStroke(1.dp, PrestigeGold.copy(alpha = 0.5f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Prev Due: ${DateKeyUtils.formatQty(rowPrevDue)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = "+ New: ${DateKeyUtils.formatQty(rowParsedQty)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            color = NeonCyan
+                                        )
+                                        Text(
+                                            text = "Pool: ${DateKeyUtils.formatQty(rowProjectedTotal)} ${row.unit.ifBlank { "pcs" }}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            color = NeonEmerald
+                                        )
+                                    }
+                                }
+                            }
+
+                            RawMaterialLinksEditorSection(
+                                expectedNature = RawMaterialNature.UNCOUNTABLE,
+                                links = row.materialLinks,
+                                availableBalances = rawMaterialBalances,
+                                baseQty = rowParsedQty,
+                                baseUnitLabel = row.unit.ifBlank { "pcs" },
+                                sectionTitle = "Link Uncountable Raw Materials (Auto OUT)",
+                                onAddLink = { bal ->
+                                    val defaultName = bal?.materialName.orEmpty()
+                                    val defaultUnit = bal?.unit?.ifBlank { "kg" } ?: "kg"
+                                    val defaultInUnit = RawMaterialUnitConverter.defaultInputUnit(
+                                        defaultUnit,
+                                        RawMaterialNature.UNCOUNTABLE
+                                    )
+                                    draftRows[idx] = draftRows[idx].copy(
+                                        materialLinks = draftRows[idx].materialLinks + DraftMaterialLinkRow(
+                                            linkId = nextLinkRowId++,
+                                            materialName = defaultName,
+                                            materialUnit = defaultUnit,
+                                            materialNature = RawMaterialNature.UNCOUNTABLE,
+                                            qtyPerPieceText = "",
+                                            inputUnit = defaultInUnit
+                                        ),
+                                        linksManuallyEdited = true
+                                    )
+                                },
+                                onUpdateLink = { linkIdx, updated ->
+                                    val nextList = draftRows[idx].materialLinks.toMutableList()
+                                    if (linkIdx in nextList.indices) nextList[linkIdx] = updated
+                                    draftRows[idx] = draftRows[idx].copy(materialLinks = nextList, linksManuallyEdited = true)
+                                },
+                                onRemoveLink = { linkIdx ->
+                                    val nextList = draftRows[idx].materialLinks.toMutableList()
+                                    if (linkIdx in nextList.indices) nextList.removeAt(linkIdx)
+                                    draftRows[idx] = draftRows[idx].copy(materialLinks = nextList, linksManuallyEdited = true)
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // Quick add more items (Branded or Non Branded)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        enabled = !isSaving && draftRows.size < 50,
+                        onClick = {
+                            val lastBrandedCustomer = draftRows.lastOrNull {
+                                it.brandType != ItemCatalogUtils.NON_BRANDED && it.customerName.isNotBlank()
+                            }?.customerName.orEmpty()
+                            draftRows.add(
+                                DailyProdDraftRow(
+                                    rowId = nextRowId++,
+                                    brandType = ItemCatalogUtils.BRANDED,
+                                    customerName = lastBrandedCustomer,
+                                    unit = "pcs"
+                                )
+                            )
+                            validationError = null
+                        },
+                        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.65f)),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
-                            .testTag("daily_prod_brand_${option.lowercase().replace(" ", "_")}")
-                    )
-                }
-            }
-
-            // ONLY Customer Name field in Daily Production customer section
-            Box(modifier = Modifier.fillMaxWidth()) {
-                OutlinedTextField(
-                    value = customerName,
-                    onValueChange = { customerName = it.take(80) },
-                    label = {
-                        Text(
-                            if (isNonBranded) {
-                                "Customer Name (Optional for Non Branded)"
-                            } else {
-                                "Customer Name *"
-                            }
-                        )
-                    },
-                    singleLine = true,
-                    trailingIcon = if (customerNameOptions.isNotEmpty()) {
-                        {
-                            IconButton(
-                                onClick = { showCustomerNameDropdown = true },
-                                modifier = Modifier.testTag("daily_prod_customer_dropdown_btn")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.ArrowDropDown,
-                                    contentDescription = "Choose customer name"
-                                )
-                            }
-                        }
-                    } else null,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("daily_prod_customer_input")
-                )
-                DropdownMenu(
-                    expanded = showCustomerNameDropdown,
-                    onDismissRequest = { showCustomerNameDropdown = false }
-                ) {
-                    customerNameOptions.forEach { nameOpt ->
-                        DropdownMenuItem(
-                            text = { Text(nameOpt) },
-                            onClick = {
-                                customerName = nameOpt
-                                showCustomerNameDropdown = false
-                            }
-                        )
-                    }
-                }
-            }
-
-            OutlinedTextField(
-                value = itemName,
-                onValueChange = {
-                    val next = it.take(100)
-                    itemName = next
-                    if (suppressSuggestionsForName != next) {
-                        suppressSuggestionsForName = null
-                    }
-                    if (next.isNotBlank()) {
-                        showItemSuggestionsPicker = true
-                    }
-                },
-                label = { Text("Item Name *") },
-                supportingText = if ((allRegularPrices.isNotEmpty() || savedItems.isNotEmpty() || customerItemSuggestions.isNotEmpty()) && itemName.isBlank()) {
-                    { Text("Tap or type to pick from Customer & $brandType saved items") }
-                } else null,
-                interactionSource = dailyItemInteraction,
-                trailingIcon = if (allRegularPrices.isNotEmpty() || savedItems.isNotEmpty() || customerItemPresets.isNotEmpty()) {
-                    {
-                        IconButton(
-                            onClick = {
-                                val nextOpen = !showItemSuggestionsPicker
-                                showItemSuggestionsPicker = nextOpen
-                                suppressSuggestionsForName = if (nextOpen) null else itemName
-                            },
-                            modifier = Modifier.testTag("daily_prod_item_picker_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.ArrowDropDown,
-                                contentDescription = "Browse saved items"
-                            )
-                        }
-                    }
-                } else null,
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("daily_prod_item_input")
-            )
-
-            val shouldShowDailySuggestions = showItemSuggestionsPicker ||
-                (itemName.trim().isNotEmpty() &&
-                    itemName != suppressSuggestionsForName &&
-                    (customerItemSuggestions.isNotEmpty() || catalogItemSuggestions.isNotEmpty()))
-
-            if (shouldShowDailySuggestions) {
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f),
-                    border = BorderStroke(
-                        1.dp,
-                        if (isNonBranded) PrestigeGold.copy(alpha = 0.65f) else NeonCyan.copy(alpha = 0.65f)
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("daily_prod_item_suggestions_card")
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 260.dp)
-                            .verticalScroll(rememberScrollState())
+                            .testTag("add_daily_prod_branded_row_btn")
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Saved Items ($brandType)",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (isNonBranded) PrestigeGold else NeonCyan,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(
-                                onClick = {
-                                    showItemSuggestionsPicker = false
-                                    suppressSuggestionsForName = itemName
-                                }
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Close,
-                                    contentDescription = "Close item suggestions",
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-
-                        if (customerItemSuggestions.isNotEmpty()) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                            Text(
-                                text = "Saved for ${customerName.trim()} (${customerItemSuggestions.size})",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                            )
-                            customerItemSuggestions.forEachIndexed { idx, suggestion ->
-                                CatalogSuggestionRow(
-                                    suggestion = suggestion,
-                                    accentColor = MaterialTheme.colorScheme.primary,
-                                    subtitlePrefix = "Customer Saved • ",
-                                    onClick = {
-                                        itemName = suggestion.itemName
-                                        if (suggestion.itemSize.isNotBlank()) itemSize = suggestion.itemSize
-                                        if (suggestion.brandType.isNotBlank()) {
-                                            brandType = ItemCatalogUtils.normalizeBrandType(suggestion.brandType)
-                                        }
-                                        if (suggestion.unit.isNotBlank()) unit = suggestion.unit
-                                        suppressSuggestionsForName = suggestion.itemName
-                                        showItemSuggestionsPicker = false
-                                    }
-                                )
-                                if (idx < customerItemSuggestions.lastIndex) {
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-                                }
-                            }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        Text(
-                            text = "Saved $brandType Items & Prices (${catalogItemSuggestions.size})",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isNonBranded) PrestigeGold else NeonCyan,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        Icon(
+                            imageVector = Icons.Outlined.Add,
+                            contentDescription = null,
+                            tint = NeonCyan,
+                            modifier = Modifier.size(18.dp)
                         )
-                        if (catalogItemSuggestions.isEmpty()) {
-                            Text(
-                                text = "No saved $brandType items matching.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                            )
-                        } else {
-                            catalogItemSuggestions.forEachIndexed { idx, suggestion ->
-                                CatalogSuggestionRow(
-                                    suggestion = suggestion,
-                                    accentColor = if (isNonBranded) PrestigeGold else NeonCyan,
-                                    subtitlePrefix = if (suggestion.isFromRegularPrice) "Regular Price • " else "",
-                                    onClick = {
-                                        itemName = suggestion.itemName
-                                        if (suggestion.itemSize.isNotBlank()) itemSize = suggestion.itemSize
-                                        if (suggestion.brandType.isNotBlank()) {
-                                            brandType = ItemCatalogUtils.normalizeBrandType(suggestion.brandType)
-                                        }
-                                        if (suggestion.unit.isNotBlank()) unit = suggestion.unit
-                                        suppressSuggestionsForName = suggestion.itemName
-                                        showItemSuggestionsPicker = false
-                                    }
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Add Branded", color = NeonCyan, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        enabled = !isSaving && draftRows.size < 50,
+                        onClick = {
+                            draftRows.add(
+                                DailyProdDraftRow(
+                                    rowId = nextRowId++,
+                                    brandType = ItemCatalogUtils.NON_BRANDED,
+                                    customerName = "",
+                                    unit = "pcs"
                                 )
-                                if (idx < catalogItemSuggestions.lastIndex) {
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-                                }
-                            }
-                        }
+                            )
+                            validationError = null
+                        },
+                        border = BorderStroke(1.dp, CyberPurple.copy(alpha = 0.65f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("add_daily_prod_non_branded_row_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Add,
+                            contentDescription = null,
+                            tint = CyberPurple,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Add Non Branded", color = CyberPurple, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-            }
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                OutlinedTextField(
-                    value = itemSize,
-                    onValueChange = { itemSize = it.take(40) },
-                    label = { Text("Size (optional)") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
                 OutlinedTextField(
                     value = dateKey,
                     onValueChange = { dateKey = it.take(10) },
@@ -5321,97 +6157,391 @@ fun DailyProductionEditorSheet(
                         }
                     },
                     modifier = Modifier
-                        .weight(1.25f)
+                        .fillMaxWidth()
                         .testTag("daily_prod_date_input")
                 )
-            }
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                OutlinedTextField(
-                    value = producedQtyText,
-                    onValueChange = { producedQtyText = it },
-                    label = { Text("Produced Qty *") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier
-                        .weight(1.2f)
-                        .testTag("daily_prod_qty_input")
+            } else {
+                Text(
+                    text = "Production Type *",
+                    style = MaterialTheme.typography.labelLarge
                 )
-                OutlinedTextField(
-                    value = unit,
-                    onValueChange = { unit = it.take(20) },
-                    label = { Text("Unit") },
-                    singleLine = true,
-                    modifier = Modifier.weight(0.8f)
-                )
-            }
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-            ) {
-                COMMON_UNITS.forEach { preset ->
-                    FilterChip(
-                        selected = unit.equals(preset, ignoreCase = true),
-                        onClick = { unit = preset },
-                        label = { Text(preset) }
-                    )
-                }
-            }
-
-            if (itemName.isNotBlank() && (existingDueBeforeThisEntry > 0.001 || parsedNewProduced > 0.0)) {
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = PrestigeGold.copy(alpha = 0.12f),
-                    border = BorderStroke(1.dp, PrestigeGold.copy(alpha = 0.55f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("daily_prod_carry_forward_banner")
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = if (isNonBranded) {
-                                "Non Branded Stock Pool Summary"
-                            } else {
-                                "Customer Due & Total Available Summary"
-                            },
-                            style = MaterialTheme.typography.labelLarge,
-                            color = PrestigeGold
+                    ItemCatalogUtils.BRAND_TYPES.forEach { option ->
+                        FilterChip(
+                            selected = brandType == option,
+                            onClick = { brandType = option },
+                            label = { Text(option) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("daily_prod_brand_${option.lowercase().replace(" ", "_")}")
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
+                    }
+                }
+
+                // ONLY Customer Name field in Daily Production customer section
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = customerName,
+                        onValueChange = { customerName = it.take(80) },
+                        label = {
                             Text(
-                                text = "Previous Due: ${DateKeyUtils.formatQty(existingDueBeforeThisEntry)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = JetBrainsMonoFamily,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                if (isNonBranded) {
+                                    "Customer Name (Optional for Non Branded)"
+                                } else {
+                                    "Customer Name *"
+                                }
                             )
-                            Text(
-                                text = "+ New: ${DateKeyUtils.formatQty(newEntryRemaining)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = JetBrainsMonoFamily,
-                                color = NeonCyan
-                            )
-                            Text(
-                                text = "Total: ${DateKeyUtils.formatQty(projectedTotalAvailable)} ${unit.ifBlank { "pcs" }}",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontFamily = JetBrainsMonoFamily,
-                                fontWeight = FontWeight.Bold,
-                                color = NeonEmerald
+                        },
+                        singleLine = true,
+                        trailingIcon = if (customerNameOptions.isNotEmpty()) {
+                            {
+                                IconButton(
+                                    onClick = { showCustomerNameDropdown = true },
+                                    modifier = Modifier.testTag("daily_prod_customer_dropdown_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ArrowDropDown,
+                                        contentDescription = "Choose customer name"
+                                    )
+                                }
+                            }
+                        } else null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("daily_prod_customer_input")
+                    )
+                    DropdownMenu(
+                        expanded = showCustomerNameDropdown,
+                        onDismissRequest = { showCustomerNameDropdown = false }
+                    ) {
+                        customerNameOptions.forEach { nameOpt ->
+                            DropdownMenuItem(
+                                text = { Text(nameOpt) },
+                                onClick = {
+                                    customerName = nameOpt
+                                    showCustomerNameDropdown = false
+                                }
                             )
                         }
                     }
                 }
+
+                OutlinedTextField(
+                    value = itemName,
+                    onValueChange = {
+                        val next = it.take(100)
+                        itemName = next
+                        if (suppressSuggestionsForName != next) {
+                            suppressSuggestionsForName = null
+                        }
+                        if (next.isNotBlank()) {
+                            showItemSuggestionsPicker = true
+                        }
+                    },
+                    label = { Text("Item Name *") },
+                    supportingText = if ((allRegularPrices.isNotEmpty() || savedItems.isNotEmpty() || customerItemSuggestions.isNotEmpty()) && itemName.isBlank()) {
+                        { Text("Tap or type to pick from Customer & $brandType saved items") }
+                    } else null,
+                    interactionSource = dailyItemInteraction,
+                    trailingIcon = if (allRegularPrices.isNotEmpty() || savedItems.isNotEmpty() || customerItemPresets.isNotEmpty()) {
+                        {
+                            IconButton(
+                                onClick = {
+                                    val nextOpen = !showItemSuggestionsPicker
+                                    showItemSuggestionsPicker = nextOpen
+                                    suppressSuggestionsForName = if (nextOpen) null else itemName
+                                },
+                                modifier = Modifier.testTag("daily_prod_item_picker_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.ArrowDropDown,
+                                    contentDescription = "Browse saved items"
+                                )
+                            }
+                        }
+                    } else null,
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("daily_prod_item_input")
+                )
+
+                val shouldShowDailySuggestions = showItemSuggestionsPicker ||
+                    (itemName.trim().isNotEmpty() &&
+                        itemName != suppressSuggestionsForName &&
+                        (customerItemSuggestions.isNotEmpty() || catalogItemSuggestions.isNotEmpty()))
+
+                if (shouldShowDailySuggestions) {
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isNonBranded) PrestigeGold.copy(alpha = 0.65f) else NeonCyan.copy(alpha = 0.65f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("daily_prod_item_suggestions_card")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 260.dp)
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Saved Items ($brandType)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (isNonBranded) PrestigeGold else NeonCyan,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = {
+                                        showItemSuggestionsPicker = false
+                                        suppressSuggestionsForName = itemName
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = "Close item suggestions",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+
+                            if (customerItemSuggestions.isNotEmpty()) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                Text(
+                                    text = "Saved for ${customerName.trim()} (${customerItemSuggestions.size})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                                customerItemSuggestions.forEachIndexed { idx, suggestion ->
+                                    CatalogSuggestionRow(
+                                        suggestion = suggestion,
+                                        accentColor = MaterialTheme.colorScheme.primary,
+                                        subtitlePrefix = "Customer Saved • ",
+                                        onClick = {
+                                            itemName = suggestion.itemName
+                                            if (suggestion.itemSize.isNotBlank()) itemSize = suggestion.itemSize
+                                            if (suggestion.brandType.isNotBlank()) {
+                                                brandType = ItemCatalogUtils.normalizeBrandType(suggestion.brandType)
+                                            }
+                                            if (suggestion.unit.isNotBlank()) unit = suggestion.unit
+                                            suppressSuggestionsForName = suggestion.itemName
+                                            showItemSuggestionsPicker = false
+                                        }
+                                    )
+                                    if (idx < customerItemSuggestions.lastIndex) {
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            Text(
+                                text = "Saved $brandType Items & Prices (${catalogItemSuggestions.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isNonBranded) PrestigeGold else NeonCyan,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                            if (catalogItemSuggestions.isEmpty()) {
+                                Text(
+                                    text = "No saved $brandType items matching.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            } else {
+                                catalogItemSuggestions.forEachIndexed { idx, suggestion ->
+                                    CatalogSuggestionRow(
+                                        suggestion = suggestion,
+                                        accentColor = if (isNonBranded) PrestigeGold else NeonCyan,
+                                        subtitlePrefix = if (suggestion.isFromRegularPrice) "Regular Price • " else "",
+                                        onClick = {
+                                            itemName = suggestion.itemName
+                                            if (suggestion.itemSize.isNotBlank()) itemSize = suggestion.itemSize
+                                            if (suggestion.brandType.isNotBlank()) {
+                                                brandType = ItemCatalogUtils.normalizeBrandType(suggestion.brandType)
+                                            }
+                                            if (suggestion.unit.isNotBlank()) unit = suggestion.unit
+                                            suppressSuggestionsForName = suggestion.itemName
+                                            showItemSuggestionsPicker = false
+                                        }
+                                    )
+                                    if (idx < catalogItemSuggestions.lastIndex) {
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedTextField(
+                        value = itemSize,
+                        onValueChange = { itemSize = it.take(40) },
+                        label = { Text("Size (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = dateKey,
+                        onValueChange = { dateKey = it.take(10) },
+                        label = { Text("Date (YYYY-MM-DD) *") },
+                        singleLine = true,
+                        trailingIcon = {
+                            IconButton(onClick = { showDatePicker = true }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.CalendarMonth,
+                                    contentDescription = "Pick daily production date"
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1.25f)
+                            .testTag("daily_prod_date_input")
+                    )
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedTextField(
+                        value = producedQtyText,
+                        onValueChange = { producedQtyText = it },
+                        label = { Text("Produced Qty *") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier
+                            .weight(1.2f)
+                            .testTag("daily_prod_qty_input")
+                    )
+                    OutlinedTextField(
+                        value = unit,
+                        onValueChange = { unit = it.take(20) },
+                        label = { Text("Unit") },
+                        singleLine = true,
+                        modifier = Modifier.weight(0.8f)
+                    )
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    COMMON_UNITS.forEach { preset ->
+                        FilterChip(
+                            selected = unit.equals(preset, ignoreCase = true),
+                            onClick = { unit = preset },
+                            label = { Text(preset) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
+                    }
+                }
+
+                if (itemName.isNotBlank() && (existingDueBeforeThisEntry > 0.001 || parsedNewProduced > 0.0)) {
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = PrestigeGold.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, PrestigeGold.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("daily_prod_carry_forward_banner")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = if (isNonBranded) {
+                                    "Non Branded Stock Pool Summary"
+                                } else {
+                                    "Customer Due & Total Available Summary"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                color = PrestigeGold
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Previous Due: ${DateKeyUtils.formatQty(existingDueBeforeThisEntry)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "+ New: ${DateKeyUtils.formatQty(newEntryRemaining)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    color = NeonCyan
+                                )
+                                Text(
+                                    text = "Total: ${DateKeyUtils.formatQty(projectedTotalAvailable)} ${unit.ifBlank { "pcs" }}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    color = NeonEmerald
+                                )
+                            }
+                        }
+                    }
+                }
+
+                RawMaterialLinksEditorSection(
+                    expectedNature = RawMaterialNature.UNCOUNTABLE,
+                    links = singleLinks,
+                    availableBalances = rawMaterialBalances,
+                    baseQty = parsedNewProduced,
+                    baseUnitLabel = unit.ifBlank { "pcs" },
+                    sectionTitle = "Link Uncountable Raw Materials (Auto OUT)",
+                    onAddLink = { bal ->
+                        val defaultName = bal?.materialName.orEmpty()
+                        val defaultUnit = bal?.unit?.ifBlank { "kg" } ?: "kg"
+                        singleLinks.add(
+                            DraftMaterialLinkRow(
+                                linkId = nextLinkRowId++,
+                                materialName = defaultName,
+                                materialUnit = defaultUnit,
+                                materialNature = RawMaterialNature.UNCOUNTABLE,
+                                qtyPerPieceText = "",
+                                inputUnit = RawMaterialUnitConverter.defaultInputUnit(
+                                    defaultUnit,
+                                    RawMaterialNature.UNCOUNTABLE
+                                )
+                            )
+                        )
+                    },
+                    onUpdateLink = { linkIdx, updated ->
+                        if (linkIdx in singleLinks.indices) singleLinks[linkIdx] = updated
+                    },
+                    onRemoveLink = { linkIdx ->
+                        if (linkIdx in singleLinks.indices) singleLinks.removeAt(linkIdx)
+                    }
+                )
             }
 
             Row(
@@ -5464,53 +6594,126 @@ fun DailyProductionEditorSheet(
                     .padding(top = 4.dp, bottom = 16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = onDismiss) {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
                     Text("Cancel")
                 }
                 Button(
                     enabled = !isSaving,
                     onClick = {
                         val normalizedDate = DateKeyUtils.normalizeDateKey(dateKey)
-                        val cleanCustomer = DailyProductionPoolCalculator.normalizeCustomerName(customerName)
-                        val cleanItem = ItemCatalogUtils.normalizeItemName(itemName)
-                        val qty = DateKeyUtils.parseNumber(producedQtyText)
-                        when {
-                            normalizedDate == null ->
-                                validationError = "Date must match YYYY-MM-DD."
-                            !isNonBranded && cleanCustomer.isEmpty() ->
-                                validationError = "Customer Name is required for Branded production."
-                            cleanItem.isEmpty() ->
-                                validationError = "Please enter an item name."
-                            qty == null || qty <= 0.0 || qty > 1_000_000.0 ->
-                                validationError = "Produced quantity must be greater than 0."
-                            existingLog != null && qty < existingLog.usedQty - 0.001 ->
-                                validationError = "Produced qty cannot be less than already used (${DateKeyUtils.formatQty(existingLog.usedQty)})."
-                            else -> {
-                                validationError = null
-                                onSave(
-                                    normalizedDate,
-                                    cleanCustomer,
-                                    cleanItem,
-                                    ItemCatalogUtils.normalizeItemSize(itemSize),
-                                    brandType,
-                                    qty,
-                                    unit.trim().ifBlank { "pcs" },
-                                    shiftOrLine,
-                                    supervisor,
-                                    notes
-                                )
+                        if (normalizedDate == null) {
+                            validationError = "Date must match YYYY-MM-DD."
+                            return@Button
+                        }
+                        val batchSaver = onSaveBatch
+                        if (existingLog == null && batchSaver != null) {
+                            if (draftRows.isEmpty()) {
+                                validationError = "Add at least 1 daily production item."
+                                return@Button
+                            }
+                            val parsedBatchItems = mutableListOf<DailyProductionBatchItemInput>()
+                            for (i in draftRows.indices) {
+                                val r = draftRows[i]
+                                val rowNonBranded = r.brandType == ItemCatalogUtils.NON_BRANDED
+                                val cleanCustomer = DailyProductionPoolCalculator.normalizeCustomerName(r.customerName)
+                                val cleanItem = ItemCatalogUtils.normalizeItemName(r.itemName)
+                                val qty = DateKeyUtils.parseNumber(r.producedQtyText)
+                                when {
+                                    !rowNonBranded && cleanCustomer.isEmpty() -> {
+                                        validationError = "Item #${i + 1}: Customer Name is required for Branded production."
+                                        return@Button
+                                    }
+                                    cleanItem.isEmpty() -> {
+                                        validationError = "Item #${i + 1}: Please enter an item name."
+                                        return@Button
+                                    }
+                                    qty == null || qty <= 0.0 || qty > 1_000_000.0 -> {
+                                        validationError = "Item #${i + 1}: Produced quantity must be greater than 0."
+                                        return@Button
+                                    }
+                                    else -> {
+                                        parsedBatchItems.add(
+                                            DailyProductionBatchItemInput(
+                                                customerName = cleanCustomer,
+                                                itemName = cleanItem,
+                                                itemSize = ItemCatalogUtils.normalizeItemSize(r.itemSize),
+                                                brandType = r.brandType,
+                                                producedQty = qty,
+                                                unit = r.unit.trim().ifBlank { "pcs" },
+                                                rawMaterialLinks = draftLinksToSpecs(
+                                                    links = r.materialLinks,
+                                                    baseQty = qty,
+                                                    expectedNature = RawMaterialNature.UNCOUNTABLE
+                                                )
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                            validationError = null
+                            batchSaver(
+                                normalizedDate,
+                                parsedBatchItems,
+                                shiftOrLine,
+                                supervisor,
+                                notes
+                            )
+                        } else {
+                            val cleanCustomer = DailyProductionPoolCalculator.normalizeCustomerName(customerName)
+                            val cleanItem = ItemCatalogUtils.normalizeItemName(itemName)
+                            val qty = DateKeyUtils.parseNumber(producedQtyText)
+                            when {
+                                !isNonBranded && cleanCustomer.isEmpty() ->
+                                    validationError = "Customer Name is required for Branded production."
+                                cleanItem.isEmpty() ->
+                                    validationError = "Please enter an item name."
+                                qty == null || qty <= 0.0 || qty > 1_000_000.0 ->
+                                    validationError = "Produced quantity must be greater than 0."
+                                existingLog != null && qty < existingLog.usedQty - 0.001 ->
+                                    validationError = "Produced qty cannot be less than already used (${DateKeyUtils.formatQty(existingLog.usedQty)})."
+                                else -> {
+                                    validationError = null
+                                    val specs = draftLinksToSpecs(
+                                        links = singleLinks,
+                                        baseQty = qty,
+                                        expectedNature = RawMaterialNature.UNCOUNTABLE
+                                    )
+                                    onSave(
+                                        normalizedDate,
+                                        cleanCustomer,
+                                        cleanItem,
+                                        ItemCatalogUtils.normalizeItemSize(itemSize),
+                                        brandType,
+                                        qty,
+                                        unit.trim().ifBlank { "pcs" },
+                                        shiftOrLine,
+                                        supervisor,
+                                        notes,
+                                        specs
+                                    )
+                                }
                             }
                         }
                     },
                     modifier = Modifier
                         .weight(1f)
+                        .heightIn(min = 48.dp)
                         .testTag("save_daily_production_button")
                 ) {
                     if (isSaving) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                         Spacer(modifier = Modifier.width(6.dp))
                     }
-                    Text(if (existingLog == null) "Save Daily Production" else "Update Entry")
+                    Text(
+                        when {
+                            existingLog != null -> "Update Entry"
+                            isMultiAddMode && draftRows.size > 1 -> "Save ${draftRows.size} Items"
+                            else -> "Save Daily Production"
+                        }
+                    )
                 }
             }
         }

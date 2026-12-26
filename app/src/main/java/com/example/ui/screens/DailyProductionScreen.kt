@@ -133,11 +133,13 @@ fun DailyProductionScreen(
     }
 
     val periodProduced = remember(logs) { logs.sumOf { it.producedQty } }
+    val periodBrandedProduced = remember(logs) { logs.filter { !it.isNonBranded }.sumOf { it.producedQty } }
+    val periodNonBrandedProduced = remember(logs) { logs.filter { it.isNonBranded }.sumOf { it.producedQty } }
     val periodUsed = remember(logs) { logs.sumOf { it.usedQty } }
     val totalPoolAvailable = remember(allPools) { allPools.sumOf { it.totalAvailableQty } }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Summary Strip
+        // Summary Strip (Separate Daily Production Ledger)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -163,6 +165,31 @@ fun DailyProductionScreen(
                 modifier = Modifier.weight(1f)
             )
         }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            DailyProdMetricPill(
+                label = "Branded (${logs.count { !it.isNonBranded }})",
+                value = DateKeyUtils.formatQty(periodBrandedProduced),
+                accent = NeonCyan,
+                modifier = Modifier.weight(1f)
+            )
+            DailyProdMetricPill(
+                label = "Non Branded (${logs.count { it.isNonBranded }})",
+                value = DateKeyUtils.formatQty(periodNonBrandedProduced),
+                accent = CyberPurple,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Text(
+            text = "Separate Daily Production Hishab • Does not affect Product/Order totals",
+            style = MaterialTheme.typography.labelSmall,
+            color = TextNebulaMuted,
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp)
+        )
 
         if (logs.isNotEmpty() || availablePools.isNotEmpty()) {
             Button(
@@ -774,6 +801,26 @@ private fun DailyProductionLogCard(
                             )
                         }
                     }
+                }
+            }
+
+            if (log.rawMaterialLinks.isNotEmpty()) {
+                val deductionSummary = log.rawMaterialLinks.joinToString(" • ") { link ->
+                    "${link.materialName}: -${DateKeyUtils.formatQty(link.deductedQty)} ${link.materialUnit}"
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = NeonCyan.copy(alpha = 0.08f),
+                    border = BorderStroke(0.8.dp, NeonCyan.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Raw Mat Auto OUT (Uncountable): $deductionSummary",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = JetBrainsMonoFamily,
+                        color = NeonCyan,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                    )
                 }
             }
 

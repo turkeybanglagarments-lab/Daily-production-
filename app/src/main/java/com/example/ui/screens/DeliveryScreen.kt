@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Payments
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Phone
+import androidx.compose.material.icons.outlined.Receipt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -62,17 +63,23 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.outlined.AccountBalance
 import com.example.data.model.CustomerOrder
 import com.example.data.model.DateKeyUtils
 import com.example.data.model.DeliveryMedia
+import com.example.data.model.DeliveryPaymentTerm
 import com.example.data.model.DeliveryRecord
 import com.example.data.model.DeliveryStatus
 import com.example.data.model.OrderStatus
+import com.example.data.model.PaymentChannels
 import com.example.ui.components.EmptyLedgerCard
 import com.example.ui.components.GlassNeonCard
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.deliveryStatusColors
 import com.example.ui.theme.CosmicNavySurface
+import com.example.ui.theme.CyberPurple
 import com.example.ui.theme.GlassNavyElevated
 import com.example.ui.theme.GlassNavySurface
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -92,6 +99,7 @@ fun DeliveryScreen(
     showDateBadge: Boolean,
     onGoToProduction: () -> Unit,
     onEditDelivery: (DeliveryRecord) -> Unit,
+    onCollectDeliveryPayment: (DeliveryRecord) -> Unit = {},
     onUpdateStatus: (DeliveryRecord, DeliveryStatus) -> Unit,
     onMarkConditionReceived: (
         delivery: DeliveryRecord,
@@ -104,6 +112,7 @@ fun DeliveryScreen(
 ) {
     var statusFilter by remember { mutableStateOf<DeliveryStatus?>(null) }
     var filterNeedsDetails by remember { mutableStateOf(false) }
+    var filterDueOnly by remember { mutableStateOf(false) }
     var deliveryPendingDelete by remember { mutableStateOf<DeliveryRecord?>(null) }
     var deliveryPendingConditionReceipt by remember { mutableStateOf<DeliveryRecord?>(null) }
 
@@ -115,12 +124,16 @@ fun DeliveryScreen(
     }
 
     val needsDetailsCount = remember(deliveries) { deliveries.count(::needsFullDetails) }
+    val dueDeliveriesCount = remember(deliveries) {
+        deliveries.count { it.hasRemainingDue || it.codAmount > 0.009 }
+    }
 
-    val filtered = remember(deliveries, statusFilter, filterNeedsDetails) {
+    val filtered = remember(deliveries, statusFilter, filterNeedsDetails, filterDueOnly) {
         deliveries.filter { d ->
             val statusOk = statusFilter == null || d.deliveryStatus == statusFilter
             val detailsOk = !filterNeedsDetails || needsFullDetails(d)
-            statusOk && detailsOk
+            val dueOk = !filterDueOnly || (d.hasRemainingDue || d.codAmount > 0.009)
+            statusOk && detailsOk && dueOk
         }
     }
 
@@ -136,13 +149,21 @@ fun DeliveryScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             DelivFilterChip(
-                selected = statusFilter == null && !filterNeedsDetails,
+                selected = statusFilter == null && !filterNeedsDetails && !filterDueOnly,
                 onClick = {
                     statusFilter = null
                     filterNeedsDetails = false
+                    filterDueOnly = false
                 },
                 label = "All (${deliveries.size})"
             )
+            if (dueDeliveriesCount > 0) {
+                DelivFilterChip(
+                    selected = filterDueOnly,
+                    onClick = { filterDueOnly = !filterDueOnly },
+                    label = "Due Deliveries ($dueDeliveriesCount)"
+                )
+            }
             if (needsDetailsCount > 0) {
                 DelivFilterChip(
                     selected = filterNeedsDetails,
@@ -219,6 +240,7 @@ fun DeliveryScreen(
                         delivery = delivery,
                         showDateBadge = showDateBadge,
                         onEdit = { onEditDelivery(delivery) },
+                        onCollectPayment = { onCollectDeliveryPayment(delivery) },
                         onUpdateStatus = { newStatus -> onUpdateStatus(delivery, newStatus) },
                         onMarkConditionReceivedClick = { deliveryPendingConditionReceipt = delivery },
                         onDeleteRequest = { deliveryPendingDelete = delivery }
@@ -293,11 +315,13 @@ private fun DelivFilterChip(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DeliveryRecordCard(
     delivery: DeliveryRecord,
     showDateBadge: Boolean,
     onEdit: () -> Unit,
+    onCollectPayment: () -> Unit,
     onUpdateStatus: (DeliveryStatus) -> Unit,
     onMarkConditionReceivedClick: () -> Unit,
     onDeleteRequest: () -> Unit
@@ -444,7 +468,7 @@ private fun DeliveryRecordCard(
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (delivery.effectiveDeliveryAmount > 0.0 || delivery.codAmount > 0.0) {
+                    if (delivery.effectiveDeliveryAmount > 0.0 || delivery.codAmount > 0.0 || delivery.effectiveDueAmount > 0.0) {
                         Spacer(modifier = Modifier.width(8.dp))
                         Column(horizontalAlignment = Alignment.End) {
                             Text(
@@ -454,7 +478,25 @@ private fun DeliveryRecordCard(
                                 fontWeight = FontWeight.Bold,
                                 color = PrestigeGold
                             )
-                            if (delivery.codAmount > 0.0 && delivery.codAmount != delivery.effectiveDeliveryAmount) {
+                            if (delivery.isDeferredDueOrPartial || delivery.effectivePaidAmount > 0.0 || delivery.effectiveDueAmount > 0.0) {
+                                if (delivery.effectivePaidAmount > 0.0) {
+                                    Text(
+                                        text = "Paid ${DateKeyUtils.formatCurrency(delivery.effectivePaidAmount)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = NeonEmerald
+                                    )
+                                }
+                                if (delivery.effectiveDueAmount > 0.009) {
+                                    Text(
+                                        text = "Due ${DateKeyUtils.formatCurrency(delivery.effectiveDueAmount)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        color = NeonRose
+                                    )
+                                }
+                            } else if (delivery.codAmount > 0.0 && delivery.codAmount != delivery.effectiveDeliveryAmount) {
                                 Text(
                                     text = "COD ${DateKeyUtils.formatCurrency(delivery.codAmount)}",
                                     style = MaterialTheme.typography.labelSmall,
@@ -463,6 +505,136 @@ private fun DeliveryRecordCard(
                                 )
                             }
                         }
+                    }
+                }
+            }
+
+            // Payment Term & Channel Summary Strip + Collect Due CTA
+            val term = delivery.paymentTermType
+            val collectibleAmt = maxOf(delivery.effectiveDueAmount, delivery.codAmount).coerceAtLeast(0.0)
+            if (term != DeliveryPaymentTerm.COD || delivery.lastPaymentMethod.isNotBlank() || delivery.hasRemainingDue || delivery.codAmount > 0.009) {
+                val termColor = when (term) {
+                    DeliveryPaymentTerm.PAID -> NeonEmerald
+                    DeliveryPaymentTerm.DUE -> NeonRose
+                    DeliveryPaymentTerm.PARTIAL -> PrestigeGold
+                    DeliveryPaymentTerm.COD -> NeonCyan
+                }
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = termColor.copy(alpha = 0.1f),
+                    border = BorderStroke(0.8.dp, termColor.copy(alpha = 0.42f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            StatusBadge(
+                                label = when (term) {
+                                    DeliveryPaymentTerm.DUE -> "Due (Baki)"
+                                    DeliveryPaymentTerm.PARTIAL -> "Partial Due"
+                                    DeliveryPaymentTerm.PAID -> "Paid"
+                                    DeliveryPaymentTerm.COD -> "COD"
+                                },
+                                bgColor = termColor.copy(alpha = 0.22f),
+                                fgColor = termColor
+                            )
+                            if (delivery.lastPaymentMethod.isNotBlank()) {
+                                val channelGroup = PaymentChannels.channelGroup(delivery.lastPaymentMethod)
+                                StatusBadge(
+                                    label = "${delivery.lastPaymentMethod} ($channelGroup)",
+                                    bgColor = CyberPurple.copy(alpha = 0.2f),
+                                    fgColor = NeonCyan
+                                )
+                            }
+                            if (delivery.lastPaidDate.isNotBlank()) {
+                                StatusBadge(
+                                    label = "Last ${delivery.lastPaidDate}",
+                                    bgColor = GlassNavyElevated,
+                                    fgColor = TextIcePrimary
+                                )
+                            }
+                        }
+
+                        if (delivery.paymentHistory.isNotEmpty()) {
+                            val latest = delivery.paymentHistory.last()
+                            val collectorSuffix = if (latest.collectedBy.isNotBlank()) " • ${latest.collectedBy}" else ""
+                            Text(
+                                text = "Latest: +${DateKeyUtils.formatCurrency(latest.amount)} via ${latest.paymentMethod} (${latest.paidDate})$collectorSuffix",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextNebulaMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (delivery.hasRemainingDue || delivery.codAmount > 0.009) {
+                            FilledTonalButton(
+                                onClick = onCollectPayment,
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = NeonEmerald.copy(alpha = 0.22f),
+                                    contentColor = NeonEmerald
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("collect_deliv_due_btn_${delivery.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.AccountBalance,
+                                    contentDescription = "Collect delivery payment",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Collect ${DateKeyUtils.formatCurrency(collectibleAmt)} (Cash / Bank / Mobile)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (delivery.companyChallanNo.isNotBlank()) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = NeonCyan.copy(alpha = 0.11f),
+                    border = BorderStroke(0.8.dp, NeonCyan.copy(alpha = 0.4f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("delivery_company_challan_badge_${delivery.id}")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Receipt,
+                            contentDescription = null,
+                            tint = NeonCyan,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "Company Challan No: ${delivery.companyChallanNo}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontFamily = JetBrainsMonoFamily,
+                            color = TextIcePrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -582,7 +754,7 @@ private fun DeliveryRecordCard(
                         text = if (delivery.mediaType == DeliveryMedia.COURIER || delivery.conditionEnabled) {
                             "Add Full Details (Courier, Branch, Challan & Charge)"
                         } else {
-                            "Add Full Details (Rider, Vehicle & Charge)"
+                            "Add Full Details (Rider, Vehicle, Challan & Charge)"
                         },
                         style = MaterialTheme.typography.labelMedium,
                         maxLines = 1,

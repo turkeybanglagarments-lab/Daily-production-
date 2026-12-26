@@ -622,6 +622,7 @@ object ReportDataBuilder {
                         add(d.courierName.ifBlank { if (d.mediaType == DeliveryMedia.RIDER) "Rider" else "Courier" })
                         d.courierBranch.trim().takeIf { it.isNotBlank() }?.let { add("Branch: $it") }
                         d.courierSlipNo.trim().takeIf { it.isNotBlank() }?.let { add("Challan/Inv: $it") }
+                        d.companyChallanNo.trim().takeIf { it.isNotBlank() }?.let { add("Co. Challan: $it") }
                         if (d.deliveryFee > 0.0) {
                             add("Fee: ${DateKeyUtils.formatCurrency(d.deliveryFee)} (${d.chargePayer.shortLabel})")
                         }
@@ -635,9 +636,12 @@ object ReportDataBuilder {
                             }
                             add("Cond: ${DateKeyUtils.formatCurrency(condAmt)} [$condState]")
                         }
-                    } else if (includeMediaForSingle && sorted.size == 1) {
-                        val drv = d.driverName.ifBlank { "Rider" }
-                        add(if (d.vehicleNote.isNotBlank()) "$drv (${d.vehicleNote})" else drv)
+                    } else {
+                        if (includeMediaForSingle && sorted.size == 1) {
+                            val drv = d.driverName.ifBlank { "Rider" }
+                            add(if (d.vehicleNote.isNotBlank()) "$drv (${d.vehicleNote})" else drv)
+                        }
+                        d.companyChallanNo.trim().takeIf { it.isNotBlank() }?.let { add("Co. Challan: $it") }
                     }
                 }.joinToString(" • ")
                 if (stepMeta.isNotBlank()) {
@@ -652,6 +656,7 @@ object ReportDataBuilder {
         return d.courierName.lowercase().contains(query) ||
             d.courierBranch.lowercase().contains(query) ||
             d.courierSlipNo.lowercase().contains(query) ||
+            d.companyChallanNo.lowercase().contains(query) ||
             d.driverName.lowercase().contains(query) ||
             d.conditionReceivedDate.lowercase().contains(query) ||
             (d.conditionEnabled && "condition".contains(query)) ||

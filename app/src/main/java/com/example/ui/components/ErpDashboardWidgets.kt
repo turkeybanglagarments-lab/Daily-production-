@@ -26,6 +26,8 @@ import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AddCircleOutline
+import androidx.compose.material.icons.outlined.ArrowDownward
+import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -38,6 +40,7 @@ import androidx.compose.material.icons.outlined.Payments
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Percent
 import androidx.compose.material.icons.outlined.TrendingUp
+import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -76,6 +79,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.CollectionMetricsSummary
 import com.example.data.model.DailyExpense
+import com.example.data.model.DailyProductionLedgerCalculator
+import com.example.data.model.DailyProductionLedgerSummary
 import com.example.data.model.DashboardCollectionCalculator
 import com.example.data.model.DashboardProfitCalculator
 import com.example.data.model.DateKeyUtils
@@ -121,6 +126,8 @@ data class ErpEnterpriseMetrics(
     val activeDeliveriesCount: Int,
     val deliveredCount: Int,
     val pendingCodAmount: Double,
+    val deferredDeliveryDueAmount: Double,
+    val dueDeliveriesCount: Int,
     val conditionTotalAmount: Double,
     val totalCourierCharge: Double,
     val companyCourierCharge: Double,
@@ -137,7 +144,8 @@ data class ErpEnterpriseMetrics(
     val totalItemsProducedQty: Double,
     val totalItemsDeliveredQty: Double,
     val collectionMetrics: CollectionMetricsSummary,
-    val profitMetrics: ProfitMetricsSummary
+    val profitMetrics: ProfitMetricsSummary,
+    val dailyProductionSummary: DailyProductionLedgerSummary
 ) {
     companion object {
         fun fromDashboard(dashboard: DailyOpsDashboardUi): ErpEnterpriseMetrics {
@@ -188,6 +196,12 @@ data class ErpEnterpriseMetrics(
                 profitSettings = dashboard.profitSettings
             )
 
+            val dailyProductionSummary = DailyProductionLedgerCalculator.compute(
+                periodLogs = dashboard.dailyProductions,
+                allLogs = dashboard.allDailyProductions,
+                pools = dashboard.dailyProductionPools
+            )
+
             return ErpEnterpriseMetrics(
                 allOrdersCount = orders.size,
                 activeOrdersCount = orders.count {
@@ -211,6 +225,8 @@ data class ErpEnterpriseMetrics(
                 activeDeliveriesCount = openDelivs.size,
                 deliveredCount = delivs.count { it.deliveryStatus == DeliveryStatus.DELIVERED },
                 pendingCodAmount = openDelivs.sumOf { it.codAmount },
+                deferredDeliveryDueAmount = delivs.sumOf { it.effectiveDueAmount },
+                dueDeliveriesCount = delivs.count { it.hasRemainingDue },
                 conditionTotalAmount = delivs.filter { it.conditionEnabled }.sumOf { it.conditionAmount },
                 totalCourierCharge = totalCourierCost,
                 companyCourierCharge = companyCourierCost,
@@ -227,7 +243,8 @@ data class ErpEnterpriseMetrics(
                 totalItemsProducedQty = itemOptions.sumOf { it.totalProducedQty },
                 totalItemsDeliveredQty = itemOptions.sumOf { it.totalDeliveredQty },
                 collectionMetrics = collectionMetrics,
-                profitMetrics = profitMetrics
+                profitMetrics = profitMetrics,
+                dailyProductionSummary = dailyProductionSummary
             )
         }
     }
@@ -238,6 +255,7 @@ fun ErpCollectedAmountCard(
     metrics: ErpEnterpriseMetrics,
     dashboard: DailyOpsDashboardUi,
     onOpenDueList: () -> Unit,
+    onOpenBankMobile: () -> Unit = {},
     onOpenOrderById: (String) -> Unit
 ) {
     val cm = metrics.collectionMetrics
@@ -311,14 +329,20 @@ fun ErpCollectedAmountCard(
                         horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Text(
-                            text = if (metrics.dueOrdersCount > 0) "Collect Due (${metrics.dueOrdersCount})" else "All Settled",
+                            text = when {
+                                metrics.dueOrdersCount > 0 && metrics.dueDeliveriesCount > 0 ->
+                                    "Collect Due (${metrics.dueOrdersCount} ord, ${metrics.dueDeliveriesCount} del)"
+                                metrics.dueOrdersCount > 0 -> "Collect Due (${metrics.dueOrdersCount})"
+                                metrics.dueDeliveriesCount > 0 -> "Deliv Due (${metrics.dueDeliveriesCount})"
+                                else -> "All Settled"
+                            },
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (metrics.dueOrdersCount > 0) PrestigeGold else NeonCyan
+                            color = if (metrics.dueOrdersCount > 0 || metrics.dueDeliveriesCount > 0) PrestigeGold else NeonCyan
                         )
                         Icon(
                             imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
                             contentDescription = "Open Due List",
-                            tint = if (metrics.dueOrdersCount > 0) PrestigeGold else NeonCyan,
+                            tint = if (metrics.dueOrdersCount > 0 || metrics.dueDeliveriesCount > 0) PrestigeGold else NeonCyan,
                             modifier = Modifier.size(13.dp)
                         )
                     }
@@ -353,6 +377,55 @@ fun ErpCollectedAmountCard(
                         .weight(1f)
                         .testTag("erp_collected_due_chip")
                 )
+            }
+
+            val bmStmt = dashboard.bankMobileStatementSummary
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = NeonBlue.copy(alpha = 0.1f),
+                border = BorderStroke(0.9.dp, NeonCyan.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .heightIn(min = 48.dp)
+                    .clickable(onClick = onOpenBankMobile)
+                    .testTag("dashboard_bank_mobile_statement_strip")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Bank ${DateKeyUtils.formatCurrency(bmStmt.totalBankCredit)} • Mobile ${DateKeyUtils.formatCurrency(bmStmt.totalMobileCredit)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = JetBrainsMonoFamily,
+                        color = NeonCyan,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = "Statement (${bmStmt.totalTxCount})",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = PrestigeGold
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
+                            contentDescription = "Open Bank and Mobile Banking Statement",
+                            tint = PrestigeGold,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                }
             }
 
             if (cm.recentCollections.isNotEmpty()) {
@@ -822,7 +895,7 @@ fun ErpExecutiveKpiGrid(
                 modifier = Modifier.weight(1f)
             )
             ErpKpiTile(
-                title = "Production Output",
+                title = "Order Prod Output",
                 value = "${DateKeyUtils.formatQty(metrics.allProducedQty)} / ${DateKeyUtils.formatQty(metrics.allTargetQty)}",
                 subtitle = "${metrics.productionPercent}% done • ${metrics.pendingBatchesCount} active",
                 icon = Icons.Outlined.Factory,
@@ -840,13 +913,16 @@ fun ErpExecutiveKpiGrid(
             ErpKpiTile(
                 title = "Logistics & Courier",
                 value = "${metrics.deliveredCount} / ${metrics.allDeliveriesCount}",
-                subtitle = if (metrics.totalCourierCharge > 0.0) {
-                    "Fee ${DateKeyUtils.formatCurrency(metrics.totalCourierCharge)} (Own ${DateKeyUtils.formatCurrency(metrics.companyCourierCharge)})"
-                } else {
-                    "COD ${DateKeyUtils.formatCurrency(metrics.pendingCodAmount)} • R:${metrics.riderCount} C:${metrics.courierCount}"
+                subtitle = when {
+                    metrics.deferredDeliveryDueAmount > 0.01 ->
+                        "Deliv Due ${DateKeyUtils.formatCurrency(metrics.deferredDeliveryDueAmount)} • ${metrics.dueDeliveriesCount} due"
+                    metrics.totalCourierCharge > 0.0 ->
+                        "Fee ${DateKeyUtils.formatCurrency(metrics.totalCourierCharge)} (Own ${DateKeyUtils.formatCurrency(metrics.companyCourierCharge)})"
+                    else ->
+                        "COD ${DateKeyUtils.formatCurrency(metrics.pendingCodAmount)} • R:${metrics.riderCount} C:${metrics.courierCount}"
                 },
                 icon = Icons.Outlined.LocalShipping,
-                accent = NeonBlue,
+                accent = if (metrics.deferredDeliveryDueAmount > 0.01) PrestigeGold else NeonBlue,
                 onClick = onNavigateDelivery,
                 modifier = Modifier.weight(1f)
             )
@@ -895,13 +971,13 @@ fun ErpExecutiveKpiGrid(
                         )
                         Column {
                             Text(
-                                text = "Total Items",
+                                text = "Total Items (Product Section)",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = TextIcePrimary
                             )
                             Text(
-                                text = "${metrics.trackedItemsCount} tracked item(s) • Tap for item details",
+                                text = "${metrics.trackedItemsCount} product item(s) • Separate from Daily Prod",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextNebulaMuted,
                                 maxLines = 1,
@@ -951,6 +1027,659 @@ fun ErpExecutiveKpiGrid(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+fun ErpDailyProductionDashboardCard(
+    metrics: ErpEnterpriseMetrics,
+    dashboard: DailyOpsDashboardUi,
+    onAddDailyProductionClick: () -> Unit,
+    onNavigateDailyProduction: () -> Unit
+) {
+    val dp = metrics.dailyProductionSummary
+    val periodLabel = if (dashboard.showAllDates) {
+        "All Dates (${dp.allTimeEntriesCount} entries)"
+    } else {
+        "${DateKeyUtils.formatDisplay(dashboard.selectedDateKey)} (${dp.periodEntriesCount} entries)"
+    }
+
+    GlassNeonCard(
+        cornerRadius = 20.dp,
+        borderStart = NeonCyan.copy(alpha = 0.78f),
+        borderEnd = CyberPurple.copy(alpha = 0.72f),
+        onClick = onNavigateDailyProduction,
+        contentPadding = PaddingValues(15.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("erp_daily_production_dashboard_card")
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Factory,
+                        contentDescription = null,
+                        tint = NeonCyan,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Daily Production",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = TextIcePrimary
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(100.dp),
+                                color = PrestigeGold.copy(alpha = 0.16f),
+                                border = BorderStroke(0.9.dp, PrestigeGold.copy(alpha = 0.55f))
+                            ) {
+                                Text(
+                                    text = "Separate Hishab",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = PrestigeGold,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = periodLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextNebulaMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                FilledTonalButton(
+                    onClick = onAddDailyProductionClick,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = NeonEmerald.copy(alpha = 0.22f),
+                        contentColor = NeonEmerald
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("dashboard_add_daily_prod_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Add", fontWeight = FontWeight.Bold)
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DailyProdDashboardStatTile(
+                    label = if (dashboard.showAllDates) "Produced" else "Today Prod",
+                    value = DateKeyUtils.formatQty(dp.periodProducedQty),
+                    subValue = "${dp.periodEntriesCount} item(s)",
+                    accent = NeonCyan,
+                    modifier = Modifier.weight(1f)
+                )
+                DailyProdDashboardStatTile(
+                    label = "Branded",
+                    value = DateKeyUtils.formatQty(dp.periodBrandedProducedQty),
+                    subValue = "All ${DateKeyUtils.formatQty(dp.allTimeBrandedProducedQty)}",
+                    accent = NeonEmerald,
+                    modifier = Modifier.weight(1f)
+                )
+                DailyProdDashboardStatTile(
+                    label = "Non Branded",
+                    value = DateKeyUtils.formatQty(dp.periodNonBrandedProducedQty),
+                    subValue = "All ${DateKeyUtils.formatQty(dp.allTimeNonBrandedProducedQty)}",
+                    accent = CyberPurple,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "All-Time Prod: ${DateKeyUtils.formatQty(dp.allTimeProducedQty)} • Used: ${DateKeyUtils.formatQty(dp.allTimeUsedQty)} • Due Stock: ${DateKeyUtils.formatQty(dp.allTimeRemainingQty)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = JetBrainsMonoFamily,
+                    color = PrestigeGold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = "Open",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = NeonCyan
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
+                        contentDescription = "Open Daily Production",
+                        tint = NeonCyan,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ErpRawMaterialDashboardCard(
+    dashboard: DailyOpsDashboardUi,
+    onAddRawMaterialInClick: () -> Unit,
+    onAddRawMaterialOutClick: () -> Unit,
+    onNavigateRawMaterial: () -> Unit
+) {
+    val rm = dashboard.rawMaterialSummary
+    val periodLabel = if (dashboard.showAllDates) {
+        "All Dates (${rm.allTimeEntriesCountText(dashboard.allRawMaterialEntries.size)} entries)"
+    } else {
+        "${DateKeyUtils.formatDisplay(dashboard.selectedDateKey)} (${rm.periodEntriesCount} entries)"
+    }
+
+    GlassNeonCard(
+        cornerRadius = 20.dp,
+        borderStart = PrestigeGold.copy(alpha = 0.78f),
+        borderEnd = NeonEmerald.copy(alpha = 0.68f),
+        onClick = onNavigateRawMaterial,
+        contentPadding = PaddingValues(15.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("erp_raw_material_dashboard_card")
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Inventory2,
+                        contentDescription = null,
+                        tint = PrestigeGold,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Raw Material Store",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = TextIcePrimary
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(100.dp),
+                                color = NeonEmerald.copy(alpha = 0.16f),
+                                border = BorderStroke(0.9.dp, NeonEmerald.copy(alpha = 0.52f))
+                            ) {
+                                Text(
+                                    text = "${rm.totalMaterialsCount} Items",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    color = NeonEmerald,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = periodLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextNebulaMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilledTonalButton(
+                        onClick = onAddRawMaterialInClick,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = NeonEmerald.copy(alpha = 0.22f),
+                            contentColor = NeonEmerald
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("dashboard_add_raw_in_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ArrowDownward,
+                            contentDescription = "Add raw material IN",
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text("IN", fontWeight = FontWeight.Bold)
+                    }
+                    FilledTonalButton(
+                        onClick = onAddRawMaterialOutClick,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = NeonRose.copy(alpha = 0.22f),
+                            contentColor = NeonRose
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("dashboard_add_raw_out_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ArrowUpward,
+                            contentDescription = "Issue raw material OUT",
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text("OUT", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DailyProdDashboardStatTile(
+                    label = "Stock Balance",
+                    value = DateKeyUtils.formatQty(rm.allTimeBalanceQty),
+                    subValue = "Val ${DateKeyUtils.formatCurrency(rm.allTimeStockValue)}",
+                    accent = if (rm.allTimeBalanceQty > 0.001) NeonCyan else PrestigeGold,
+                    modifier = Modifier.weight(1f)
+                )
+                DailyProdDashboardStatTile(
+                    label = if (dashboard.showAllDates) "Total IN" else "Period IN",
+                    value = "+${DateKeyUtils.formatQty(rm.periodInQty)}",
+                    subValue = "Bought ${DateKeyUtils.formatCurrency(rm.periodPurchaseCost)}",
+                    accent = NeonEmerald,
+                    modifier = Modifier.weight(1f)
+                )
+                DailyProdDashboardStatTile(
+                    label = if (dashboard.showAllDates) "Total OUT" else "Period OUT",
+                    value = "-${DateKeyUtils.formatQty(rm.periodOutQty)}",
+                    subValue = "All OUT ${DateKeyUtils.formatQty(rm.allTimeOutQty)}",
+                    accent = NeonRose,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            if (rm.warningBalances.isNotEmpty()) {
+                val outCount = rm.warningBalances.count { it.isOutOfStock }
+                val warnColor = if (outCount > 0) NeonRose else PrestigeGold
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = warnColor.copy(alpha = 0.13f),
+                    border = BorderStroke(1.dp, warnColor.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dashboard_raw_material_warning_strip")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.WarningAmber,
+                                contentDescription = "Raw material low stock alert",
+                                tint = warnColor,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Stock Warning (${rm.warningBalances.size}): ${rm.warningBalances.joinToString(", ") { "${it.materialName} (${DateKeyUtils.formatQty(it.balanceQty)} ${it.unit})" }}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = warnColor,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (rm.balances.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    rm.balances.take(4).forEach { bal ->
+                        val balAccent = when {
+                            bal.isOutOfStock -> NeonRose
+                            bal.isLowStock || bal.supplierDueAmount > 0.01 -> PrestigeGold
+                            else -> NeonCyan
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = DeepNavyBg.copy(alpha = 0.68f),
+                            border = BorderStroke(0.8.dp, balAccent.copy(alpha = 0.45f))
+                        ) {
+                            Text(
+                                text = "${bal.materialName}: ${DateKeyUtils.formatQty(bal.balanceQty)} ${bal.unit}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFamily,
+                                color = balAccent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Bought: ${DateKeyUtils.formatCurrency(rm.allTimePurchaseCost)} • Paid: ${DateKeyUtils.formatCurrency(rm.allTimePaidAmount)} • Due: ${DateKeyUtils.formatCurrency(rm.allTimeSupplierDue)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = JetBrainsMonoFamily,
+                    color = if (rm.allTimeSupplierDue > 0.01) PrestigeGold else NeonEmerald,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = "Open",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = PrestigeGold
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
+                        contentDescription = "Open Raw Material ledger",
+                        tint = PrestigeGold,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun com.example.data.model.RawMaterialLedgerSummary.allTimeEntriesCountText(allSize: Int): Int =
+    if (allSize > 0) allSize else balances.sumOf { it.entriesCount }
+
+@Composable
+fun ErpQcDashboardCard(
+    dashboard: DailyOpsDashboardUi,
+    onAddQcClick: () -> Unit,
+    onNavigateQc: () -> Unit
+) {
+    val qc = dashboard.qcSummary
+    val periodLabel = if (dashboard.showAllDates) {
+        "All Dates (${qc.allTimeEntriesCount} entries)"
+    } else {
+        "${DateKeyUtils.formatDisplay(dashboard.selectedDateKey)} (${qc.periodEntriesCount} entries)"
+    }
+
+    GlassNeonCard(
+        cornerRadius = 20.dp,
+        borderStart = NeonEmerald.copy(alpha = 0.78f),
+        borderEnd = NeonCyan.copy(alpha = 0.72f),
+        onClick = onNavigateQc,
+        contentPadding = PaddingValues(15.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("erp_qc_dashboard_card")
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Verified,
+                        contentDescription = null,
+                        tint = NeonEmerald,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "QC & Pack Ready",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = TextIcePrimary
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(100.dp),
+                                color = NeonCyan.copy(alpha = 0.16f),
+                                border = BorderStroke(0.9.dp, NeonCyan.copy(alpha = 0.52f))
+                            ) {
+                                Text(
+                                    text = "${qc.readyItemsCount} Ready Items",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    color = NeonCyan,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = periodLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextNebulaMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                FilledTonalButton(
+                    onClick = onAddQcClick,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = NeonEmerald.copy(alpha = 0.22f),
+                        contentColor = NeonEmerald
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("dashboard_add_qc_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = "Log daily QC and Pack",
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Log QC", fontWeight = FontWeight.Bold)
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DailyProdDashboardStatTile(
+                    label = if (dashboard.showAllDates) "QC Passed" else "Daily QC",
+                    value = DateKeyUtils.formatQty(qc.periodQcPassedQty),
+                    subValue = "All ${DateKeyUtils.formatQty(qc.allTimeQcPassedQty)}",
+                    accent = NeonCyan,
+                    modifier = Modifier.weight(1f)
+                )
+                DailyProdDashboardStatTile(
+                    label = if (dashboard.showAllDates) "Packed" else "Daily Pack",
+                    value = DateKeyUtils.formatQty(qc.periodPackedQty),
+                    subValue = "Rej ${DateKeyUtils.formatQty(qc.periodRejectedQty)}",
+                    accent = NeonEmerald,
+                    modifier = Modifier.weight(1f)
+                )
+                DailyProdDashboardStatTile(
+                    label = "Total Ready",
+                    value = DateKeyUtils.formatQty(qc.allTimeReadyAvailableQty),
+                    subValue = "Pend Pack ${DateKeyUtils.formatQty(qc.allTimePendingPackQty)}",
+                    accent = PrestigeGold,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            if (qc.itemSummaries.isNotEmpty()) {
+                HorizontalDivider(color = GlassNavyElevated.copy(alpha = 0.7f))
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Item-Wise QC & Packed Ready Stock",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = NeonCyan
+                    )
+                    qc.itemSummaries.take(4).forEach { item ->
+                        val sizePart = if (item.itemSize.isNotBlank()) " (${item.itemSize})" else ""
+                        val ownerPart = if (item.isNonBranded) "Non Branded" else item.customerName
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${item.itemName}$sizePart • $ownerPart",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextIcePrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Ready ${DateKeyUtils.formatQty(item.readyAvailableQty)} ${item.unit}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = if (item.readyAvailableQty > 0.001) NeonEmerald else TextNebulaMuted
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "All-Time QC: ${DateKeyUtils.formatQty(qc.allTimeQcPassedQty)} • Packed: ${DateKeyUtils.formatQty(qc.allTimePackedQty)} • Out: ${DateKeyUtils.formatQty(qc.allTimeDispatchedQty)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = JetBrainsMonoFamily,
+                    color = PrestigeGold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = "Open",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = NeonEmerald
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
+                        contentDescription = "Open QC and Pack ledger",
+                        tint = NeonEmerald,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DailyProdDashboardStatTile(
+    label: String,
+    value: String,
+    subValue: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = DeepNavyBg.copy(alpha = 0.65f),
+        border = BorderStroke(0.8.dp, accent.copy(alpha = 0.44f)),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = TextNebulaMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleSmall,
+                fontFamily = JetBrainsMonoFamily,
+                fontWeight = FontWeight.Bold,
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subValue,
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = JetBrainsMonoFamily,
+                color = TextNebulaMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

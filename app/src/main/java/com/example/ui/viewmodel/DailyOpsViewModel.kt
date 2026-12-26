@@ -3,6 +3,8 @@ package com.example.ui.viewmodel
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.model.BankMobileStatementCalculator
+import com.example.data.model.BankMobileStatementSummary
 import com.example.data.model.CourierChargePayer
 import com.example.data.model.CustomerIdentityUtils
 import com.example.data.model.CustomerItemPreset
@@ -10,6 +12,7 @@ import com.example.data.model.CustomerOrder
 import com.example.data.model.CustomerProductionDueSummary
 import com.example.data.model.CustomerProfile
 import com.example.data.model.DailyExpense
+import com.example.data.model.DailyProductionBatchItemInput
 import com.example.data.model.DailyProductionConsumption
 import com.example.data.model.DailyProductionLog
 import com.example.data.model.DailyProductionPoolCalculator
@@ -18,6 +21,7 @@ import com.example.data.model.DailySummary
 import com.example.data.model.DateKeyUtils
 import com.example.data.model.DeliveryLineItem
 import com.example.data.model.DeliveryMedia
+import com.example.data.model.DeliveryPaymentTerm
 import com.example.data.model.DeliveryRecord
 import com.example.data.model.DeliveryStatus
 import com.example.data.model.ItemCatalogUtils
@@ -33,6 +37,17 @@ import com.example.data.model.ProductionPriceCalculator
 import com.example.data.model.ProductionRunEntry
 import com.example.data.model.ProductionStatus
 import com.example.data.model.ProfitSettings
+import com.example.data.model.QcBatchItemInput
+import com.example.data.model.QcLedgerCalculator
+import com.example.data.model.QcLedgerSummary
+import com.example.data.model.QcRecord
+import com.example.data.model.RawMaterialEntry
+import com.example.data.model.RawMaterialEntryType
+import com.example.data.model.RawMaterialLedgerCalculator
+import com.example.data.model.RawMaterialLedgerSummary
+import com.example.data.model.RawMaterialLinkSpec
+import com.example.data.model.RawMaterialNature
+import com.example.data.model.RawMaterialUnitConverter
 import com.example.data.model.RegularPriceItem
 import com.example.data.model.SavedItem
 import com.example.data.repository.DailyOpsRepository
@@ -83,9 +98,22 @@ data class DailyOpsDashboardUi(
     val expenses: List<DailyExpense> = emptyList(),
     val allExpenses: List<DailyExpense> = emptyList(),
     val profitSettings: ProfitSettings = ProfitSettings(),
+    val rawMaterialEntries: List<RawMaterialEntry> = emptyList(),
+    val allRawMaterialEntries: List<RawMaterialEntry> = emptyList(),
+    val rawMaterialSummary: RawMaterialLedgerSummary = RawMaterialLedgerSummary(),
+    val qcRecords: List<QcRecord> = emptyList(),
+    val allQcRecords: List<QcRecord> = emptyList(),
+    val qcSummary: QcLedgerSummary = QcLedgerSummary(),
     val customerPrevDueMap: Map<String, CustomerProductionDueSummary> = emptyMap(),
     val deliveryReminders: List<DeliveryReminderItem> = emptyList(),
+    val bankMobileStatementSummary: BankMobileStatementSummary = BankMobileStatementSummary(),
     val summary: DailySummary = DailySummary()
+)
+
+private data class ExtraLedgersInputs(
+    val rawMaterialsUi: UiState<List<RawMaterialEntry>>,
+    val qcRecordsUi: UiState<List<QcRecord>>,
+    val profitSettingsUi: UiState<ProfitSettings>
 )
 
 private data class CatalogAndPoolInputs(
@@ -102,7 +130,7 @@ private data class DashboardTailInputs(
     val regularPricesUi: UiState<List<RegularPriceItem>>,
     val dailyProductionsUi: UiState<List<DailyProductionLog>>,
     val expensesUi: UiState<List<DailyExpense>>,
-    val profitSettingsUi: UiState<ProfitSettings>,
+    val extraLedgers: ExtraLedgersInputs,
     val dateKey: String,
     val showAllDates: Boolean,
     val query: String
@@ -335,6 +363,42 @@ class DailyOpsViewModel(
                 initialValue = UiState.Success(ProfitSettings(userId = currentUserId))
             )
 
+    val rawMaterialEntriesState: StateFlow<UiState<List<RawMaterialEntry>>> =
+        repository.observeRawMaterialEntries(currentUserId)
+            .map<List<RawMaterialEntry>, UiState<List<RawMaterialEntry>>> { UiState.Success(it) }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                val rootError = firestoreError ?: error
+                Log.w(TAG, "Error observing raw material entries", rootError)
+                emit(UiState.Error(rootError.localizedMessage ?: "Failed to load raw materials"))
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Loading
+            )
+
+    val qcRecordsState: StateFlow<UiState<List<QcRecord>>> =
+        repository.observeQcRecords(currentUserId)
+            .map<List<QcRecord>, UiState<List<QcRecord>>> { UiState.Success(it) }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                val rootError = firestoreError ?: error
+                Log.w(TAG, "Error observing QC records", rootError)
+                emit(UiState.Error(rootError.localizedMessage ?: "Failed to load QC records"))
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Loading
+            )
+
     val dashboardState: StateFlow<UiState<DailyOpsDashboardUi>> = combine(
         ordersState,
         productionsState,
@@ -350,18 +414,24 @@ class DailyOpsViewModel(
             ) { items, presets, prices, dailyProds, expenses ->
                 CatalogAndPoolInputs(items, presets, prices, dailyProds, expenses)
             },
-            profitSettingsState,
+            combine(
+                rawMaterialEntriesState,
+                qcRecordsState,
+                profitSettingsState
+            ) { rawMaterialsUi, qcRecordsUi, profitSettingsUi ->
+                ExtraLedgersInputs(rawMaterialsUi, qcRecordsUi, profitSettingsUi)
+            },
             _selectedDateKey,
             _showAllDates,
             _searchQuery
-        ) { catalogInputs, profitSettingsUi, date, allDates, query ->
+        ) { catalogInputs, extraLedgers, date, allDates, query ->
             DashboardTailInputs(
                 itemsUi = catalogInputs.itemsUi,
                 presetsUi = catalogInputs.presetsUi,
                 regularPricesUi = catalogInputs.regularPricesUi,
                 dailyProductionsUi = catalogInputs.dailyProductionsUi,
                 expensesUi = catalogInputs.expensesUi,
-                profitSettingsUi = profitSettingsUi,
+                extraLedgers = extraLedgers,
                 dateKey = date,
                 showAllDates = allDates,
                 query = query
@@ -373,7 +443,9 @@ class DailyOpsViewModel(
         val regularPricesUi = tail.regularPricesUi
         val dailyProductionsUi = tail.dailyProductionsUi
         val expensesUi = tail.expensesUi
-        val profitSettingsUi = tail.profitSettingsUi
+        val rawMaterialsUi = tail.extraLedgers.rawMaterialsUi
+        val qcRecordsUi = tail.extraLedgers.qcRecordsUi
+        val profitSettingsUi = tail.extraLedgers.profitSettingsUi
         val dateKey = tail.dateKey
         val allDates = tail.showAllDates
         val rawQuery = tail.query
@@ -398,6 +470,8 @@ class DailyOpsViewModel(
             val allRegularPrices = (regularPricesUi as? UiState.Success)?.data.orEmpty()
             val allDailyProds = (dailyProductionsUi as? UiState.Success)?.data.orEmpty()
             val allExpenses = (expensesUi as? UiState.Success)?.data.orEmpty()
+            val allRawMaterials = (rawMaterialsUi as? UiState.Success)?.data.orEmpty()
+            val allQcRecords = (qcRecordsUi as? UiState.Success)?.data.orEmpty()
             val profitSettings = (profitSettingsUi as? UiState.Success)?.data
                 ?: ProfitSettings(userId = currentUserId)
             val mergedSavedItems = mergeSavedCatalogItems(
@@ -465,6 +539,7 @@ class DailyOpsViewModel(
                     it.courierName.lowercase().contains(query) ||
                     it.courierBranch.lowercase().contains(query) ||
                     it.courierSlipNo.lowercase().contains(query) ||
+                    it.companyChallanNo.lowercase().contains(query) ||
                     it.deliveryMedia.lowercase().contains(query) ||
                     it.deliveryAddress.lowercase().contains(query) ||
                     it.customerPhone.lowercase().contains(query)
@@ -575,6 +650,37 @@ class DailyOpsViewModel(
             }
             val dailyProductionPools = DailyProductionPoolCalculator.buildPools(allDailyProds)
 
+            val dateRawMaterials = if (allDates) allRawMaterials else allRawMaterials.filter { it.dateKey == dateKey }
+            val filteredRawMaterials = if (query.isEmpty()) dateRawMaterials else dateRawMaterials.filter {
+                it.materialName.lowercase().contains(query) ||
+                    it.materialCategory.lowercase().contains(query) ||
+                    it.materialSize.lowercase().contains(query) ||
+                    it.supplierName.lowercase().contains(query) ||
+                    it.referenceNo.lowercase().contains(query) ||
+                    it.usedFor.lowercase().contains(query) ||
+                    it.entryType.lowercase().contains(query) ||
+                    it.notes.lowercase().contains(query)
+            }
+            val rawMaterialSummary = RawMaterialLedgerCalculator.compute(
+                periodEntries = filteredRawMaterials,
+                allEntries = allRawMaterials
+            )
+
+            val dateQcRecords = if (allDates) allQcRecords else allQcRecords.filter { it.dateKey == dateKey }
+            val filteredQcRecords = if (query.isEmpty()) dateQcRecords else dateQcRecords.filter {
+                it.customerName.lowercase().contains(query) ||
+                    it.itemName.lowercase().contains(query) ||
+                    it.itemSize.lowercase().contains(query) ||
+                    it.brandType.lowercase().contains(query) ||
+                    it.inspectorName.lowercase().contains(query) ||
+                    it.packBatchNo.lowercase().contains(query) ||
+                    it.notes.lowercase().contains(query)
+            }
+            val qcSummary = QcLedgerCalculator.compute(
+                periodRecords = filteredQcRecords,
+                allRecords = allQcRecords
+            )
+
             val customerPrevDueMap = computeCustomerPrevDueMap(
                 allOrders = allOrders,
                 allProds = allProds,
@@ -583,6 +689,13 @@ class DailyOpsViewModel(
             val deliveryReminders = DeliveryReminderCalculator.computeReminders(
                 orders = allOrders,
                 deliveries = allDelivs
+            )
+            val bankMobileSummary = BankMobileStatementCalculator.compute(
+                allOrders = allOrders,
+                allDeliveries = allDelivs,
+                allExpenses = allExpenses,
+                selectedDateKey = dateKey,
+                showAllDates = allDates
             )
 
             UiState.Success(
@@ -608,8 +721,15 @@ class DailyOpsViewModel(
                     expenses = filteredExpenses,
                     allExpenses = allExpenses,
                     profitSettings = profitSettings,
+                    rawMaterialEntries = filteredRawMaterials,
+                    allRawMaterialEntries = allRawMaterials,
+                    rawMaterialSummary = rawMaterialSummary,
+                    qcRecords = filteredQcRecords,
+                    allQcRecords = allQcRecords,
+                    qcSummary = qcSummary,
                     customerPrevDueMap = customerPrevDueMap,
                     deliveryReminders = deliveryReminders,
+                    bankMobileStatementSummary = bankMobileSummary,
                     summary = summary
                 )
             )
@@ -966,6 +1086,7 @@ class DailyOpsViewModel(
         notes: String,
         status: OrderStatus,
         paymentStatus: PaymentStatus,
+        paymentMethod: String = "Cash",
         collectedBy: String = "",
         saveCustomerToDirectory: Boolean,
         onSaved: () -> Unit
@@ -1006,6 +1127,7 @@ class DailyOpsViewModel(
                 notes = notes,
                 status = status,
                 paymentStatus = paymentStatus,
+                paymentMethod = paymentMethod,
                 collectedBy = collectedBy,
                 saveCustomerToDirectory = saveCustomerToDirectory,
                 onDelayedFailure = handleDelayedWriteError("saving order")
@@ -1121,6 +1243,56 @@ class DailyOpsViewModel(
 
     // --- Daily Production Pool ---
 
+    private fun buildRawMaterialWarningSuffix(
+        linksWithQty: List<Pair<List<RawMaterialLinkSpec>, Double>>
+    ): String {
+        val allLinks = linksWithQty.flatMap { it.first }
+        if (allLinks.isEmpty()) return ""
+        val entries = (rawMaterialEntriesState.value as? UiState.Success)?.data.orEmpty()
+        if (entries.isEmpty()) return ""
+        val balances = RawMaterialLedgerCalculator.buildBalances(entries)
+            .associateBy { it.balanceKey }
+
+        val deductedByKey = mutableMapOf<String, Double>()
+        val nameByKey = mutableMapOf<String, String>()
+        val unitByKey = mutableMapOf<String, String>()
+        linksWithQty.forEach { (links, baseQty) ->
+            links.forEach { link ->
+                val cleanName = RawMaterialLedgerCalculator.normalizeMaterialName(link.materialName)
+                if (cleanName.isNotEmpty() && link.qtyPerPiece > 0.0 && baseQty > 0.0) {
+                    val key = RawMaterialLedgerCalculator.normalizeMaterialKey(cleanName, link.materialUnit)
+                    val amt = RawMaterialUnitConverter.calculateDeductedQty(
+                        producedOrPassedQty = baseQty,
+                        qtyPerPiece = link.qtyPerPiece,
+                        inputUnit = link.inputUnit,
+                        materialUnit = link.materialUnit
+                    )
+                    deductedByKey[key] = (deductedByKey[key] ?: 0.0) + amt
+                    nameByKey[key] = cleanName
+                    unitByKey[key] = link.materialUnit.ifBlank { "kg" }
+                }
+            }
+        }
+
+        val warnings = mutableListOf<String>()
+        deductedByKey.forEach { (key, deductedNow) ->
+            val bal = balances[key] ?: return@forEach
+            val estimatedAfter = (bal.balanceQty - deductedNow)
+            val threshold = bal.effectiveThreshold
+            val matName = nameByKey[key] ?: bal.materialName
+            val matUnit = unitByKey[key] ?: bal.unit
+            when {
+                estimatedAfter <= 0.001 -> {
+                    warnings.add("$matName OUT OF STOCK (${DateKeyUtils.formatQty(estimatedAfter)} $matUnit)")
+                }
+                threshold > 0.0 && estimatedAfter <= threshold + 0.0001 -> {
+                    warnings.add("$matName LOW STOCK (${DateKeyUtils.formatQty(estimatedAfter)} $matUnit left)")
+                }
+            }
+        }
+        return if (warnings.isEmpty()) "" else " • ⚠ ${warnings.joinToString("; ")}"
+    }
+
     fun saveDailyProduction(
         existingLog: DailyProductionLog?,
         dateKey: String,
@@ -1133,6 +1305,7 @@ class DailyOpsViewModel(
         shiftOrLine: String,
         supervisor: String,
         notes: String,
+        rawMaterialLinks: List<RawMaterialLinkSpec> = existingLog?.rawMaterialLinks.orEmpty(),
         onSaved: () -> Unit
     ) {
         viewModelScope.launch {
@@ -1140,6 +1313,11 @@ class DailyOpsViewModel(
             _syncAlert.value = null
             _isSaving.value = true
             val normalizedDate = DateKeyUtils.normalizeDateKey(dateKey) ?: dateKey.trim()
+            val warningSuffix = if (existingLog == null) {
+                buildRawMaterialWarningSuffix(listOf(rawMaterialLinks to producedQty))
+            } else {
+                ""
+            }
             val result = repository.saveDailyProduction(
                 userId = currentUserId,
                 existingLog = existingLog,
@@ -1154,6 +1332,7 @@ class DailyOpsViewModel(
                 shiftOrLine = shiftOrLine,
                 supervisor = supervisor,
                 notes = notes,
+                rawMaterialLinks = rawMaterialLinks,
                 onDelayedFailure = handleDelayedWriteError("saving daily production")
             )
             _isSaving.value = false
@@ -1162,16 +1341,67 @@ class DailyOpsViewModel(
                 if (!_showAllDates.value && normalizedDate != _selectedDateKey.value) {
                     _selectedDateKey.value = normalizedDate
                 }
+                val linkSuffix = if (rawMaterialLinks.isNotEmpty()) {
+                    " • ${rawMaterialLinks.size} raw material(s) deducted"
+                } else ""
                 _messages.tryEmit(
                     when {
-                        !synced -> "Daily production saved offline — will sync when online"
-                        existingLog == null -> "Daily production added"
-                        else -> "Daily production updated"
+                        !synced -> "Daily production saved offline — will sync when online$warningSuffix"
+                        existingLog == null -> "Daily production added$linkSuffix$warningSuffix"
+                        else -> "Daily production updated$linkSuffix"
                     }
                 )
                 onSaved()
             }.onFailure { err ->
                 val msg = formatSaveError(err, "Failed to save daily production")
+                _saveError.value = msg
+                _messages.tryEmit(msg)
+            }
+        }
+    }
+
+    fun saveDailyProductionBatch(
+        dateKey: String,
+        items: List<DailyProductionBatchItemInput>,
+        shiftOrLine: String,
+        supervisor: String,
+        notes: String,
+        onSaved: () -> Unit
+    ) {
+        viewModelScope.launch {
+            _saveError.value = null
+            _syncAlert.value = null
+            _isSaving.value = true
+            val normalizedDate = DateKeyUtils.normalizeDateKey(dateKey) ?: dateKey.trim()
+            val warningSuffix = buildRawMaterialWarningSuffix(
+                items.map { it.rawMaterialLinks to it.producedQty }
+            )
+            val result = repository.saveDailyProductionBatch(
+                userId = currentUserId,
+                dateKey = normalizedDate,
+                items = items,
+                shiftOrLine = shiftOrLine,
+                supervisor = supervisor,
+                notes = notes,
+                onDelayedFailure = handleDelayedWriteError("saving daily production items")
+            )
+            _isSaving.value = false
+            result.onSuccess { synced ->
+                _saveError.value = null
+                if (!_showAllDates.value && normalizedDate != _selectedDateKey.value) {
+                    _selectedDateKey.value = normalizedDate
+                }
+                val count = items.size
+                _messages.tryEmit(
+                    when {
+                        !synced -> "$count daily production item(s) saved offline — will sync when online$warningSuffix"
+                        count == 1 -> "Daily production added$warningSuffix"
+                        else -> "$count daily production items added$warningSuffix"
+                    }
+                )
+                onSaved()
+            }.onFailure { err ->
+                val msg = formatSaveError(err, "Failed to save daily production items")
                 _saveError.value = msg
                 _messages.tryEmit(msg)
             }
@@ -1185,6 +1415,240 @@ class DailyOpsViewModel(
                 _messages.tryEmit("Daily production entry deleted")
             }.onFailure { err ->
                 _messages.tryEmit(err.localizedMessage ?: "Failed to delete daily production entry")
+            }
+        }
+    }
+
+    // --- Raw Material IN / OUT Ledger Actions ---
+
+    fun saveRawMaterialEntry(
+        existingEntry: RawMaterialEntry?,
+        dateKey: String,
+        entryType: RawMaterialEntryType,
+        materialName: String,
+        materialCategory: String,
+        materialSize: String,
+        materialNature: RawMaterialNature? = null,
+        lowStockThreshold: Double = existingEntry?.lowStockThreshold ?: 0.0,
+        quantity: Double,
+        unit: String,
+        unitCost: Double,
+        totalCost: Double,
+        paidAmount: Double,
+        supplierName: String,
+        referenceNo: String,
+        usedFor: String,
+        notes: String,
+        onSaved: () -> Unit
+    ) {
+        viewModelScope.launch {
+            _saveError.value = null
+            _syncAlert.value = null
+            _isSaving.value = true
+            val normalizedDate = DateKeyUtils.normalizeDateKey(dateKey) ?: dateKey.trim()
+            val result = repository.saveRawMaterialEntry(
+                userId = currentUserId,
+                existingEntry = existingEntry,
+                dateKey = normalizedDate,
+                entryType = entryType,
+                materialName = materialName,
+                materialCategory = materialCategory,
+                materialSize = materialSize,
+                materialNature = materialNature,
+                lowStockThreshold = lowStockThreshold,
+                quantity = quantity,
+                unit = unit,
+                unitCost = unitCost,
+                totalCost = totalCost,
+                paidAmount = paidAmount,
+                supplierName = supplierName,
+                referenceNo = referenceNo,
+                usedFor = usedFor,
+                notes = notes,
+                onDelayedFailure = handleDelayedWriteError("saving raw material entry")
+            )
+            _isSaving.value = false
+            result.onSuccess { synced ->
+                _saveError.value = null
+                if (!_showAllDates.value && normalizedDate != _selectedDateKey.value) {
+                    _selectedDateKey.value = normalizedDate
+                }
+                _messages.tryEmit(
+                    when {
+                        !synced -> "Raw material saved offline — will sync when online"
+                        existingEntry == null -> "${entryType.label} recorded"
+                        else -> "Raw material entry updated"
+                    }
+                )
+                onSaved()
+            }.onFailure { err ->
+                val msg = formatSaveError(err, "Failed to save raw material entry")
+                _saveError.value = msg
+                _messages.tryEmit(msg)
+            }
+        }
+    }
+
+    fun deleteRawMaterialEntry(entryId: String) {
+        viewModelScope.launch {
+            val result = repository.deleteRawMaterialEntry(currentUserId, entryId)
+            result.onSuccess {
+                _messages.tryEmit("Raw material entry deleted")
+            }.onFailure { err ->
+                _messages.tryEmit(err.localizedMessage ?: "Failed to delete raw material entry")
+            }
+        }
+    }
+
+    // --- QC Inspection & Packing Actions ---
+
+    fun saveQcRecord(
+        existingRecord: QcRecord?,
+        dateKey: String,
+        customerName: String,
+        itemName: String,
+        itemSize: String,
+        brandType: String,
+        qcPassedQty: Double,
+        packedQty: Double,
+        rejectedQty: Double,
+        unit: String,
+        inspectorName: String,
+        packBatchNo: String,
+        notes: String,
+        rawMaterialLinks: List<RawMaterialLinkSpec> = existingRecord?.rawMaterialLinks.orEmpty(),
+        onSaved: () -> Unit
+    ) {
+        viewModelScope.launch {
+            _saveError.value = null
+            _syncAlert.value = null
+            _isSaving.value = true
+            val normalizedDate = DateKeyUtils.normalizeDateKey(dateKey) ?: dateKey.trim()
+            val warningSuffix = if (existingRecord == null) {
+                buildRawMaterialWarningSuffix(listOf(rawMaterialLinks to qcPassedQty))
+            } else {
+                ""
+            }
+            val result = repository.saveQcRecord(
+                userId = currentUserId,
+                existingRecord = existingRecord,
+                dateKey = normalizedDate,
+                customerName = customerName,
+                itemName = itemName,
+                itemSize = itemSize,
+                brandType = brandType,
+                qcPassedQty = qcPassedQty,
+                packedQty = packedQty,
+                rejectedQty = rejectedQty,
+                dispatchedQty = existingRecord?.dispatchedQty ?: 0.0,
+                unit = unit,
+                inspectorName = inspectorName,
+                packBatchNo = packBatchNo,
+                notes = notes,
+                rawMaterialLinks = rawMaterialLinks,
+                onDelayedFailure = handleDelayedWriteError("saving QC record")
+            )
+            _isSaving.value = false
+            result.onSuccess { synced ->
+                _saveError.value = null
+                if (!_showAllDates.value && normalizedDate != _selectedDateKey.value) {
+                    _selectedDateKey.value = normalizedDate
+                }
+                val linkSuffix = if (rawMaterialLinks.isNotEmpty()) {
+                    " • ${rawMaterialLinks.size} countable material(s) deducted"
+                } else ""
+                _messages.tryEmit(
+                    when {
+                        !synced -> "QC record saved offline — will sync when online$warningSuffix"
+                        existingRecord == null -> "QC & Pack record added$linkSuffix$warningSuffix"
+                        else -> "QC record updated$linkSuffix"
+                    }
+                )
+                onSaved()
+            }.onFailure { err ->
+                val msg = formatSaveError(err, "Failed to save QC record")
+                _saveError.value = msg
+                _messages.tryEmit(msg)
+            }
+        }
+    }
+
+    fun saveQcRecordBatch(
+        dateKey: String,
+        items: List<QcBatchItemInput>,
+        inspectorName: String,
+        packBatchNo: String,
+        notes: String,
+        onSaved: () -> Unit
+    ) {
+        viewModelScope.launch {
+            _saveError.value = null
+            _syncAlert.value = null
+            _isSaving.value = true
+            val normalizedDate = DateKeyUtils.normalizeDateKey(dateKey) ?: dateKey.trim()
+            val warningSuffix = buildRawMaterialWarningSuffix(
+                items.map { it.rawMaterialLinks to it.qcPassedQty }
+            )
+            val result = repository.saveQcRecordBatch(
+                userId = currentUserId,
+                dateKey = normalizedDate,
+                items = items,
+                inspectorName = inspectorName,
+                packBatchNo = packBatchNo,
+                notes = notes,
+                onDelayedFailure = handleDelayedWriteError("saving QC records")
+            )
+            _isSaving.value = false
+            result.onSuccess { synced ->
+                _saveError.value = null
+                if (!_showAllDates.value && normalizedDate != _selectedDateKey.value) {
+                    _selectedDateKey.value = normalizedDate
+                }
+                val count = items.size
+                _messages.tryEmit(
+                    when {
+                        !synced -> "$count QC item(s) saved offline — will sync when online$warningSuffix"
+                        count == 1 -> "QC & Pack record added$warningSuffix"
+                        else -> "$count QC & Pack items added$warningSuffix"
+                    }
+                )
+                onSaved()
+            }.onFailure { err ->
+                val msg = formatSaveError(err, "Failed to save QC items")
+                _saveError.value = msg
+                _messages.tryEmit(msg)
+            }
+        }
+    }
+
+    fun updateQcDispatchedQty(
+        record: QcRecord,
+        newDispatchedQty: Double
+    ) {
+        viewModelScope.launch {
+            val result = repository.updateQcDispatchedQty(
+                userId = currentUserId,
+                record = record,
+                newDispatchedQty = newDispatchedQty,
+                onDelayedFailure = handleDelayedWriteError("updating QC ready dispatch")
+            )
+            result.onSuccess { synced ->
+                _messages.tryEmit(
+                    if (synced) "QC ready stock updated" else "QC stock update queued offline"
+                )
+            }.onFailure { err ->
+                _messages.tryEmit(formatSaveError(err, "Failed to update QC ready stock"))
+            }
+        }
+    }
+
+    fun deleteQcRecord(recordId: String) {
+        viewModelScope.launch {
+            val result = repository.deleteQcRecord(currentUserId, recordId)
+            result.onSuccess {
+                _messages.tryEmit("QC record deleted")
+            }.onFailure { err ->
+                _messages.tryEmit(err.localizedMessage ?: "Failed to delete QC record")
             }
         }
     }
@@ -1451,6 +1915,7 @@ class DailyOpsViewModel(
                 courierName = deliveryDraft.courierName,
                 courierBranch = deliveryDraft.courierBranch,
                 courierSlipNo = deliveryDraft.courierSlipNo,
+                companyChallanNo = deliveryDraft.companyChallanNo,
                 conditionEnabled = deliveryDraft.conditionEnabled,
                 conditionAmount = deliveryDraft.conditionAmount,
                 conditionReceived = deliveryDraft.conditionReceived,
@@ -1459,6 +1924,11 @@ class DailyOpsViewModel(
                 codAmount = deliveryDraft.codAmount,
                 deliveryFee = deliveryDraft.deliveryFee,
                 courierChargePayer = deliveryDraft.courierChargePayer,
+                paymentTerm = deliveryDraft.paymentTerm,
+                paidAmount = deliveryDraft.paidAmount,
+                dueAmount = deliveryDraft.dueAmount,
+                paymentMethod = deliveryDraft.paymentMethod,
+                collectedBy = deliveryDraft.collectedBy,
                 notes = deliveryDraft.notes,
                 dailyProdConsumptions = dailyProdConsumptions,
                 onDelayedFailure = handleDelayedWriteError("submitting production to delivery")
@@ -1532,6 +2002,7 @@ class DailyOpsViewModel(
         courierName: String,
         courierBranch: String,
         courierSlipNo: String,
+        companyChallanNo: String = "",
         conditionEnabled: Boolean,
         conditionAmount: Double,
         conditionReceived: Boolean = false,
@@ -1540,6 +2011,11 @@ class DailyOpsViewModel(
         codAmount: Double,
         deliveryFee: Double,
         courierChargePayer: CourierChargePayer = CourierChargePayer.COMPANY,
+        paymentTerm: DeliveryPaymentTerm = DeliveryPaymentTerm.COD,
+        paidAmount: Double = 0.0,
+        dueAmount: Double = 0.0,
+        paymentMethod: String = "",
+        collectedBy: String = "",
         notes: String,
         dailyProdConsumptions: List<DailyProductionConsumption> = emptyList(),
         onSubmitted: () -> Unit
@@ -1566,6 +2042,7 @@ class DailyOpsViewModel(
                 courierName = courierName,
                 courierBranch = courierBranch,
                 courierSlipNo = courierSlipNo,
+                companyChallanNo = companyChallanNo,
                 conditionEnabled = conditionEnabled,
                 conditionAmount = conditionAmount,
                 conditionReceived = conditionReceived,
@@ -1574,6 +2051,11 @@ class DailyOpsViewModel(
                 codAmount = codAmount,
                 deliveryFee = deliveryFee,
                 courierChargePayer = courierChargePayer,
+                paymentTerm = paymentTerm,
+                paidAmount = paidAmount,
+                dueAmount = dueAmount,
+                paymentMethod = paymentMethod,
+                collectedBy = collectedBy,
                 notes = notes,
                 dailyProdConsumptions = dailyProdConsumptions,
                 onDelayedFailure = handleDelayedWriteError("submitting delivery")
@@ -1624,10 +2106,15 @@ class DailyOpsViewModel(
         courierName: String,
         courierBranch: String,
         courierSlipNo: String,
+        companyChallanNo: String = "",
         conditionEnabled: Boolean,
         conditionAmount: Double,
         conditionReceived: Boolean = false,
         conditionReceivedDate: String = "",
+        deliveryAmount: Double = delivery.deliveryAmount,
+        paymentTerm: DeliveryPaymentTerm = delivery.paymentTermType,
+        paidAmount: Double = delivery.paidAmount,
+        dueAmount: Double = delivery.dueAmount,
         codAmount: Double,
         deliveryFee: Double,
         courierChargePayer: CourierChargePayer = CourierChargePayer.COMPANY,
@@ -1654,10 +2141,15 @@ class DailyOpsViewModel(
                 courierName = courierName,
                 courierBranch = courierBranch,
                 courierSlipNo = courierSlipNo,
+                companyChallanNo = companyChallanNo,
                 conditionEnabled = conditionEnabled,
                 conditionAmount = conditionAmount,
                 conditionReceived = conditionReceived,
                 conditionReceivedDate = conditionReceivedDate,
+                deliveryAmount = deliveryAmount,
+                paymentTerm = paymentTerm,
+                paidAmount = paidAmount,
+                dueAmount = dueAmount,
                 codAmount = codAmount,
                 deliveryFee = deliveryFee,
                 courierChargePayer = courierChargePayer,
@@ -1675,6 +2167,53 @@ class DailyOpsViewModel(
                 onSaved()
             }.onFailure { err ->
                 val msg = formatSaveError(err, "Failed to update delivery")
+                _saveError.value = msg
+                _messages.tryEmit(msg)
+            }
+        }
+    }
+
+    fun collectDeliveryPayment(
+        delivery: DeliveryRecord,
+        amountPaidNow: Double,
+        paidDate: String,
+        paymentMethod: String,
+        collectedBy: String,
+        referenceNote: String,
+        alsoSyncLinkedOrder: Boolean = true,
+        onSaved: () -> Unit
+    ) {
+        viewModelScope.launch {
+            _saveError.value = null
+            _syncAlert.value = null
+            _isSaving.value = true
+            val normalizedPaidDate = DateKeyUtils.normalizeDateKey(paidDate) ?: DateKeyUtils.todayKey()
+            val cleanCollector = collectedBy.trim().take(80)
+            val result = repository.collectDeliveryPayment(
+                userId = currentUserId,
+                delivery = delivery,
+                amountPaidNow = amountPaidNow,
+                paidDate = normalizedPaidDate,
+                paymentMethod = paymentMethod,
+                collectedBy = cleanCollector,
+                referenceNote = referenceNote,
+                alsoSyncLinkedOrder = alsoSyncLinkedOrder,
+                onDelayedFailure = handleDelayedWriteError("collecting delivery due payment")
+            )
+            _isSaving.value = false
+            result.onSuccess { synced ->
+                _saveError.value = null
+                val bySuffix = if (cleanCollector.isNotBlank()) " by $cleanCollector" else ""
+                _messages.tryEmit(
+                    if (synced) {
+                        "Delivery payment ${DateKeyUtils.formatCurrency(amountPaidNow)} received$bySuffix ($paymentMethod)"
+                    } else {
+                        "Delivery payment saved offline — will sync when online"
+                    }
+                )
+                onSaved()
+            }.onFailure { err ->
+                val msg = formatSaveError(err, "Failed to record delivery payment")
                 _saveError.value = msg
                 _messages.tryEmit(msg)
             }

@@ -80,6 +80,53 @@ enum class CourierChargePayer(val label: String, val shortLabel: String) {
     }
 }
 
+enum class DeliveryPaymentTerm(val label: String, val shortLabel: String) {
+    COD("Cash on Delivery (COD)", "COD"),
+    DUE("Due / Baki (Later)", "Due"),
+    PARTIAL("Partial Paid", "Partial"),
+    PAID("Paid", "Paid");
+
+    companion object {
+        fun fromRaw(raw: String): DeliveryPaymentTerm =
+            entries.firstOrNull { it.name == raw.trim().uppercase() } ?: COD
+    }
+}
+
+object PaymentChannels {
+    val DELIVERY_COLLECTION_METHODS = listOf(
+        "Cash",
+        "Bank",
+        "Bank Transfer",
+        "Mobile Banking",
+        "bKash",
+        "Nagad",
+        "Rocket",
+        "Cheque",
+        "Card"
+    )
+
+    fun channelGroup(method: String): String {
+        val lower = method.trim().lowercase()
+        return when {
+            lower.contains("cash") -> "Cash"
+            lower.contains("mobile") || lower.contains("bkash") || lower.contains("nagad") ||
+                lower.contains("rocket") || lower.contains("upay") || lower.contains("cellfin") ||
+                lower.contains("mcash") || lower.contains("surecash") || lower.contains("mfs") ||
+                lower == "tap" -> "Mobile Banking"
+            lower.contains("bank") || lower.contains("cheque") || lower.contains("card") ||
+                lower.contains("beftn") || lower.contains("npsb") || lower.contains("rtgs") ||
+                lower.contains("draft") || lower.contains("eft") -> "Bank"
+            lower.contains("condition") || lower.contains("courier") -> "Courier"
+            else -> "Other"
+        }
+    }
+
+    fun isBankOrMobile(method: String): Boolean {
+        val grp = channelGroup(method)
+        return grp == "Bank" || grp == "Mobile Banking"
+    }
+}
+
 @Keep
 @IgnoreExtraProperties
 data class CustomerProfile(
@@ -578,11 +625,19 @@ data class DeliveryRecord(
     val courierName: String = "",
     val courierBranch: String = "",
     val courierSlipNo: String = "",
+    val companyChallanNo: String = "",
     val conditionEnabled: Boolean = false,
     val conditionAmount: Double = 0.0,
     val conditionReceived: Boolean = false,
     val conditionReceivedDate: String = "",
     val deliveryAmount: Double = 0.0,
+    val paymentTerm: String = DeliveryPaymentTerm.COD.name,
+    val paidAmount: Double = 0.0,
+    val dueAmount: Double = 0.0,
+    val lastPaidDate: String = "",
+    val lastPaymentMethod: String = "",
+    val lastCollectedBy: String = "",
+    val paymentHistory: List<PaymentEntry> = emptyList(),
     val codAmount: Double = 0.0,
     val deliveryFee: Double = 0.0,
     val courierChargePayer: String = CourierChargePayer.COMPANY.name,
@@ -594,12 +649,33 @@ data class DeliveryRecord(
     val deliveryStatus: DeliveryStatus get() = DeliveryStatus.fromRaw(status)
     val mediaType: DeliveryMedia get() = DeliveryMedia.fromRaw(deliveryMedia)
     val chargePayer: CourierChargePayer get() = CourierChargePayer.fromRaw(courierChargePayer)
+    @get:Exclude
+    val paymentTermType: DeliveryPaymentTerm get() = DeliveryPaymentTerm.fromRaw(paymentTerm)
     val companyCourierCharge: Double
         get() = if (chargePayer == CourierChargePayer.COMPANY) deliveryFee.coerceAtLeast(0.0) else 0.0
     val customerCourierCharge: Double
         get() = if (chargePayer == CourierChargePayer.CUSTOMER) deliveryFee.coerceAtLeast(0.0) else 0.0
     val effectiveDeliveryAmount: Double
-        get() = if (deliveryAmount > 0.0) deliveryAmount else codAmount
+        get() = if (deliveryAmount > 0.0) deliveryAmount else maxOf(codAmount, paidAmount + dueAmount)
+    @get:Exclude
+    val effectivePaidAmount: Double
+        get() = paidAmount.coerceAtLeast(0.0)
+    @get:Exclude
+    val effectiveDueAmount: Double
+        get() = when {
+            dueAmount > 0.001 -> dueAmount.coerceAtLeast(0.0)
+            paymentTermType == DeliveryPaymentTerm.DUE || paymentTermType == DeliveryPaymentTerm.PARTIAL ->
+                (effectiveDeliveryAmount - effectivePaidAmount).coerceAtLeast(0.0)
+            else -> 0.0
+        }
+    @get:Exclude
+    val hasRemainingDue: Boolean
+        get() = effectiveDueAmount > 0.001
+    @get:Exclude
+    val isDeferredDueOrPartial: Boolean
+        get() = paymentTermType == DeliveryPaymentTerm.DUE ||
+            paymentTermType == DeliveryPaymentTerm.PARTIAL ||
+            effectiveDueAmount > 0.001
     val hasCourierDetails: Boolean
         get() = mediaType == DeliveryMedia.COURIER ||
             conditionEnabled ||
@@ -610,7 +686,8 @@ data class DeliveryRecord(
         get() = listOfNotNull(
             courierName.trim().takeIf { it.isNotBlank() },
             courierBranch.trim().takeIf { it.isNotBlank() }?.let { "Branch: $it" },
-            courierSlipNo.trim().takeIf { it.isNotBlank() }?.let { "Challan/Inv: $it" }
+            courierSlipNo.trim().takeIf { it.isNotBlank() }?.let { "Challan/Inv: $it" },
+            companyChallanNo.trim().takeIf { it.isNotBlank() }?.let { "Co. Challan: $it" }
         ).joinToString(" • ")
 }
 
@@ -664,6 +741,8 @@ data class DailyProductionLog(
     val shiftOrLine: String = "",
     val supervisor: String = "",
     val notes: String = "",
+    val rawMaterialLinks: List<RawMaterialLinkSpec> = emptyList(),
+    val linkedRawMaterialIds: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -710,6 +789,65 @@ data class DailyProductionConsumption(
     val qtyToUse: Double,
     val preferredLogId: String? = null
 )
+
+data class DailyProductionBatchItemInput(
+    val customerName: String = "",
+    val itemName: String = "",
+    val itemSize: String = "",
+    val brandType: String = ItemCatalogUtils.BRANDED,
+    val producedQty: Double = 0.0,
+    val unit: String = "pcs",
+    val rawMaterialLinks: List<RawMaterialLinkSpec> = emptyList()
+)
+
+data class DailyProductionLedgerSummary(
+    val periodEntriesCount: Int = 0,
+    val periodProducedQty: Double = 0.0,
+    val periodUsedQty: Double = 0.0,
+    val periodRemainingQty: Double = 0.0,
+    val periodBrandedEntriesCount: Int = 0,
+    val periodBrandedProducedQty: Double = 0.0,
+    val periodNonBrandedEntriesCount: Int = 0,
+    val periodNonBrandedProducedQty: Double = 0.0,
+    val allTimeEntriesCount: Int = 0,
+    val allTimeProducedQty: Double = 0.0,
+    val allTimeUsedQty: Double = 0.0,
+    val allTimeRemainingQty: Double = 0.0,
+    val allTimeBrandedProducedQty: Double = 0.0,
+    val allTimeNonBrandedProducedQty: Double = 0.0,
+    val activePoolsCount: Int = 0
+)
+
+object DailyProductionLedgerCalculator {
+    fun compute(
+        periodLogs: List<DailyProductionLog>,
+        allLogs: List<DailyProductionLog>,
+        pools: List<DailyProductionPoolSummary> = DailyProductionPoolCalculator.buildPools(allLogs)
+    ): DailyProductionLedgerSummary {
+        val periodBranded = periodLogs.filter { !it.isNonBranded }
+        val periodNonBranded = periodLogs.filter { it.isNonBranded }
+        val allBranded = allLogs.filter { !it.isNonBranded }
+        val allNonBranded = allLogs.filter { it.isNonBranded }
+
+        return DailyProductionLedgerSummary(
+            periodEntriesCount = periodLogs.size,
+            periodProducedQty = periodLogs.sumOf { it.producedQty.coerceAtLeast(0.0) },
+            periodUsedQty = periodLogs.sumOf { it.usedQty.coerceAtLeast(0.0) },
+            periodRemainingQty = periodLogs.sumOf { it.remainingQty },
+            periodBrandedEntriesCount = periodBranded.size,
+            periodBrandedProducedQty = periodBranded.sumOf { it.producedQty.coerceAtLeast(0.0) },
+            periodNonBrandedEntriesCount = periodNonBranded.size,
+            periodNonBrandedProducedQty = periodNonBranded.sumOf { it.producedQty.coerceAtLeast(0.0) },
+            allTimeEntriesCount = allLogs.size,
+            allTimeProducedQty = allLogs.sumOf { it.producedQty.coerceAtLeast(0.0) },
+            allTimeUsedQty = allLogs.sumOf { it.usedQty.coerceAtLeast(0.0) },
+            allTimeRemainingQty = allLogs.sumOf { it.remainingQty },
+            allTimeBrandedProducedQty = allBranded.sumOf { it.producedQty.coerceAtLeast(0.0) },
+            allTimeNonBrandedProducedQty = allNonBranded.sumOf { it.producedQty.coerceAtLeast(0.0) },
+            activePoolsCount = pools.count { it.totalAvailableQty > 0.001 }
+        )
+    }
+}
 
 object DailyProductionPoolCalculator {
     fun normalizeCustomerName(raw: String): String =

@@ -88,6 +88,7 @@ import com.example.data.model.OrderLineItem
 import com.example.data.model.OrderPricingCalculator
 import com.example.data.model.OrderProfitResolver
 import com.example.data.model.OrderStatus
+import com.example.data.model.PaymentChannels
 import com.example.data.model.PaymentStatus
 import com.example.data.model.ProfitSettings
 import com.example.data.model.RegularPriceItem
@@ -174,6 +175,7 @@ fun OrderEditorSheet(
         notes: String,
         status: OrderStatus,
         paymentStatus: PaymentStatus,
+        paymentMethod: String,
         collectedBy: String,
         saveCustomerToDirectory: Boolean
     ) -> Unit
@@ -330,6 +332,9 @@ fun OrderEditorSheet(
     }
     var collectedBy by remember(existingOrder) {
         mutableStateOf(existingOrder?.lastCollectedBy?.trim()?.take(80) ?: "")
+    }
+    var paymentMethod by remember(existingOrder) {
+        mutableStateOf(existingOrder?.lastPaymentMethod?.trim()?.ifBlank { "Cash" } ?: "Cash")
     }
     val quickCollectors = remember(collectorSuggestions) {
         val defaults = listOf("Owner", "Manager", "Rider", "Cashier")
@@ -2519,6 +2524,29 @@ fun OrderEditorSheet(
 
             if (paymentStatus == PaymentStatus.PAID || paymentStatus == PaymentStatus.PARTIAL) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Payment Channel (Cash / Bank / Mobile Banking) • ${PaymentChannels.channelGroup(paymentMethod)}",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                    ) {
+                        PaymentChannels.DELIVERY_COLLECTION_METHODS.forEach { method ->
+                            val selected = paymentMethod.equals(method, ignoreCase = true)
+                            FilterChip(
+                                selected = selected,
+                                enabled = !isCancelled,
+                                onClick = { paymentMethod = method },
+                                label = { Text(method) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("order_payment_channel_${method.lowercase().replace(" ", "_")}")
+                            )
+                        }
+                    }
                     OutlinedTextField(
                         value = collectedBy,
                         onValueChange = { collectedBy = it.take(80) },
@@ -3065,6 +3093,7 @@ fun OrderEditorSheet(
                                     notes,
                                     status,
                                     paymentStatus,
+                                    if (paymentStatus == PaymentStatus.UNPAID) "" else paymentMethod.trim().ifBlank { "Cash" },
                                     if (paymentStatus == PaymentStatus.UNPAID) "" else collectedBy.trim(),
                                     saveCustomerChecked
                                 )

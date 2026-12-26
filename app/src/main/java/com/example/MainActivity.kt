@@ -72,6 +72,11 @@ import com.example.data.model.ItemCatalogUtils
 import com.example.data.model.OrderStatus
 import com.example.data.model.PaymentStatus
 import com.example.data.model.ProductionBatch
+import com.example.data.model.QcItemReadySummary
+import com.example.data.model.QcRecord
+import com.example.data.model.RawMaterialBalanceSummary
+import com.example.data.model.RawMaterialEntry
+import com.example.data.model.RawMaterialEntryType
 import com.example.data.model.RegularPriceItem
 import com.example.data.repository.DailyOpsRepository
 import com.example.notifications.DeliveryNotificationHelper
@@ -88,6 +93,7 @@ import com.example.ui.components.SpaceCyberBackdrop
 import com.example.ui.components.VaultSecurityPrefs
 import com.example.ui.screens.AiToolsDashboardScreen
 import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.BankMobileStatementScreen
 import com.example.ui.screens.CustomersScreen
 import com.example.ui.screens.DailyProductionScreen
 import com.example.ui.screens.DeliveryScreen
@@ -96,9 +102,12 @@ import com.example.ui.screens.ItemsScreen
 import com.example.ui.screens.OrdersScreen
 import com.example.ui.screens.OverviewScreen
 import com.example.ui.screens.ProductionScreen
+import com.example.ui.screens.QcScreen
+import com.example.ui.screens.RawMaterialScreen
 import com.example.ui.screens.RegularPriceScreen
 import com.example.ui.screens.ReportsScreen
 import com.example.ui.screens.SecurityScannerScreen
+import com.example.ui.sheets.CollectDeliveryPaymentSheet
 import com.example.ui.sheets.CollectPaymentSheet
 import com.example.ui.sheets.CustomerEditorSheet
 import com.example.ui.sheets.DailyProductionEditorSheet
@@ -109,6 +118,9 @@ import com.example.ui.sheets.ExpenseEditorSheet
 import com.example.ui.sheets.LogProductionRunSheet
 import com.example.ui.sheets.OrderEditorSheet
 import com.example.ui.sheets.ProductionEditorSheet
+import com.example.ui.sheets.QcDispatchReadyDialog
+import com.example.ui.sheets.QcEditorSheet
+import com.example.ui.sheets.RawMaterialEditorSheet
 import com.example.ui.sheets.RegularPriceEditorSheet
 import com.example.ui.sheets.SubmitProductionToDeliverySheet
 import com.example.ui.theme.DailyOpsTheme
@@ -129,7 +141,10 @@ private enum class DailyOpsTab(val label: String) {
     ORDERS("Orders"),
     PRODUCTION("Production"),
     DAILY_PRODUCTION("Daily Prod"),
+    RAW_MATERIAL("Raw Material"),
+    QC("QC & Pack"),
     DELIVERY("Delivery"),
+    BANK_MOBILE("Bank & Mobile"),
     ITEMS("Items"),
     CUSTOMERS("Customers"),
     REGULAR_PRICE("Regular Price")
@@ -150,6 +165,7 @@ private sealed interface ActiveEditor {
     ) : ActiveEditor
 
     data class CollectPayment(val order: CustomerOrder) : ActiveEditor
+    data class CollectDeliveryPayment(val delivery: DeliveryRecord) : ActiveEditor
     data class Production(val existing: ProductionBatch? = null) : ActiveEditor
     data class DailyProduction(
         val existing: DailyProductionLog? = null,
@@ -159,6 +175,19 @@ private sealed interface ActiveEditor {
         val prefillBrandType: String = "",
         val prefillUnit: String = "pcs"
     ) : ActiveEditor
+
+    data class RawMaterial(
+        val existing: RawMaterialEntry? = null,
+        val initialType: RawMaterialEntryType = RawMaterialEntryType.IN,
+        val prefillBalance: RawMaterialBalanceSummary? = null
+    ) : ActiveEditor
+
+    data class Qc(
+        val existing: QcRecord? = null,
+        val prefillSummary: QcItemReadySummary? = null
+    ) : ActiveEditor
+
+    data class QcDispatch(val record: QcRecord) : ActiveEditor
 
     data class LogProductionRun(val batch: ProductionBatch) : ActiveEditor
     data class SubmitToDelivery(val batch: ProductionBatch) : ActiveEditor
@@ -392,7 +421,10 @@ private fun DailyOpsMainFeature(
             DailyOpsTab.ORDERS -> SidebarDestination.ORDERS
             DailyOpsTab.PRODUCTION -> SidebarDestination.PRODUCTION
             DailyOpsTab.DAILY_PRODUCTION -> SidebarDestination.DAILY_PRODUCTION
+            DailyOpsTab.RAW_MATERIAL -> SidebarDestination.RAW_MATERIAL
+            DailyOpsTab.QC -> SidebarDestination.QC
             DailyOpsTab.DELIVERY -> SidebarDestination.DELIVERY
+            DailyOpsTab.BANK_MOBILE -> SidebarDestination.BANK_MOBILE
             DailyOpsTab.ITEMS -> SidebarDestination.ITEMS
             DailyOpsTab.CUSTOMERS -> SidebarDestination.CUSTOMERS
             DailyOpsTab.REGULAR_PRICE -> SidebarDestination.REGULAR_PRICE
@@ -460,7 +492,11 @@ private fun DailyOpsMainFeature(
                         ordersCount = loadedDashboard?.allOrders?.size ?: 0,
                         batchesCount = loadedDashboard?.allProductions?.size ?: 0,
                         dailyProdDueCount = dailyProdDueCount,
+                        rawMaterialCount = loadedDashboard?.rawMaterialSummary?.totalMaterialsCount ?: 0,
+                        qcReadyItemsCount = loadedDashboard?.qcSummary?.readyItemsCount ?: 0,
                         deliveriesCount = loadedDashboard?.allDeliveries?.size ?: 0,
+                        bankMobileTxCount = loadedDashboard?.bankMobileStatementSummary?.totalTxCount ?: 0,
+                        bankMobileNetAmount = loadedDashboard?.bankMobileStatementSummary?.combinedNet ?: 0.0,
                         trackedItemsCount = trackedItemsCount,
                         customersCount = loadedDashboard?.allCustomers?.size ?: 0,
                         brandedPriceCount = brandedPriceCount,
@@ -490,9 +526,21 @@ private fun DailyOpsMainFeature(
                                     activeOverlay = OverlayHub.NONE
                                     currentTab = DailyOpsTab.DAILY_PRODUCTION
                                 }
+                                SidebarDestination.RAW_MATERIAL -> {
+                                    activeOverlay = OverlayHub.NONE
+                                    currentTab = DailyOpsTab.RAW_MATERIAL
+                                }
+                                SidebarDestination.QC -> {
+                                    activeOverlay = OverlayHub.NONE
+                                    currentTab = DailyOpsTab.QC
+                                }
                                 SidebarDestination.DELIVERY -> {
                                     activeOverlay = OverlayHub.NONE
                                     currentTab = DailyOpsTab.DELIVERY
+                                }
+                                SidebarDestination.BANK_MOBILE -> {
+                                    activeOverlay = OverlayHub.NONE
+                                    currentTab = DailyOpsTab.BANK_MOBILE
                                 }
                                 SidebarDestination.ITEMS -> {
                                     activeOverlay = OverlayHub.NONE
@@ -523,6 +571,14 @@ private fun DailyOpsMainFeature(
                         onAddDailyProduction = {
                             scope.launch { drawerState.close() }
                             activeEditor = ActiveEditor.DailyProduction()
+                        },
+                        onAddRawMaterial = {
+                            scope.launch { drawerState.close() }
+                            activeEditor = ActiveEditor.RawMaterial(initialType = RawMaterialEntryType.IN)
+                        },
+                        onAddQc = {
+                            scope.launch { drawerState.close() }
+                            activeEditor = ActiveEditor.Qc()
                         },
                         onAddCustomer = {
                             scope.launch { drawerState.close() }
@@ -674,8 +730,14 @@ private fun DailyOpsMainFeature(
                                         onCollectPayment = { order ->
                                             activeEditor = ActiveEditor.CollectPayment(order)
                                         },
+                                        onCollectDeliveryPayment = { deliv ->
+                                            activeEditor = ActiveEditor.CollectDeliveryPayment(deliv)
+                                        },
                                         onEditOrder = { order ->
                                             activeEditor = ActiveEditor.Order(existing = order)
+                                        },
+                                        onEditDelivery = { deliv ->
+                                            activeEditor = ActiveEditor.Delivery(deliv)
                                         },
                                         onBackToHome = {
                                             activeOverlay = OverlayHub.NONE
@@ -757,7 +819,10 @@ private fun DailyOpsMainFeature(
                                                         DailyOpsTab.ORDERS -> "Search customer, item, phone..."
                                                         DailyOpsTab.PRODUCTION -> "Search product, order, batch..."
                                                         DailyOpsTab.DAILY_PRODUCTION -> "Search customer, item, size, brand..."
+                                                        DailyOpsTab.RAW_MATERIAL -> "Search material, supplier, category, challan..."
+                                                        DailyOpsTab.QC -> "Search item, customer, batch, inspector..."
                                                         DailyOpsTab.DELIVERY -> "Search recipient, driver, address..."
+                                                        DailyOpsTab.BANK_MOBILE -> "Search customer, Bank, bKash, Nagad, TrxID..."
                                                         DailyOpsTab.ITEMS -> "Search item name, brand, size, unit..."
                                                         DailyOpsTab.CUSTOMERS -> "Search customer name, phone, address..."
                                                         DailyOpsTab.REGULAR_PRICE -> "Search item name, size, colour, price..."
@@ -773,6 +838,14 @@ private fun DailyOpsMainFeature(
                                                     onToggleAllDates = { viewModel.toggleShowAllDates() },
                                                     onAddOrderClick = { activeEditor = ActiveEditor.Order() },
                                                     onAddProductionClick = { activeEditor = ActiveEditor.Production() },
+                                                    onAddDailyProductionClick = { activeEditor = ActiveEditor.DailyProduction() },
+                                                    onAddRawMaterialInClick = {
+                                                        activeEditor = ActiveEditor.RawMaterial(initialType = RawMaterialEntryType.IN)
+                                                    },
+                                                    onAddRawMaterialOutClick = {
+                                                        activeEditor = ActiveEditor.RawMaterial(initialType = RawMaterialEntryType.OUT)
+                                                    },
+                                                    onAddQcClick = { activeEditor = ActiveEditor.Qc() },
                                                     onAddCustomerClick = { activeEditor = ActiveEditor.Customer() },
                                                     onAddExpenseClick = { activeEditor = ActiveEditor.Expense() },
                                                     onEditProfitSettingsClick = {
@@ -790,12 +863,24 @@ private fun DailyOpsMainFeature(
                                                     onOpenSecurityVault = { activeOverlay = OverlayHub.SECURITY_VAULT },
                                                     onNavigateOrders = { currentTab = DailyOpsTab.ORDERS },
                                                     onNavigateProduction = { currentTab = DailyOpsTab.PRODUCTION },
+                                                    onNavigateDailyProduction = { currentTab = DailyOpsTab.DAILY_PRODUCTION },
+                                                    onNavigateRawMaterial = { currentTab = DailyOpsTab.RAW_MATERIAL },
+                                                    onNavigateQc = { currentTab = DailyOpsTab.QC },
                                                     onNavigateDelivery = { currentTab = DailyOpsTab.DELIVERY },
+                                                    onNavigateBankMobile = { currentTab = DailyOpsTab.BANK_MOBILE },
                                                     onNavigateCustomers = { currentTab = DailyOpsTab.CUSTOMERS },
                                                     onNavigateItems = { currentTab = DailyOpsTab.ITEMS },
                                                     onEditOrder = { order -> activeEditor = ActiveEditor.Order(existing = order) },
                                                     onEditExpense = { expense -> activeEditor = ActiveEditor.Expense(existing = expense) },
                                                     onEditProduction = { batch -> activeEditor = ActiveEditor.Production(batch) },
+                                                    onEditDailyProduction = { log -> activeEditor = ActiveEditor.DailyProduction(existing = log) },
+                                                    onEditRawMaterial = { entry ->
+                                                        activeEditor = ActiveEditor.RawMaterial(
+                                                            existing = entry,
+                                                            initialType = entry.type
+                                                        )
+                                                    },
+                                                    onEditQc = { rec -> activeEditor = ActiveEditor.Qc(existing = rec) },
                                                     onSubmitProductionToDelivery = { batch ->
                                                         activeEditor = ActiveEditor.SubmitToDelivery(batch)
                                                     },
@@ -888,6 +973,51 @@ private fun DailyOpsMainFeature(
                                                     modifier = Modifier.weight(1f)
                                                 )
 
+                                                DailyOpsTab.RAW_MATERIAL -> RawMaterialScreen(
+                                                    entries = data.rawMaterialEntries,
+                                                    summary = data.rawMaterialSummary,
+                                                    searchQuery = data.searchQuery,
+                                                    showDateBadge = data.showAllDates,
+                                                    onAddIn = { bal ->
+                                                        activeEditor = ActiveEditor.RawMaterial(
+                                                            initialType = RawMaterialEntryType.IN,
+                                                            prefillBalance = bal
+                                                        )
+                                                    },
+                                                    onAddOut = { bal ->
+                                                        activeEditor = ActiveEditor.RawMaterial(
+                                                            initialType = RawMaterialEntryType.OUT,
+                                                            prefillBalance = bal
+                                                        )
+                                                    },
+                                                    onEditEntry = { entry ->
+                                                        activeEditor = ActiveEditor.RawMaterial(
+                                                            existing = entry,
+                                                            initialType = entry.type
+                                                        )
+                                                    },
+                                                    onDeleteEntry = { entryId -> viewModel.deleteRawMaterialEntry(entryId) },
+                                                    modifier = Modifier.weight(1f)
+                                                )
+
+                                                DailyOpsTab.QC -> QcScreen(
+                                                    records = data.qcRecords,
+                                                    summary = data.qcSummary,
+                                                    searchQuery = data.searchQuery,
+                                                    showDateBadge = data.showAllDates,
+                                                    onAddQc = { readySummary ->
+                                                        activeEditor = ActiveEditor.Qc(prefillSummary = readySummary)
+                                                    },
+                                                    onEditRecord = { rec ->
+                                                        activeEditor = ActiveEditor.Qc(existing = rec)
+                                                    },
+                                                    onDispatchFromRecord = { rec ->
+                                                        activeEditor = ActiveEditor.QcDispatch(rec)
+                                                    },
+                                                    onDeleteRecord = { recId -> viewModel.deleteQcRecord(recId) },
+                                                    modifier = Modifier.weight(1f)
+                                                )
+
                                                 DailyOpsTab.DELIVERY -> DeliveryScreen(
                                                     deliveries = data.deliveries,
                                                     ordersById = remember(data.allOrders) {
@@ -912,6 +1042,9 @@ private fun DailyOpsMainFeature(
                                                     showDateBadge = data.showAllDates,
                                                     onGoToProduction = { currentTab = DailyOpsTab.PRODUCTION },
                                                     onEditDelivery = { delivery -> activeEditor = ActiveEditor.Delivery(delivery) },
+                                                    onCollectDeliveryPayment = { delivery ->
+                                                        activeEditor = ActiveEditor.CollectDeliveryPayment(delivery)
+                                                    },
                                                     onUpdateStatus = { delivery, status ->
                                                         viewModel.updateDeliveryStatus(delivery, status)
                                                     },
@@ -925,6 +1058,16 @@ private fun DailyOpsMainFeature(
                                                         )
                                                     },
                                                     onDeleteDelivery = { deliveryId -> viewModel.deleteDelivery(deliveryId) },
+                                                    modifier = Modifier.weight(1f)
+                                                )
+
+                                                DailyOpsTab.BANK_MOBILE -> BankMobileStatementScreen(
+                                                    dashboard = data,
+                                                    onOpenDueList = { activeOverlay = OverlayHub.DUE_LIST },
+                                                    onAddExpenseClick = { activeEditor = ActiveEditor.Expense() },
+                                                    onOpenOrder = { order -> activeEditor = ActiveEditor.Order(existing = order) },
+                                                    onOpenDelivery = { delivery -> activeEditor = ActiveEditor.Delivery(delivery) },
+                                                    onOpenExpense = { expense -> activeEditor = ActiveEditor.Expense(existing = expense) },
                                                     modifier = Modifier.weight(1f)
                                                 )
 
@@ -1071,7 +1214,7 @@ private fun DailyOpsMainFeature(
                            subtotalAmount, vatPercent, vatAmount, taxPercent, taxAmount,
                            totalAmount, totalCostAmount, profitPercent, paidAmount, deliveryAddress, estimatedDeliveryDate,
                            urgentDelivery, deliveryWithinDays, notes, status,
-                           paymentStatus, collectedBy, saveCustomerToDirectory ->
+                           paymentStatus, paymentMethod, collectedBy, saveCustomerToDirectory ->
                     viewModel.saveOrder(
                         existingOrder = targetExistingOrder ?: editor.existing,
                         dateKey = dateKey,
@@ -1095,6 +1238,7 @@ private fun DailyOpsMainFeature(
                         notes = notes,
                         status = status,
                         paymentStatus = paymentStatus,
+                        paymentMethod = paymentMethod,
                         collectedBy = collectedBy,
                         saveCustomerToDirectory = saveCustomerToDirectory,
                         onSaved = { activeEditor = null }
@@ -1204,6 +1348,8 @@ private fun DailyOpsMainFeature(
                 customerItemPresets = customerItemPresets,
                 allRegularPrices = allRegularPrices,
                 existingPools = successData?.dailyProductionPools.orEmpty(),
+                rawMaterialBalances = successData?.rawMaterialSummary?.balances.orEmpty(),
+                historicalDailyProductions = successData?.allDailyProductions.orEmpty(),
                 defaultDateKey = currentDateKey,
                 isSaving = isSaving,
                 saveError = saveError,
@@ -1212,7 +1358,7 @@ private fun DailyOpsMainFeature(
                     activeEditor = null
                 },
                 onSave = { dateKey, customerName, itemName, itemSize, brandType,
-                           producedQty, unit, shiftOrLine, supervisor, notes ->
+                           producedQty, unit, shiftOrLine, supervisor, notes, rawMaterialLinks ->
                     viewModel.saveDailyProduction(
                         existingLog = editor.existing,
                         dateKey = dateKey,
@@ -1225,8 +1371,124 @@ private fun DailyOpsMainFeature(
                         shiftOrLine = shiftOrLine,
                         supervisor = supervisor,
                         notes = notes,
+                        rawMaterialLinks = rawMaterialLinks,
                         onSaved = { activeEditor = null }
                     )
+                },
+                onSaveBatch = { dateKey, items, shiftOrLine, supervisor, notes ->
+                    viewModel.saveDailyProductionBatch(
+                        dateKey = dateKey,
+                        items = items,
+                        shiftOrLine = shiftOrLine,
+                        supervisor = supervisor,
+                        notes = notes,
+                        onSaved = { activeEditor = null }
+                    )
+                }
+            )
+        }
+
+        is ActiveEditor.RawMaterial -> {
+            RawMaterialEditorSheet(
+                existingEntry = editor.existing,
+                initialEntryType = editor.initialType,
+                prefillBalance = editor.prefillBalance,
+                existingBalances = successData?.rawMaterialSummary?.balances.orEmpty(),
+                defaultDateKey = currentDateKey,
+                isSaving = isSaving,
+                saveError = saveError,
+                onDismiss = {
+                    viewModel.clearSaveError()
+                    activeEditor = null
+                },
+                onSave = { dateKey, entryType, materialName, materialCategory, materialSize,
+                           materialNature, lowStockThreshold,
+                           quantity, unit, unitCost, totalCost, paidAmount,
+                           supplierName, referenceNo, usedFor, notes ->
+                    viewModel.saveRawMaterialEntry(
+                        existingEntry = editor.existing,
+                        dateKey = dateKey,
+                        entryType = entryType,
+                        materialName = materialName,
+                        materialCategory = materialCategory,
+                        materialSize = materialSize,
+                        materialNature = materialNature,
+                        lowStockThreshold = lowStockThreshold,
+                        quantity = quantity,
+                        unit = unit,
+                        unitCost = unitCost,
+                        totalCost = totalCost,
+                        paidAmount = paidAmount,
+                        supplierName = supplierName,
+                        referenceNo = referenceNo,
+                        usedFor = usedFor,
+                        notes = notes,
+                        onSaved = { activeEditor = null }
+                    )
+                }
+            )
+        }
+
+        is ActiveEditor.Qc -> {
+            QcEditorSheet(
+                existingRecord = editor.existing,
+                prefillSummary = editor.prefillSummary,
+                savedCustomers = savedCustomers,
+                savedItems = savedItems,
+                allRegularPrices = allRegularPrices,
+                rawMaterialBalances = successData?.rawMaterialSummary?.balances.orEmpty(),
+                historicalQcRecords = successData?.allQcRecords.orEmpty(),
+                defaultDateKey = currentDateKey,
+                isSaving = isSaving,
+                saveError = saveError,
+                onDismiss = {
+                    viewModel.clearSaveError()
+                    activeEditor = null
+                },
+                onSaveSingle = { dateKey, customerName, itemName, itemSize, brandType,
+                                 qcPassedQty, packedQty, rejectedQty, unit,
+                                 inspectorName, packBatchNo, notes, rawMaterialLinks ->
+                    viewModel.saveQcRecord(
+                        existingRecord = editor.existing,
+                        dateKey = dateKey,
+                        customerName = customerName,
+                        itemName = itemName,
+                        itemSize = itemSize,
+                        brandType = brandType,
+                        qcPassedQty = qcPassedQty,
+                        packedQty = packedQty,
+                        rejectedQty = rejectedQty,
+                        unit = unit,
+                        inspectorName = inspectorName,
+                        packBatchNo = packBatchNo,
+                        notes = notes,
+                        rawMaterialLinks = rawMaterialLinks,
+                        onSaved = { activeEditor = null }
+                    )
+                },
+                onSaveBatch = { dateKey, items, inspectorName, packBatchNo, notes ->
+                    viewModel.saveQcRecordBatch(
+                        dateKey = dateKey,
+                        items = items,
+                        inspectorName = inspectorName,
+                        packBatchNo = packBatchNo,
+                        notes = notes,
+                        onSaved = { activeEditor = null }
+                    )
+                }
+            )
+        }
+
+        is ActiveEditor.QcDispatch -> {
+            QcDispatchReadyDialog(
+                record = editor.record,
+                onDismiss = { activeEditor = null },
+                onConfirmDispatchedQty = { newDispatchedQty ->
+                    viewModel.updateQcDispatchedQty(
+                        record = editor.record,
+                        newDispatchedQty = newDispatchedQty
+                    )
+                    activeEditor = null
                 }
             )
         }
@@ -1294,9 +1556,10 @@ private fun DailyOpsMainFeature(
                 onSubmit = { dispatchDateKey, dispatchedQty, dispatchedItems, targetDeliveryId,
                              producedQtyOverride, updatedProductionItems,
                              customerName, customerPhone, deliveryAddress, deliveryMedia,
-                             driverName, vehicleNote, courierName, courierBranch, courierSlipNo,
+                             driverName, vehicleNote, courierName, courierBranch, courierSlipNo, companyChallanNo,
                              conditionEnabled, conditionAmount, conditionReceived, conditionReceivedDate,
-                             deliveryAmount, codAmount, deliveryFee, courierChargePayer, notes ->
+                             deliveryAmount, codAmount, deliveryFee, courierChargePayer,
+                             paymentTerm, paidAmount, dueAmount, paymentMethod, collectedBy, notes ->
                     viewModel.submitProductionToDelivery(
                         batch = editor.batch,
                         dispatchDateKey = dispatchDateKey,
@@ -1314,6 +1577,7 @@ private fun DailyOpsMainFeature(
                         courierName = courierName,
                         courierBranch = courierBranch,
                         courierSlipNo = courierSlipNo,
+                        companyChallanNo = companyChallanNo,
                         conditionEnabled = conditionEnabled,
                         conditionAmount = conditionAmount,
                         conditionReceived = conditionReceived,
@@ -1322,6 +1586,11 @@ private fun DailyOpsMainFeature(
                         codAmount = codAmount,
                         deliveryFee = deliveryFee,
                         courierChargePayer = courierChargePayer,
+                        paymentTerm = paymentTerm,
+                        paidAmount = paidAmount,
+                        dueAmount = dueAmount,
+                        paymentMethod = paymentMethod,
+                        collectedBy = collectedBy,
                         notes = notes,
                         onSubmitted = { activeEditor = null }
                     )
@@ -1340,8 +1609,9 @@ private fun DailyOpsMainFeature(
                 },
                 onSave = { dateKey, customerName, customerPhone, deliveryAddress, itemsSummary,
                            deliveryMedia, driverName, vehicleNote, courierName,
-                           courierBranch, courierSlipNo, conditionEnabled,
+                           courierBranch, courierSlipNo, companyChallanNo, conditionEnabled,
                            conditionAmount, conditionReceived, conditionReceivedDate,
+                           deliveryAmount, paymentTerm, paidAmount, dueAmount,
                            codAmount, deliveryFee, courierChargePayer, notes, status ->
                     viewModel.updateExistingDelivery(
                         delivery = editor.existing,
@@ -1356,10 +1626,15 @@ private fun DailyOpsMainFeature(
                         courierName = courierName,
                         courierBranch = courierBranch,
                         courierSlipNo = courierSlipNo,
+                        companyChallanNo = companyChallanNo,
                         conditionEnabled = conditionEnabled,
                         conditionAmount = conditionAmount,
                         conditionReceived = conditionReceived,
                         conditionReceivedDate = conditionReceivedDate,
+                        deliveryAmount = deliveryAmount,
+                        paymentTerm = paymentTerm,
+                        paidAmount = paidAmount,
+                        dueAmount = dueAmount,
                         codAmount = codAmount,
                         deliveryFee = deliveryFee,
                         courierChargePayer = courierChargePayer,
@@ -1424,6 +1699,31 @@ private fun DailyOpsMainFeature(
                         collectedBy = collectedBy,
                         referenceNote = referenceNote,
                         markConditionDeliveryIds = markConditionDeliveryIds,
+                        onSaved = { activeEditor = null }
+                    )
+                }
+            )
+        }
+
+        is ActiveEditor.CollectDeliveryPayment -> {
+            CollectDeliveryPaymentSheet(
+                delivery = editor.delivery,
+                collectorSuggestions = collectorSuggestions,
+                isSaving = isSaving,
+                saveError = saveError,
+                onDismiss = {
+                    viewModel.clearSaveError()
+                    activeEditor = null
+                },
+                onConfirmPayment = { amountPaidNow, paidDate, paymentMethod, collectedBy, referenceNote, alsoSyncLinkedOrder ->
+                    viewModel.collectDeliveryPayment(
+                        delivery = editor.delivery,
+                        amountPaidNow = amountPaidNow,
+                        paidDate = paidDate,
+                        paymentMethod = paymentMethod,
+                        collectedBy = collectedBy,
+                        referenceNote = referenceNote,
+                        alsoSyncLinkedOrder = alsoSyncLinkedOrder,
                         onSaved = { activeEditor = null }
                     )
                 }

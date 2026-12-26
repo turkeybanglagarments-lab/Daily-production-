@@ -216,6 +216,7 @@ function validDeliveryPayload(uid, overrides = {}) {
     courierName: "Sundarban Courier",
     courierBranch: "Banani Branch",
     courierSlipNo: "CN-99201",
+    companyChallanNo: "CH-2026-001",
     conditionEnabled: true,
     conditionAmount: 1400,
     conditionReceived: false,
@@ -769,6 +770,7 @@ test("Owner production-to-delivery CRUD with Rider/Courier/Condition succeeds; i
       courierName: "",
       courierBranch: "",
       courierSlipNo: "",
+      companyChallanNo: "CH-2026-002",
       conditionEnabled: false,
       conditionAmount: 0,
       conditionReceived: false,
@@ -777,6 +779,17 @@ test("Owner production-to-delivery CRUD with Rider/Courier/Condition succeeds; i
       status: "DELIVERED",
       notes: "Signed by manager",
       updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/deliveries/deliv_bad_challan`).set(
+      validDeliveryPayload(ALICE_UID, { companyChallanNo: "C".repeat(65) })
+    )
+  );
+  await assertFails(
+    delivRef.update({
+      companyChallanNo: "C".repeat(65),
+      updatedAt: new Date(Date.now() - 480),
     })
   );
   await assertFails(
@@ -1248,4 +1261,516 @@ test("ProfitSettings (profitConfig) & percentage-based profit fields across cust
     )
   );
 });
+
+test("dailyProductions multi-item batch write allows mixed Branded and Non Branded and rejects invalid Branded atomically", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+
+  const validBatch = aliceDb.batch();
+  validBatch.set(
+    aliceDb.doc(`users/${ALICE_UID}/dailyProductions/dp_batch_1`),
+    validDailyProductionPayload(ALICE_UID, {
+      brandType: "Branded",
+      customerName: "Rahim Traders",
+      customerNameLower: "rahim traders",
+      itemName: "Artisan Bakery Box",
+      itemNameLower: "artisan bakery box",
+      producedQty: 80,
+    })
+  );
+  validBatch.set(
+    aliceDb.doc(`users/${ALICE_UID}/dailyProductions/dp_batch_2`),
+    validDailyProductionPayload(ALICE_UID, {
+      brandType: "Non Branded",
+      customerName: "",
+      customerNameLower: "",
+      itemName: "Plain Kraft Bag",
+      itemNameLower: "plain kraft bag",
+      producedQty: 120,
+      unit: "pcs",
+    })
+  );
+  await assertSucceeds(validBatch.commit());
+
+  const invalidBatch = aliceDb.batch();
+  invalidBatch.set(
+    aliceDb.doc(`users/${ALICE_UID}/dailyProductions/dp_batch_3`),
+    validDailyProductionPayload(ALICE_UID, {
+      brandType: "Non Branded",
+      customerName: "",
+      customerNameLower: "",
+      itemName: "Stock Roll",
+      itemNameLower: "stock roll",
+      producedQty: 50,
+    })
+  );
+  invalidBatch.set(
+    aliceDb.doc(`users/${ALICE_UID}/dailyProductions/dp_batch_4`),
+    validDailyProductionPayload(ALICE_UID, {
+      brandType: "Branded",
+      customerName: "",
+      customerNameLower: "",
+      itemName: "Broken Branded Box",
+      itemNameLower: "broken branded box",
+      producedQty: 30,
+    })
+  );
+  await assertFails(invalidBatch.commit());
+});
+
+test("rawMaterialEntries IN/OUT ledger CRUD, bounds, and cross-user isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const now = new Date(Date.now() - 1000);
+
+  const inRef = aliceDb.doc(`users/${ALICE_UID}/rawMaterialEntries/rm_in_1`);
+  await assertSucceeds(
+    inRef.set({
+      userId: ALICE_UID,
+      dateKey: "2026-12-26",
+      entryType: "IN",
+      materialName: "Kraft Paper Roll",
+      materialNameLower: "kraft paper roll",
+      materialCategory: "Paper",
+      materialSize: "120 GSM",
+      quantity: 500,
+      unit: "kg",
+      unitCost: 110,
+      totalCost: 55000,
+      paidAmount: 40000,
+      supplierName: "Meghna Paper Mills",
+      referenceNo: "BILL-101",
+      usedFor: "",
+      notes: "Morning stock",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  const outRef = aliceDb.doc(`users/${ALICE_UID}/rawMaterialEntries/rm_out_1`);
+  await assertSucceeds(
+    outRef.set({
+      userId: ALICE_UID,
+      dateKey: "2026-12-26",
+      entryType: "OUT",
+      materialName: "Kraft Paper Roll",
+      materialNameLower: "kraft paper roll",
+      materialCategory: "Paper",
+      materialSize: "120 GSM",
+      quantity: 120,
+      unit: "kg",
+      unitCost: 110,
+      totalCost: 13200,
+      paidAmount: 0,
+      supplierName: "",
+      referenceNo: "ISSUE-05",
+      usedFor: "Cake Box Line A",
+      notes: "Issued to floor",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    inRef.update({
+      paidAmount: 55000,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Invalid entryType, zero qty, cross-user & unauth rejected
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/rawMaterialEntries/rm_bad_type`).set({
+      userId: ALICE_UID,
+      dateKey: "2026-12-26",
+      entryType: "ADJUST",
+      materialName: "Ink",
+      materialNameLower: "ink",
+      quantity: 10,
+      unit: "L",
+      unitCost: 100,
+      totalCost: 1000,
+      paidAmount: 1000,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/rawMaterialEntries/rm_bad_qty`).set({
+      userId: ALICE_UID,
+      dateKey: "2026-12-26",
+      entryType: "IN",
+      materialName: "Ink",
+      materialNameLower: "ink",
+      quantity: 0,
+      unit: "L",
+      unitCost: 100,
+      totalCost: 0,
+      paidAmount: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(bobDb.doc(`users/${ALICE_UID}/rawMaterialEntries/rm_in_1`).get());
+  await assertFails(unauthDb.doc(`users/${ALICE_UID}/rawMaterialEntries/rm_in_1`).get());
+  await assertSucceeds(outRef.delete());
+});
+
+test("qcRecords daily QC & Pack CRUD, batch write, ready dispatch bounds, and isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+
+  const qcBatch = aliceDb.batch();
+  const ref1 = aliceDb.doc(`users/${ALICE_UID}/qcRecords/qc_1`);
+  const ref2 = aliceDb.doc(`users/${ALICE_UID}/qcRecords/qc_2`);
+  qcBatch.set(ref1, {
+    userId: ALICE_UID,
+    dateKey: "2026-12-26",
+    customerName: "Rahim Traders",
+    customerNameLower: "rahim traders",
+    itemName: "Printed Cake Box",
+    itemNameLower: "printed cake box",
+    itemSize: "10x10",
+    brandType: "Branded",
+    qcPassedQty: 150,
+    packedQty: 140,
+    rejectedQty: 5,
+    dispatchedQty: 0,
+    unit: "pcs",
+    inspectorName: "Sadia",
+    packBatchNo: "PK-01",
+    notes: "Passed drop test",
+    createdAt: now,
+    updatedAt: now,
+  });
+  qcBatch.set(ref2, {
+    userId: ALICE_UID,
+    dateKey: "2026-12-26",
+    customerName: "",
+    customerNameLower: "",
+    itemName: "Kraft Bag",
+    itemNameLower: "kraft bag",
+    itemSize: "8x10",
+    brandType: "Non Branded",
+    qcPassedQty: 200,
+    packedQty: 200,
+    rejectedQty: 0,
+    dispatchedQty: 40,
+    unit: "pcs",
+    inspectorName: "Sadia",
+    packBatchNo: "PK-02",
+    notes: "",
+    createdAt: now,
+    updatedAt: now,
+  });
+  await assertSucceeds(qcBatch.commit());
+
+  await assertSucceeds(
+    ref1.update({
+      dispatchedQty: 60,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Reject dispatchedQty > packedQty
+  await assertFails(
+    ref1.update({
+      dispatchedQty: 145,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // Reject Branded without customerName
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/qcRecords/qc_bad_branded`).set({
+      userId: ALICE_UID,
+      dateKey: "2026-12-26",
+      customerName: "",
+      customerNameLower: "",
+      itemName: "Logo Box",
+      itemNameLower: "logo box",
+      brandType: "Branded",
+      qcPassedQty: 50,
+      packedQty: 50,
+      rejectedQty: 0,
+      dispatchedQty: 0,
+      unit: "pcs",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertFails(bobDb.doc(`users/${ALICE_UID}/qcRecords/qc_1`).get());
+  await assertSucceeds(ref2.delete());
+});
+
+test("rawMaterialEntries + dailyProductions (UNCOUNTABLE only) + qcRecords (COUNTABLE only) linked deduction separation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+
+  // 1. Create Uncountable (White Sugar) & Countable (Paper Cup) raw material entries
+  await assertSucceeds(
+    aliceDb.doc(`users/${ALICE_UID}/rawMaterialEntries/rm_sugar_in`).set({
+      userId: ALICE_UID,
+      dateKey: "2026-12-26",
+      entryType: "IN",
+      materialName: "White Sugar",
+      materialNameLower: "white sugar",
+      materialCategory: "Sugar & Sweetener",
+      materialSize: "",
+      materialNature: "UNCOUNTABLE",
+      lowStockThreshold: 10,
+      sourceType: "MANUAL",
+      sourceId: "",
+      quantity: 50,
+      unit: "kg",
+      unitCost: 130,
+      totalCost: 6500,
+      paidAmount: 6500,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 2. Daily Production allows linking UNCOUNTABLE raw materials (5g * 10000 = 50 kg OUT)
+  const dpBatch = aliceDb.batch();
+  dpBatch.set(
+    aliceDb.doc(`users/${ALICE_UID}/dailyProductions/dp_sugar_1`),
+    validDailyProductionPayload(ALICE_UID, {
+      brandType: "Non Branded",
+      customerName: "",
+      customerNameLower: "",
+      itemName: "White Sugar Sachet",
+      itemNameLower: "white sugar sachet",
+      producedQty: 10000,
+      unit: "pcs",
+      rawMaterialLinks: [
+        {
+          materialName: "White Sugar",
+          materialUnit: "kg",
+          materialNature: "UNCOUNTABLE",
+          qtyPerPiece: 5,
+          inputUnit: "g",
+          deductedQty: 50,
+          outEntryId: "rm_auto_dp_sugar_1",
+        },
+      ],
+      linkedRawMaterialIds: ["rm_auto_dp_sugar_1"],
+    })
+  );
+  dpBatch.set(aliceDb.doc(`users/${ALICE_UID}/rawMaterialEntries/rm_auto_dp_sugar_1`), {
+    userId: ALICE_UID,
+    dateKey: "2026-12-26",
+    entryType: "OUT",
+    materialName: "White Sugar",
+    materialNameLower: "white sugar",
+    materialNature: "UNCOUNTABLE",
+    sourceType: "DAILY_PRODUCTION",
+    sourceId: "dp_sugar_1",
+    quantity: 50,
+    unit: "kg",
+    unitCost: 130,
+    totalCost: 6500,
+    paidAmount: 0,
+    usedFor: "White Sugar Sachet (10000 pcs)",
+    createdAt: now,
+    updatedAt: now,
+  });
+  await assertSucceeds(dpBatch.commit());
+
+  // 3. Daily Production REJECTS linking COUNTABLE raw materials
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/dailyProductions/dp_bad_countable`).set(
+      validDailyProductionPayload(ALICE_UID, {
+        itemName: "Coffee Cup Pack",
+        itemNameLower: "coffee cup pack",
+        rawMaterialLinks: [
+          {
+            materialName: "Paper Cup",
+            materialUnit: "pcs",
+            materialNature: "COUNTABLE",
+            qtyPerPiece: 1,
+            inputUnit: "pcs",
+            deductedQty: 100,
+            outEntryId: "rm_out_bad_dp",
+          },
+        ],
+      })
+    )
+  );
+
+  // 4. QC Record allows linking COUNTABLE raw materials (1 pc straw per passed piece)
+  await assertSucceeds(
+    aliceDb.doc(`users/${ALICE_UID}/qcRecords/qc_cup_1`).set({
+      userId: ALICE_UID,
+      dateKey: "2026-12-26",
+      customerName: "",
+      customerNameLower: "",
+      itemName: "Paper Cup Set",
+      itemNameLower: "paper cup set",
+      brandType: "Non Branded",
+      qcPassedQty: 500,
+      packedQty: 500,
+      rejectedQty: 0,
+      dispatchedQty: 0,
+      unit: "pcs",
+      rawMaterialLinks: [
+        {
+          materialName: "Straw",
+          materialUnit: "pcs",
+          materialNature: "COUNTABLE",
+          qtyPerPiece: 1,
+          inputUnit: "pcs",
+          deductedQty: 500,
+          outEntryId: "rm_auto_qc_cup_1",
+        },
+      ],
+      linkedRawMaterialIds: ["rm_auto_qc_cup_1"],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 5. QC Record REJECTS linking UNCOUNTABLE raw materials
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/qcRecords/qc_bad_uncountable`).set({
+      userId: ALICE_UID,
+      dateKey: "2026-12-26",
+      customerName: "",
+      customerNameLower: "",
+      itemName: "Sugar Pack",
+      itemNameLower: "sugar pack",
+      brandType: "Non Branded",
+      qcPassedQty: 100,
+      packedQty: 100,
+      rejectedQty: 0,
+      dispatchedQty: 0,
+      unit: "pcs",
+      rawMaterialLinks: [
+        {
+          materialName: "White Sugar",
+          materialUnit: "kg",
+          materialNature: "UNCOUNTABLE",
+          qtyPerPiece: 5,
+          inputUnit: "g",
+          deductedQty: 0.5,
+          outEntryId: "rm_auto_qc_bad",
+        },
+      ],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+test("deliveries support non-COD DUE/PARTIAL/PAID payment terms and multi-channel payment history", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+  const delivRef = aliceDb.doc(`users/${ALICE_UID}/deliveries/deliv_due_1`);
+
+  await assertSucceeds(
+    delivRef.set({
+      userId: ALICE_UID,
+      dateKey: "2026-12-26",
+      orderId: "",
+      productionId: "prod_1",
+      dispatchNumber: 1,
+      totalDispatchedQty: 100,
+      customerName: "Dhaka Cafe",
+      customerPhone: "01711223344",
+      deliveryAddress: "Dhanmondi 27",
+      itemsSummary: "100 pcs Sugar Tube",
+      deliveryMedia: "RIDER",
+      driverName: "Karim",
+      vehicleNote: "Van",
+      companyChallanNo: "CH-55",
+      deliveryAmount: 5000,
+      paymentTerm: "DUE",
+      paidAmount: 0,
+      dueAmount: 5000,
+      codAmount: 0,
+      deliveryFee: 100,
+      notes: "Baki delivery",
+      status: "DELIVERED",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Partial payment via Bank Transfer
+  await assertSucceeds(
+    delivRef.update({
+      paymentTerm: "PARTIAL",
+      paidAmount: 2000,
+      dueAmount: 3000,
+      codAmount: 0,
+      lastPaidDate: "2026-12-27",
+      lastPaymentMethod: "Bank Transfer",
+      lastCollectedBy: "Owner",
+      paymentHistory: [
+        {
+          amount: 2000,
+          paidDate: "2026-12-27",
+          paymentMethod: "Bank Transfer",
+          collectedBy: "Owner",
+          referenceNote: "City Bank TXN-881",
+        },
+      ],
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Settle remaining via Mobile Banking (bKash)
+  await assertSucceeds(
+    delivRef.update({
+      paymentTerm: "PAID",
+      paidAmount: 5000,
+      dueAmount: 0,
+      codAmount: 0,
+      lastPaidDate: "2026-12-28",
+      lastPaymentMethod: "bKash (Mobile Banking)",
+      lastCollectedBy: "Manager",
+      paymentHistory: [
+        {
+          amount: 2000,
+          paidDate: "2026-12-27",
+          paymentMethod: "Bank Transfer",
+          collectedBy: "Owner",
+          referenceNote: "City Bank TXN-881",
+        },
+        {
+          amount: 3000,
+          paidDate: "2026-12-28",
+          paymentMethod: "bKash (Mobile Banking)",
+          collectedBy: "Manager",
+          referenceNote: "TrxID BK-992",
+        },
+      ],
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Full delivery edit (branch 3) succeeds
+  await assertSucceeds(
+    delivRef.update({
+      customerPhone: "01811223344",
+      deliveryAddress: "Banani 11",
+      companyChallanNo: "CH-55-REV",
+      notes: "Updated full record",
+      updatedAt: new Date(Date.now() - 150),
+    })
+  );
+
+  // Invalid paymentTerm rejected
+  await assertFails(
+    delivRef.update({
+      paymentTerm: "CREDIT_UNKNOWN",
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+});
+
+
+
 
