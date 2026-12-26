@@ -57,6 +57,8 @@ import com.example.ui.sheets.ProductionDeliveryDraft
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -66,6 +68,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -399,6 +403,7 @@ class DailyOpsViewModel(
                 initialValue = UiState.Loading
             )
 
+    @OptIn(FlowPreview::class)
     val dashboardState: StateFlow<UiState<DailyOpsDashboardUi>> = combine(
         ordersState,
         productionsState,
@@ -423,7 +428,7 @@ class DailyOpsViewModel(
             },
             _selectedDateKey,
             _showAllDates,
-            _searchQuery
+            _searchQuery.debounce(90L)
         ) { catalogInputs, extraLedgers, date, allDates, query ->
             DashboardTailInputs(
                 itemsUi = catalogInputs.itemsUi,
@@ -734,11 +739,13 @@ class DailyOpsViewModel(
                 )
             )
         }
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-        initialValue = UiState.Loading
-    )
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = UiState.Loading
+        )
 
     fun selectDate(dateKey: String) {
         _selectedDateKey.value = DateKeyUtils.normalizeDateKey(dateKey) ?: dateKey

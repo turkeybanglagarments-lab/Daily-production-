@@ -2416,9 +2416,23 @@ object DashboardProfitCalculator {
 object DateKeyUtils {
     private const val PATTERN = "yyyy-MM-dd"
 
+    private val localSdf = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat(PATTERN, Locale.US)
+    }
+    private val utcSdf = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat(PATTERN, Locale.US).apply {
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        }
+    }
+    private val displayOutSdf = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("EEE, dd MMM yyyy", Locale.US)
+    }
+    private val shortOutSdf = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("dd MMM", Locale.US)
+    }
+
     fun todayKey(): String {
-        val sdf = SimpleDateFormat(PATTERN, Locale.US)
-        return sdf.format(Date())
+        return localSdf.get()!!.format(Date())
     }
 
     fun fromMillis(millis: Long): String = fromUtcMillis(millis)
@@ -2426,19 +2440,13 @@ object DateKeyUtils {
     fun toMillis(dateKey: String): Long = toUtcMillis(dateKey)
 
     fun fromUtcMillis(millis: Long): String {
-        val sdf = SimpleDateFormat(PATTERN, Locale.US).apply {
-            timeZone = java.util.TimeZone.getTimeZone("UTC")
-        }
-        return sdf.format(Date(millis))
+        return utcSdf.get()!!.format(Date(millis))
     }
 
     fun toUtcMillis(dateKey: String): Long {
         val normalized = normalizeDateKey(dateKey) ?: todayKey()
-        val sdf = SimpleDateFormat(PATTERN, Locale.US).apply {
-            timeZone = java.util.TimeZone.getTimeZone("UTC")
-        }
         return try {
-            sdf.parse(normalized)?.time ?: System.currentTimeMillis()
+            utcSdf.get()!!.parse(normalized)?.time ?: System.currentTimeMillis()
         } catch (_: Exception) {
             System.currentTimeMillis()
         }
@@ -2470,7 +2478,7 @@ object DateKeyUtils {
     }
 
     fun shiftDays(dateKey: String, deltaDays: Int): String {
-        val sdf = SimpleDateFormat(PATTERN, Locale.US)
+        val sdf = localSdf.get()!!
         val normalized = normalizeDateKey(dateKey) ?: todayKey()
         val cal = Calendar.getInstance()
         cal.time = try {
@@ -2493,20 +2501,17 @@ object DateKeyUtils {
         val today = todayKey()
         val yesterday = shiftDays(today, -1)
         val tomorrow = shiftDays(today, 1)
-        val sdfIn = SimpleDateFormat(PATTERN, Locale.US)
-        val sdfOut = SimpleDateFormat("EEE, dd MMM yyyy", Locale.US)
-        val shortOut = SimpleDateFormat("dd MMM", Locale.US)
         val parsed = try {
-            sdfIn.parse(dateKey)
+            localSdf.get()!!.parse(dateKey)
         } catch (_: Exception) {
             null
         } ?: return dateKey
 
         return when (dateKey) {
-            today -> "Today • ${shortOut.format(parsed)}"
-            yesterday -> "Yesterday • ${shortOut.format(parsed)}"
-            tomorrow -> "Tomorrow • ${shortOut.format(parsed)}"
-            else -> sdfOut.format(parsed)
+            today -> "Today • ${shortOutSdf.get()!!.format(parsed)}"
+            yesterday -> "Yesterday • ${shortOutSdf.get()!!.format(parsed)}"
+            tomorrow -> "Tomorrow • ${shortOutSdf.get()!!.format(parsed)}"
+            else -> displayOutSdf.get()!!.format(parsed)
         }
     }
 

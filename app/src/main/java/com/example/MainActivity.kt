@@ -134,7 +134,9 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private enum class DailyOpsTab(val label: String) {
     OVERVIEW("Dashboard"),
@@ -300,6 +302,7 @@ private fun DailyOpsMainFeature(
     val saveError by viewModel.saveError.collectAsStateWithLifecycle()
     val syncAlert by viewModel.syncAlert.collectAsStateWithLifecycle()
     val vmSelectedDateKey by viewModel.selectedDateKey.collectAsStateWithLifecycle()
+    val liveSearchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var currentTab by rememberSaveable { mutableStateOf(DailyOpsTab.OVERVIEW) }
     var activePriceBrandTab by rememberSaveable { mutableStateOf(ItemCatalogUtils.BRANDED) }
@@ -347,8 +350,10 @@ private fun DailyOpsMainFeature(
 
     LaunchedEffect(loadedDashboard?.allOrders, loadedDashboard?.allDeliveries, hasPhoneNotifPermission) {
         val data = loadedDashboard ?: return@LaunchedEffect
-        DeliveryReminderPrefs.saveTrackedOrders(context, data.allOrders, data.allDeliveries)
-        DeliveryNotificationHelper.dispatchOneDayBeforeNotifications(context, data.deliveryReminders)
+        withContext(Dispatchers.IO) {
+            DeliveryReminderPrefs.saveTrackedOrders(context, data.allOrders, data.allDeliveries)
+            DeliveryNotificationHelper.dispatchOneDayBeforeNotifications(context, data.deliveryReminders)
+        }
     }
 
     LaunchedEffect(activeEditor) {
@@ -814,7 +819,7 @@ private fun DailyOpsMainFeature(
 
                                             if (currentTab != DailyOpsTab.OVERVIEW) {
                                                 SearchFieldBar(
-                                                    query = data.searchQuery,
+                                                    query = liveSearchQuery,
                                                     placeholder = when (currentTab) {
                                                         DailyOpsTab.ORDERS -> "Search customer, item, phone..."
                                                         DailyOpsTab.PRODUCTION -> "Search product, order, batch..."

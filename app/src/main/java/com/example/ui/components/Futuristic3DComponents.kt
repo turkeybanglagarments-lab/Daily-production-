@@ -51,12 +51,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.PointMode
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -133,17 +134,6 @@ fun SpaceCyberBackdrop(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "space_bg")
-    val pulse by infiniteTransition.animateFloat(
-        initialValue = 0.75f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(4200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "nebula_pulse"
-    )
-
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -157,66 +147,86 @@ fun SpaceCyberBackdrop(
                     )
                 )
             )
-            .drawBehind {
-                // Top-left Neon Blue + Cyan cosmic nebula glow
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            NeonBlue.copy(alpha = 0.22f * pulse),
-                            NeonCyan.copy(alpha = 0.08f * pulse),
-                            Color.Transparent
-                        ),
-                        center = Offset(size.width * 0.12f, size.height * 0.10f),
-                        radius = size.maxDimension * 0.55f
+            .drawWithCache {
+                val canvasSize = size
+                val topLeftCenter = Offset(canvasSize.width * 0.12f, canvasSize.height * 0.10f)
+                val topLeftRadius = canvasSize.maxDimension * 0.55f
+                val topLeftBrush = Brush.radialGradient(
+                    colors = listOf(
+                        NeonBlue.copy(alpha = 0.20f),
+                        NeonCyan.copy(alpha = 0.07f),
+                        Color.Transparent
                     ),
-                    center = Offset(size.width * 0.12f, size.height * 0.10f),
-                    radius = size.maxDimension * 0.55f
+                    center = topLeftCenter,
+                    radius = topLeftRadius
                 )
 
-                // Mid-right Cyber Purple nebula glow
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            CyberPurple.copy(alpha = 0.22f * pulse),
-                            NeonBlue.copy(alpha = 0.07f * pulse),
-                            Color.Transparent
-                        ),
-                        center = Offset(size.width * 0.92f, size.height * 0.42f),
-                        radius = size.maxDimension * 0.50f
+                val midRightCenter = Offset(canvasSize.width * 0.92f, canvasSize.height * 0.42f)
+                val midRightRadius = canvasSize.maxDimension * 0.50f
+                val midRightBrush = Brush.radialGradient(
+                    colors = listOf(
+                        CyberPurple.copy(alpha = 0.20f),
+                        NeonBlue.copy(alpha = 0.06f),
+                        Color.Transparent
                     ),
-                    center = Offset(size.width * 0.92f, size.height * 0.42f),
-                    radius = size.maxDimension * 0.50f
+                    center = midRightCenter,
+                    radius = midRightRadius
                 )
 
-                // Subtle bottom cyan/gold floor glow
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            NeonCyan.copy(alpha = 0.12f),
-                            PrestigeGold.copy(alpha = 0.04f),
-                            Color.Transparent
-                        ),
-                        center = Offset(size.width * 0.5f, size.height * 0.95f),
-                        radius = size.maxDimension * 0.45f
+                val bottomCenter = Offset(canvasSize.width * 0.5f, canvasSize.height * 0.95f)
+                val bottomRadius = canvasSize.maxDimension * 0.45f
+                val bottomBrush = Brush.radialGradient(
+                    colors = listOf(
+                        NeonCyan.copy(alpha = 0.12f),
+                        PrestigeGold.copy(alpha = 0.04f),
+                        Color.Transparent
                     ),
-                    center = Offset(size.width * 0.5f, size.height * 0.95f),
-                    radius = size.maxDimension * 0.45f
+                    center = bottomCenter,
+                    radius = bottomRadius
                 )
 
-                // Subtle futuristic coordinate stars & grid dots
                 val step = 64.dp.toPx()
-                var x = step * 0.5f
-                while (x < size.width) {
-                    var y = step * 0.5f
-                    while (y < size.height) {
-                        drawCircle(
-                            color = TextIcePrimary.copy(alpha = 0.06f),
-                            radius = 1.2.dp.toPx(),
-                            center = Offset(x, y)
-                        )
-                        y += step
+                val dotDiameter = 2.4.dp.toPx()
+                val gridDots = buildList {
+                    if (step > 1f) {
+                        var x = step * 0.5f
+                        while (x < canvasSize.width) {
+                            var y = step * 0.5f
+                            while (y < canvasSize.height) {
+                                add(Offset(x, y))
+                                y += step
+                            }
+                            x += step
+                        }
                     }
-                    x += step
+                }
+                val dotColor = TextIcePrimary.copy(alpha = 0.06f)
+
+                onDrawBehind {
+                    drawCircle(
+                        brush = topLeftBrush,
+                        center = topLeftCenter,
+                        radius = topLeftRadius
+                    )
+                    drawCircle(
+                        brush = midRightBrush,
+                        center = midRightCenter,
+                        radius = midRightRadius
+                    )
+                    drawCircle(
+                        brush = bottomBrush,
+                        center = bottomCenter,
+                        radius = bottomRadius
+                    )
+                    if (gridDots.isNotEmpty()) {
+                        drawPoints(
+                            points = gridDots,
+                            pointMode = PointMode.Points,
+                            color = dotColor,
+                            strokeWidth = dotDiameter,
+                            cap = StrokeCap.Round
+                        )
+                    }
                 }
             },
         content = content
@@ -387,27 +397,11 @@ fun Floating3DIconBadge(
     size: Dp = 44.dp,
     primaryGlow: Color = NeonCyan,
     secondaryGlow: Color = CyberPurple,
-    animateFloat: Boolean = true
+    @Suppress("UNUSED_PARAMETER")
+    animateFloat: Boolean = false
 ) {
-    val yOffset = if (animateFloat) {
-        val infiniteTransition = rememberInfiniteTransition(label = "float_badge")
-        val offset by infiniteTransition.animateFloat(
-            initialValue = -2.5f,
-            targetValue = 2.5f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(2200, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "bob"
-        )
-        offset.dp
-    } else {
-        0.dp
-    }
-
     Box(
         modifier = modifier
-            .offset(y = yOffset)
             .size(size)
             .clip(RoundedCornerShape(14.dp))
             .background(
@@ -444,17 +438,6 @@ fun SecureConnectionBadge(
     modifier: Modifier = Modifier,
     label: String = "SECURE CONNECTION • TLS 1.3"
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "sec_pulse")
-    val dotAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1100, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "dot_alpha"
-    )
-
     Surface(
         shape = RoundedCornerShape(100.dp),
         color = NeonEmerald.copy(alpha = 0.14f),
@@ -470,7 +453,7 @@ fun SecureConnectionBadge(
                 modifier = Modifier
                     .size(8.dp)
                     .clip(CircleShape)
-                    .background(NeonEmerald.copy(alpha = dotAlpha))
+                    .background(NeonEmerald.copy(alpha = 0.90f))
             )
             Icon(
                 imageVector = Icons.Outlined.VerifiedUser,
@@ -500,41 +483,57 @@ fun HolographicScannerRing(
     modifier: Modifier = Modifier,
     ringSize: Dp = 204.dp
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "holo_ring")
-    val outerAngle by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isScanning) 1800 else 5500, easing = LinearEasing)
-        ),
-        label = "outer_rot"
-    )
-    val innerAngle by infiniteTransition.animateFloat(
-        initialValue = 360f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isScanning) 1400 else 4200, easing = LinearEasing)
-        ),
-        label = "inner_rot"
-    )
-    val beamPos by infiniteTransition.animateFloat(
-        initialValue = 0.15f,
-        targetValue = 0.85f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "beam_pos"
-    )
-    val pulseGlow by infiniteTransition.animateFloat(
-        initialValue = 0.7f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse_glow"
-    )
+    val isActivelyScanning = isScanning && !isVerified
+    val outerAngle: Float
+    val innerAngle: Float
+    val beamPos: Float
+    val pulseGlow: Float
+    if (isActivelyScanning) {
+        val infiniteTransition = rememberInfiniteTransition(label = "holo_ring")
+        val animOuter by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1800, easing = LinearEasing)
+            ),
+            label = "outer_rot"
+        )
+        val animInner by infiniteTransition.animateFloat(
+            initialValue = 360f,
+            targetValue = 0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1400, easing = LinearEasing)
+            ),
+            label = "inner_rot"
+        )
+        val animBeam by infiniteTransition.animateFloat(
+            initialValue = 0.15f,
+            targetValue = 0.85f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "beam_pos"
+        )
+        val animPulse by infiniteTransition.animateFloat(
+            initialValue = 0.7f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "pulse_glow"
+        )
+        outerAngle = animOuter
+        innerAngle = animInner
+        beamPos = animBeam
+        pulseGlow = animPulse
+    } else {
+        outerAngle = -35f
+        innerAngle = 45f
+        beamPos = 0.5f
+        pulseGlow = 0.85f
+    }
 
     val coreColor = when {
         isVerified -> NeonEmerald

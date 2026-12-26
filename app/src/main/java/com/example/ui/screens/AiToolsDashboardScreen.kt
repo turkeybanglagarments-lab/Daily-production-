@@ -1,12 +1,6 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -20,7 +14,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -107,17 +100,6 @@ fun AiToolsDashboardScreen(
     var billingCycle by remember { mutableStateOf(VaultSecurityPrefs.getProPlanCycle(context)) }
     var selectedProBadgeNote by remember { mutableStateOf<String?>(null) }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "mascot_float")
-    val mascotFloatY by infiniteTransition.animateFloat(
-        initialValue = -4f,
-        targetValue = 4f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2600, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "mascot_bob"
-    )
-
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
@@ -154,7 +136,6 @@ fun AiToolsDashboardScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .offset(y = mascotFloatY.dp)
                             .size(104.dp)
                             .clip(RoundedCornerShape(22.dp))
                             .border(

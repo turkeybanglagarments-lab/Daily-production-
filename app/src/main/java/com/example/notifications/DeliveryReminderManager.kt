@@ -163,7 +163,11 @@ object DeliveryReminderPrefs {
                 }
             )
         }
-        prefs(context).edit().putString(KEY_TRACKED_ORDERS_JSON, array.toString()).apply()
+        val nextJson = array.toString()
+        val sp = prefs(context)
+        if (sp.getString(KEY_TRACKED_ORDERS_JSON, null) != nextJson) {
+            sp.edit().putString(KEY_TRACKED_ORDERS_JSON, nextJson).apply()
+        }
     }
 
     fun loadTrackedReminders(

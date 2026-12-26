@@ -384,13 +384,22 @@ fun OrderEditorSheet(
             emptyList()
         }
     }
-    val normalizedDateForDup = DateKeyUtils.normalizeDateKey(dateKey) ?: dateKey.trim()
-    val currentDupSignature = OrderDuplicateLookup.buildMatchSignature(
-        dateKey = normalizedDateForDup,
-        customerId = selectedCustomerId,
-        customerName = customerName,
-        customerPhone = customerPhone
-    )
+    val normalizedDateForDup = remember(dateKey) {
+        DateKeyUtils.normalizeDateKey(dateKey) ?: dateKey.trim()
+    }
+    val currentDupSignature = remember(
+        normalizedDateForDup,
+        selectedCustomerId,
+        customerName,
+        customerPhone
+    ) {
+        OrderDuplicateLookup.buildMatchSignature(
+            dateKey = normalizedDateForDup,
+            customerId = selectedCustomerId,
+            customerName = customerName,
+            customerPhone = customerPhone
+        )
+    }
     val sameDateMatches = remember(
         existingOrders,
         normalizedDateForDup,
@@ -680,11 +689,42 @@ fun OrderEditorSheet(
     val draftProfitPct = (DateKeyUtils.parseNumber(draftProfitPercentText) ?: 0.0).coerceIn(0.0, 100.0)
     val parsedOrderProfitPct = (DateKeyUtils.parseNumber(orderProfitPercentText) ?: 0.0).coerceIn(0.0, 100.0)
     val activeEditIdx = editingItemIndex?.takeIf { it in orderItems.indices }
-    val previewLineItems = buildList {
-        orderItems.forEachIndexed { idx, line ->
-            if (idx == activeEditIdx && draftItemName.isNotBlank() && draftQty > 0.0) {
+    val committedOrderItemsSnapshot = orderItems.toList()
+    val previewLineItems = remember(
+        committedOrderItemsSnapshot,
+        activeEditIdx,
+        draftItemName,
+        draftItemSize,
+        draftBrandType,
+        draftQty,
+        draftUnit,
+        draftPrice,
+        draftCostPrice,
+        draftProfitPct
+    ) {
+        buildList {
+            committedOrderItemsSnapshot.forEachIndexed { idx, line ->
+                if (idx == activeEditIdx && draftItemName.isNotBlank() && draftQty > 0.0) {
+                    add(
+                        line.copy(
+                            itemName = ItemCatalogUtils.normalizeItemName(draftItemName),
+                            itemSize = ItemCatalogUtils.normalizeItemSize(draftItemSize),
+                            brandType = ItemCatalogUtils.normalizeBrandType(draftBrandType),
+                            quantity = draftQty,
+                            unit = draftUnit.trim().ifBlank { "pcs" }.take(20),
+                            unitPrice = draftPrice,
+                            costPrice = draftCostPrice,
+                            profitPercent = draftProfitPct,
+                            lineTotal = draftQty * draftPrice
+                        )
+                    )
+                } else {
+                    add(line)
+                }
+            }
+            if (activeEditIdx == null && draftItemName.isNotBlank() && draftQty > 0.0) {
                 add(
-                    line.copy(
+                    OrderLineItem(
                         itemName = ItemCatalogUtils.normalizeItemName(draftItemName),
                         itemSize = ItemCatalogUtils.normalizeItemSize(draftItemSize),
                         brandType = ItemCatalogUtils.normalizeBrandType(draftBrandType),
@@ -696,43 +736,34 @@ fun OrderEditorSheet(
                         lineTotal = draftQty * draftPrice
                     )
                 )
-            } else {
-                add(line)
             }
         }
-        if (activeEditIdx == null && draftItemName.isNotBlank() && draftQty > 0.0) {
-            add(
-                OrderLineItem(
-                    itemName = ItemCatalogUtils.normalizeItemName(draftItemName),
-                    itemSize = ItemCatalogUtils.normalizeItemSize(draftItemSize),
-                    brandType = ItemCatalogUtils.normalizeBrandType(draftBrandType),
-                    quantity = draftQty,
-                    unit = draftUnit.trim().ifBlank { "pcs" }.take(20),
-                    unitPrice = draftPrice,
-                    costPrice = draftCostPrice,
-                    profitPercent = draftProfitPct,
-                    lineTotal = draftQty * draftPrice
-                )
-            )
-        }
     }
-    val itemsTotal = orderItems.sumOf { it.lineTotal }
-    val previewSubtotal = previewLineItems.sumOf { it.lineTotal }.coerceAtLeast(0.0)
-    val previewTotalCost = previewLineItems.sumOf { it.costTotal }.coerceAtLeast(0.0)
+    val itemsTotal = remember(committedOrderItemsSnapshot) {
+        committedOrderItemsSnapshot.sumOf { it.lineTotal }
+    }
+    val previewSubtotal = remember(previewLineItems) {
+        previewLineItems.sumOf { it.lineTotal }.coerceAtLeast(0.0)
+    }
+    val previewTotalCost = remember(previewLineItems) {
+        previewLineItems.sumOf { it.costTotal }.coerceAtLeast(0.0)
+    }
     val parsedVatInput = (DateKeyUtils.parseNumber(vatInputText) ?: 0.0).coerceAtLeast(0.0)
     val parsedTaxInput = (DateKeyUtils.parseNumber(taxInputText) ?: 0.0).coerceAtLeast(0.0)
-    val previewBreakdown = if (taxInputModeIsPercent) {
-        OrderPricingCalculator.calculate(
-            itemsSubtotal = previewSubtotal,
-            vatPercent = parsedVatInput,
-            taxPercent = parsedTaxInput
-        )
-    } else {
-        OrderPricingCalculator.calculateFromAmounts(
-            itemsSubtotal = previewSubtotal,
-            vatAmount = parsedVatInput,
-            taxAmount = parsedTaxInput
-        )
+    val previewBreakdown = remember(taxInputModeIsPercent, previewSubtotal, parsedVatInput, parsedTaxInput) {
+        if (taxInputModeIsPercent) {
+            OrderPricingCalculator.calculate(
+                itemsSubtotal = previewSubtotal,
+                vatPercent = parsedVatInput,
+                taxPercent = parsedTaxInput
+            )
+        } else {
+            OrderPricingCalculator.calculateFromAmounts(
+                itemsSubtotal = previewSubtotal,
+                vatAmount = parsedVatInput,
+                taxAmount = parsedTaxInput
+            )
+        }
     }
     val previewTotal = previewBreakdown.grandTotal
     val parsedPaid = when (paymentStatus) {
@@ -740,29 +771,52 @@ fun OrderEditorSheet(
         PaymentStatus.UNPAID -> 0.0
         PaymentStatus.PARTIAL -> (DateKeyUtils.parseNumber(paidAmountText) ?: 0.0).coerceIn(0.0, previewTotal)
     }
-    val previewOrderForProfit = CustomerOrder(
-        id = activeTargetOrder?.id ?: "__preview__",
-        customerId = selectedCustomerId,
-        customerName = customerName,
-        customerPhone = customerPhone,
-        items = previewLineItems,
-        subtotalAmount = previewBreakdown.subtotalAmount,
-        vatPercent = previewBreakdown.vatPercent,
-        vatAmount = previewBreakdown.vatAmount,
-        taxPercent = previewBreakdown.taxPercent,
-        taxAmount = previewBreakdown.taxAmount,
-        totalAmount = previewTotal,
-        totalCostAmount = previewTotalCost,
-        profitPercent = parsedOrderProfitPct
-    )
-    val previewProfitResolution = OrderProfitResolver.resolveOrder(
-        order = previewOrderForProfit,
-        allCustomers = savedCustomers,
-        savedItems = savedItems,
-        regularPrices = allRegularPrices,
-        customerItemPresets = customerItemPresets,
-        profitSettings = ProfitSettings(defaultSellProfitPercent = globalSellProfitPercent)
-    )
+    val previewProfitIndex = remember(
+        savedCustomers,
+        savedItems,
+        allRegularPrices,
+        customerItemPresets,
+        globalSellProfitPercent
+    ) {
+        OrderProfitResolver.LookupIndex(
+            allCustomers = savedCustomers,
+            savedItems = savedItems,
+            regularPrices = allRegularPrices,
+            customerItemPresets = customerItemPresets,
+            profitSettings = ProfitSettings(defaultSellProfitPercent = globalSellProfitPercent)
+        )
+    }
+    val previewProfitResolution = remember(
+        activeTargetOrder?.id,
+        selectedCustomerId,
+        customerName,
+        customerPhone,
+        previewLineItems,
+        previewBreakdown,
+        previewTotalCost,
+        parsedOrderProfitPct,
+        previewProfitIndex
+    ) {
+        val previewOrderForProfit = CustomerOrder(
+            id = activeTargetOrder?.id ?: "__preview__",
+            customerId = selectedCustomerId,
+            customerName = customerName,
+            customerPhone = customerPhone,
+            items = previewLineItems,
+            subtotalAmount = previewBreakdown.subtotalAmount,
+            vatPercent = previewBreakdown.vatPercent,
+            vatAmount = previewBreakdown.vatAmount,
+            taxPercent = previewBreakdown.taxPercent,
+            taxAmount = previewBreakdown.taxAmount,
+            totalAmount = previewBreakdown.grandTotal,
+            totalCostAmount = previewTotalCost,
+            profitPercent = parsedOrderProfitPct
+        )
+        OrderProfitResolver.resolveOrderWithIndex(
+            order = previewOrderForProfit,
+            index = previewProfitIndex
+        )
+    }
     val previewDue = (previewTotal - parsedPaid).coerceAtLeast(0.0)
 
     fun resetDraftInputs() {
