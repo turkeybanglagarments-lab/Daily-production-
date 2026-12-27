@@ -1,8 +1,13 @@
 package com.example.ui.viewmodel
 
+import android.content.Context
+import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.backup.BackupUiState
+import com.example.data.backup.DeviceBackupManager
+import com.example.data.backup.GoogleDriveBackupManager
 import com.example.data.model.BankMobileStatementCalculator
 import com.example.data.model.BankMobileStatementSummary
 import com.example.data.model.CourierChargePayer
@@ -72,7 +77,10 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.security.MessageDigest
 
 sealed interface UiState<out T> {
     data object Loading : UiState<Nothing>
@@ -165,6 +173,9 @@ class DailyOpsViewModel(
 
     private val _syncAlert = MutableStateFlow<String?>(null)
     val syncAlert: StateFlow<String?> = _syncAlert.asStateFlow()
+
+    private val _backupUiState = MutableStateFlow(BackupUiState())
+    val backupUiState: StateFlow<BackupUiState> = _backupUiState.asStateFlow()
 
     fun clearSaveError() {
         _saveError.value = null
@@ -2726,6 +2737,357 @@ class DailyOpsViewModel(
                 }
             }
         return byPair.values.toList()
+    }
+
+    // --- Device & Google Drive Backup / Restore ---
+
+    fun initializeBackupState(context: Context) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val manager = DeviceBackupManager(context)
+            val backups = manager.listDeviceBackups()
+            _backupUiState.update {
+                it.copy(
+                    autoDeviceBackupEnabled = manager.isAutoBackupEnabled(),
+                    lastDeviceBackupEpochMs = manager.getLastDeviceBackupEpochMs(),
+                    lastDriveBackupEpochMs = manager.getLastDriveBackupEpochMs(),
+                    isDriveConnected = manager.isDriveConnected(),
+                    deviceBackups = backups
+                )
+            }
+        }
+    }
+
+    fun computeBackupDigest(dashboard: DailyOpsDashboardUi): String {
+        val raw = buildString {
+            append(dashboard.allOrders.size).append('|')
+            append(dashboard.allOrders.sumOf { it.totalAmount }).append('|')
+            append(dashboard.allOrders.sumOf { it.paidAmount }).append('|')
+            append(dashboard.allProductions.size).append('|')
+            append(dashboard.allProductions.sumOf { it.producedQty }).append('|')
+            append(dashboard.allDeliveries.size).append('|')
+            append(dashboard.allDeliveries.sumOf { it.effectiveDeliveryAmount }).append('|')
+            append(dashboard.allDeliveries.sumOf { it.effectivePaidAmount }).append('|')
+            append(dashboard.allDailyProductions.size).append('|')
+            append(dashboard.allDailyProductions.sumOf { it.producedQty }).append('|')
+            append(dashboard.allExpenses.size).append('|')
+            append(dashboard.allExpenses.sumOf { it.amount }).append('|')
+            append(dashboard.allRawMaterialEntries.size).append('|')
+            append(dashboard.allRawMaterialEntries.sumOf { it.quantity }).append('|')
+            append(dashboard.allQcRecords.size).append('|')
+            append(dashboard.allCustomers.size).append('|')
+            append(dashboard.savedItems.size).append('|')
+            append(dashboard.allRegularPrices.size).append('|')
+            append(dashboard.customerItemPresets.size).append('|')
+            append(dashboard.profitSettings.defaultSellProfitPercent)
+        }
+        val bytes = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    fun runAutoDeviceBackupIfChanged(context: Context, digest: String) {
+        if (digest.isBlank()) return
+        viewModelScope.launch {
+            val manager = DeviceBackupManager(context)
+            if (!manager.isAutoBackupEnabled()) return@launch
+            if (manager.getLastAutoSnapshotHash() == digest) return@launch
+            if (_backupUiState.value.isWorking) return@launch
+
+            val exportResult = repository.exportFullBackupSnapshot(currentUserId)
+            exportResult.onSuccess { snapshot ->
+                if (snapshot.totalDocumentsCount == 0) return@onSuccess
+                val summary = withContext(Dispatchers.IO) {
+                    manager.saveBackupToDevice(
+                        snapshot = snapshot,
+                        isAuto = true,
+                        snapshotHash = digest
+                    )
+                }
+                val list = withContext(Dispatchers.IO) { manager.listDeviceBackups() }
+                _backupUiState.update {
+                    it.copy(
+                        lastDeviceBackupEpochMs = summary.createdAtEpochMs,
+                        deviceBackups = list
+                    )
+                }
+            }
+        }
+    }
+
+    fun setAutoDeviceBackupEnabled(context: Context, enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            DeviceBackupManager(context).setAutoBackupEnabled(enabled)
+            _backupUiState.update {
+                it.copy(
+                    autoDeviceBackupEnabled = enabled,
+                    statusMessage = if (enabled) {
+                        "Automatic device backup enabled."
+                    } else {
+                        "Automatic device backup paused."
+                    },
+                    errorMessage = null
+                )
+            }
+        }
+    }
+
+    fun backupNowToDevice(context: Context) {
+        viewModelScope.launch {
+            _backupUiState.update { it.copy(isWorking = true, errorMessage = null, statusMessage = null) }
+            val exportResult = repository.exportFullBackupSnapshot(currentUserId)
+            exportResult.onSuccess { snapshot ->
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        val manager = DeviceBackupManager(context)
+                        val summary = manager.saveBackupToDevice(snapshot = snapshot, isAuto = false)
+                        val list = manager.listDeviceBackups()
+                        summary to list
+                    }
+                }.onSuccess { (summary, list) ->
+                    val msg = "Saved ${summary.totalDocsCount} record(s) to ${summary.sourceLabel}."
+                    _backupUiState.update {
+                        it.copy(
+                            isWorking = false,
+                            lastDeviceBackupEpochMs = summary.createdAtEpochMs,
+                            deviceBackups = list,
+                            statusMessage = msg,
+                            errorMessage = null
+                        )
+                    }
+                    _messages.tryEmit(msg)
+                }.onFailure { err ->
+                    val msg = err.localizedMessage ?: "Failed to save device backup."
+                    _backupUiState.update { it.copy(isWorking = false, errorMessage = msg) }
+                    _messages.tryEmit(msg)
+                }
+            }.onFailure { err ->
+                val msg = formatSaveError(err, "Failed to read data for backup.")
+                _backupUiState.update { it.copy(isWorking = false, errorMessage = msg) }
+                _messages.tryEmit(msg)
+            }
+        }
+    }
+
+    fun exportBackupToSafUri(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            _backupUiState.update { it.copy(isWorking = true, errorMessage = null, statusMessage = null) }
+            val exportResult = repository.exportFullBackupSnapshot(currentUserId)
+            exportResult.onSuccess { snapshot ->
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        val manager = DeviceBackupManager(context)
+                        val bytes = manager.exportToSafUri(uri, snapshot)
+                        val list = manager.listDeviceBackups()
+                        bytes to list
+                    }
+                }.onSuccess { (bytes, list) ->
+                    val kb = ((bytes + 1023L) / 1024L).coerceAtLeast(1L)
+                    val msg = "Exported ${snapshot.totalDocumentsCount} record(s) ($kb KB) to selected folder."
+                    _backupUiState.update {
+                        it.copy(
+                            isWorking = false,
+                            lastDeviceBackupEpochMs = snapshot.createdAtEpochMs,
+                            deviceBackups = list,
+                            statusMessage = msg,
+                            errorMessage = null
+                        )
+                    }
+                    _messages.tryEmit(msg)
+                }.onFailure { err ->
+                    val msg = err.localizedMessage ?: "Failed to export backup file."
+                    _backupUiState.update { it.copy(isWorking = false, errorMessage = msg) }
+                    _messages.tryEmit(msg)
+                }
+            }.onFailure { err ->
+                val msg = formatSaveError(err, "Failed to prepare backup export.")
+                _backupUiState.update { it.copy(isWorking = false, errorMessage = msg) }
+                _messages.tryEmit(msg)
+            }
+        }
+    }
+
+    fun importBackupFromSafUri(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            _backupUiState.update { it.copy(isWorking = true, errorMessage = null, statusMessage = null) }
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    DeviceBackupManager(context).importFromSafUri(uri)
+                }
+            }.onSuccess { snapshot ->
+                val restoreRes = repository.restoreFullBackupSnapshot(currentUserId, snapshot)
+                restoreRes.onSuccess { count ->
+                    val msg = "Restored $count record(s) from backup file."
+                    _backupUiState.update {
+                        it.copy(isWorking = false, statusMessage = msg, errorMessage = null)
+                    }
+                    _messages.tryEmit(msg)
+                }.onFailure { err ->
+                    val msg = formatSaveError(err, "Failed to restore backup file.")
+                    _backupUiState.update { it.copy(isWorking = false, errorMessage = msg) }
+                    _messages.tryEmit(msg)
+                }
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Could not read selected backup file."
+                _backupUiState.update { it.copy(isWorking = false, errorMessage = msg) }
+                _messages.tryEmit(msg)
+            }
+        }
+    }
+
+    fun restoreDeviceBackup(context: Context, fileName: String) {
+        viewModelScope.launch {
+            _backupUiState.update { it.copy(isWorking = true, errorMessage = null, statusMessage = null) }
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    DeviceBackupManager(context).readDeviceBackup(fileName)
+                }
+            }.onSuccess { snapshot ->
+                val restoreRes = repository.restoreFullBackupSnapshot(currentUserId, snapshot)
+                restoreRes.onSuccess { count ->
+                    val msg = "Restored $count record(s) from $fileName."
+                    _backupUiState.update {
+                        it.copy(isWorking = false, statusMessage = msg, errorMessage = null)
+                    }
+                    _messages.tryEmit(msg)
+                }.onFailure { err ->
+                    val msg = formatSaveError(err, "Failed to restore device backup.")
+                    _backupUiState.update { it.copy(isWorking = false, errorMessage = msg) }
+                    _messages.tryEmit(msg)
+                }
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Could not load device backup."
+                _backupUiState.update { it.copy(isWorking = false, errorMessage = msg) }
+                _messages.tryEmit(msg)
+            }
+        }
+    }
+
+    fun deleteDeviceBackup(context: Context, fileName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val manager = DeviceBackupManager(context)
+            manager.deleteDeviceBackup(fileName)
+            val list = manager.listDeviceBackups()
+            _backupUiState.update {
+                it.copy(
+                    deviceBackups = list,
+                    statusMessage = "Removed device snapshot $fileName.",
+                    errorMessage = null
+                )
+            }
+        }
+    }
+
+    fun backupNowToGoogleDrive(context: Context, accessToken: String) {
+        viewModelScope.launch {
+            _backupUiState.update { it.copy(isWorking = true, errorMessage = null, statusMessage = null) }
+            val exportResult = repository.exportFullBackupSnapshot(currentUserId)
+            exportResult.onSuccess { snapshot ->
+                runCatching {
+                    val uploaded = GoogleDriveBackupManager.uploadBackup(accessToken, snapshot)
+                    val driveList = GoogleDriveBackupManager.listBackups(accessToken)
+                    val manager = DeviceBackupManager(context)
+                    withContext(Dispatchers.IO) {
+                        manager.setDriveConnected(true)
+                        manager.recordDriveBackupEpochMs(uploaded.createdAtEpochMs)
+                    }
+                    uploaded to driveList
+                }.onSuccess { (uploaded, driveList) ->
+                    val msg = "Uploaded ${uploaded.totalDocsCount} record(s) to Google Drive (${uploaded.fileName})."
+                    _backupUiState.update {
+                        it.copy(
+                            isWorking = false,
+                            isDriveConnected = true,
+                            lastDriveBackupEpochMs = uploaded.createdAtEpochMs,
+                            driveBackups = driveList,
+                            statusMessage = msg,
+                            errorMessage = null
+                        )
+                    }
+                    _messages.tryEmit(msg)
+                }.onFailure { err ->
+                    val msg = err.localizedMessage ?: "Google Drive upload failed."
+                    _backupUiState.update { it.copy(isWorking = false, errorMessage = msg) }
+                    _messages.tryEmit(msg)
+                }
+            }.onFailure { err ->
+                val msg = formatSaveError(err, "Failed to read data for Google Drive backup.")
+                _backupUiState.update { it.copy(isWorking = false, errorMessage = msg) }
+                _messages.tryEmit(msg)
+            }
+        }
+    }
+
+    fun refreshDriveBackups(context: Context, accessToken: String) {
+        viewModelScope.launch {
+            _backupUiState.update { it.copy(isWorking = true, errorMessage = null, statusMessage = null) }
+            runCatching {
+                val driveList = GoogleDriveBackupManager.listBackups(accessToken)
+                withContext(Dispatchers.IO) {
+                    DeviceBackupManager(context).setDriveConnected(true)
+                }
+                driveList
+            }.onSuccess { driveList ->
+                val latestMs = driveList.maxOfOrNull { it.createdAtEpochMs }
+                    ?: _backupUiState.value.lastDriveBackupEpochMs
+                _backupUiState.update {
+                    it.copy(
+                        isWorking = false,
+                        isDriveConnected = true,
+                        lastDriveBackupEpochMs = latestMs,
+                        driveBackups = driveList,
+                        statusMessage = "Found ${driveList.size} backup(s) in Google Drive.",
+                        errorMessage = null
+                    )
+                }
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Failed to load Google Drive backups."
+                _backupUiState.update { it.copy(isWorking = false, errorMessage = msg) }
+                _messages.tryEmit(msg)
+            }
+        }
+    }
+
+    fun restoreDriveBackup(
+        context: Context,
+        accessToken: String,
+        fileId: String,
+        fileName: String
+    ) {
+        viewModelScope.launch {
+            _backupUiState.update { it.copy(isWorking = true, errorMessage = null, statusMessage = null) }
+            runCatching {
+                val snapshot = GoogleDriveBackupManager.downloadBackup(accessToken, fileId)
+                withContext(Dispatchers.IO) {
+                    DeviceBackupManager(context).setDriveConnected(true)
+                }
+                snapshot
+            }.onSuccess { snapshot ->
+                val restoreRes = repository.restoreFullBackupSnapshot(currentUserId, snapshot)
+                restoreRes.onSuccess { count ->
+                    val msg = "Restored $count record(s) from Google Drive ($fileName)."
+                    _backupUiState.update {
+                        it.copy(
+                            isWorking = false,
+                            isDriveConnected = true,
+                            statusMessage = msg,
+                            errorMessage = null
+                        )
+                    }
+                    _messages.tryEmit(msg)
+                }.onFailure { err ->
+                    val msg = formatSaveError(err, "Failed to restore Google Drive backup.")
+                    _backupUiState.update { it.copy(isWorking = false, errorMessage = msg) }
+                    _messages.tryEmit(msg)
+                }
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Google Drive download failed."
+                _backupUiState.update { it.copy(isWorking = false, errorMessage = msg) }
+                _messages.tryEmit(msg)
+            }
+        }
+    }
+
+    fun setBackupError(message: String) {
+        _backupUiState.update { it.copy(isWorking = false, errorMessage = message) }
     }
 
     private companion object {
