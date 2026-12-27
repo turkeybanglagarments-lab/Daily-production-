@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -153,6 +154,251 @@ data class ProductionDeliveryDraft(
     val notes: String
 )
 
+@Composable
+private fun ExtraProductComposerPanel(
+    customerName: String,
+    savedItems: List<SavedItem>,
+    customerItemPresets: List<CustomerItemPreset>,
+    allRegularPrices: List<RegularPriceItem>,
+    defaultUnit: String = "pcs",
+    qtyLabel: String = "Qty *",
+    confirmLabel: String = "Add Extra Product",
+    onCancel: () -> Unit,
+    onAdd: (
+        itemName: String,
+        itemSize: String,
+        brandType: String,
+        qty: Double,
+        unit: String,
+        unitPrice: Double,
+        gift: Boolean
+    ) -> Unit
+) {
+    var nameText by remember { mutableStateOf("") }
+    var sizeText by remember { mutableStateOf("") }
+    var brandType by remember { mutableStateOf(ItemCatalogUtils.BRANDED) }
+    var qtyText by remember { mutableStateOf("1") }
+    var unitText by remember { mutableStateOf(defaultUnit.ifBlank { "pcs" }) }
+    var priceText by remember { mutableStateOf("0") }
+    var isGift by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    val custSuggestions = remember(customerItemPresets, customerName, nameText) {
+        ItemCatalogSuggestionBuilder.buildCustomerSuggestions(
+            customerItemPresets = customerItemPresets,
+            customerName = customerName,
+            customerPhone = "",
+            query = nameText
+        ).take(5)
+    }
+    val catalogSuggestions = remember(allRegularPrices, savedItems, nameText, brandType) {
+        ItemCatalogSuggestionBuilder.buildBrandedCatalogSuggestions(
+            regularPrices = allRegularPrices,
+            savedItems = savedItems,
+            selectedBrandFilter = "",
+            query = nameText
+        ).take(6)
+    }
+
+    val parsedQty = (DateKeyUtils.parseNumber(qtyText) ?: 0.0).coerceAtLeast(0.0)
+    val parsedPrice = if (isGift) 0.0 else (DateKeyUtils.parseNumber(priceText) ?: 0.0).coerceAtLeast(0.0)
+    val lineTotal = parsedQty * parsedPrice
+
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = NeonCyan.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.55f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("extra_product_composer_panel")
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Add Extra Product",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = NeonCyan
+                )
+                IconButton(
+                    onClick = onCancel,
+                    modifier = Modifier.testTag("extra_product_cancel_icon")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Cancel extra product"
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = nameText,
+                onValueChange = { nameText = it.take(100); errorMsg = null },
+                label = { Text("Extra Product Name *") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("extra_product_name_input")
+            )
+
+            if (custSuggestions.isNotEmpty() || catalogSuggestions.isNotEmpty()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    (custSuggestions + catalogSuggestions)
+                        .distinctBy { it.itemName.trim().lowercase() }
+                        .take(8)
+                        .forEach { sugg ->
+                            FilterChip(
+                                selected = nameText.equals(sugg.itemName, ignoreCase = true),
+                                onClick = {
+                                    nameText = sugg.itemName
+                                    unitText = sugg.unit.ifBlank { "pcs" }
+                                    priceText = DateKeyUtils.formatQty(sugg.unitPrice)
+                                    if (sugg.brandType.isNotBlank()) brandType = sugg.brandType
+                                    if (sugg.itemSize.isNotBlank()) sizeText = sugg.itemSize
+                                    errorMsg = null
+                                },
+                                label = {
+                                    val pTxt = if (sugg.unitPrice > 0.0) " • ${DateKeyUtils.formatCurrency(sugg.unitPrice)}" else ""
+                                    Text("${sugg.itemName}$pTxt")
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
+                        }
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedTextField(
+                    value = qtyText,
+                    onValueChange = { qtyText = it; errorMsg = null },
+                    label = { Text(qtyLabel) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("extra_product_qty_input")
+                )
+                OutlinedTextField(
+                    value = unitText,
+                    onValueChange = { unitText = it.take(20) },
+                    label = { Text("Unit") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .weight(0.75f)
+                        .testTag("extra_product_unit_input")
+                )
+                OutlinedTextField(
+                    value = if (isGift) "0" else priceText,
+                    onValueChange = { if (!isGift) priceText = it; errorMsg = null },
+                    enabled = !isGift,
+                    label = { Text("Price (৳)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("extra_product_price_input")
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = isGift,
+                    onClick = { isGift = !isGift },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.CardGiftcard,
+                            contentDescription = "Mark extra product as gift",
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = { Text(if (isGift) "Gift (৳0)" else "Gift?") },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = PrestigeGold.copy(alpha = 0.22f),
+                        selectedLabelColor = PrestigeGold,
+                        selectedLeadingIconColor = PrestigeGold
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("extra_product_gift_chip")
+                )
+                Text(
+                    text = if (isGift) "Total: ৳0 (Gift)" else "Total: ${DateKeyUtils.formatCurrency(lineTotal)}",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isGift) PrestigeGold else NeonEmerald
+                )
+            }
+
+            if (!errorMsg.isNullOrBlank()) {
+                Text(
+                    text = errorMsg!!,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(onClick = onCancel) {
+                    Text("Cancel")
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                Button(
+                    onClick = {
+                        val q = DateKeyUtils.parseNumber(qtyText)
+                        val p = if (isGift) 0.0 else DateKeyUtils.parseNumber(priceText)
+                        when {
+                            nameText.isBlank() -> errorMsg = "Enter extra product name."
+                            q == null || q <= 0.0 -> errorMsg = "Quantity must be greater than 0."
+                            p == null || p < 0.0 -> errorMsg = "Price cannot be negative."
+                            else -> onAdd(
+                                nameText.trim(),
+                                sizeText.trim(),
+                                brandType,
+                                q,
+                                unitText.trim().ifBlank { "pcs" },
+                                p,
+                                isGift
+                            )
+                        }
+                    },
+                    modifier = Modifier.testTag("extra_product_confirm_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(confirmLabel)
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProductionEditorSheet(
@@ -257,6 +503,7 @@ fun ProductionEditorSheet(
         }
     }
     var pickerTargetItemIdx by remember { mutableStateOf<Int?>(null) }
+    var showAddExtraInProd by remember(existingBatch?.id) { mutableStateOf(false) }
     var suppressAutoPickerOnTap by remember(existingBatch) { mutableStateOf(false) }
     val pendingDailyConsumptions = remember(existingBatch) {
         mutableStateMapOf<String, DailyProductionConsumption>()
@@ -383,6 +630,20 @@ fun ProductionEditorSheet(
             }
         }
     }
+    val dispatchItemGiftFlags = remember(existingBatch?.id, selectedTargetDeliveryId) {
+        mutableStateListOf<Boolean>().apply {
+            val baseItems = existingBatch?.items.orEmpty()
+            if (selectedExistingDeliv != null && selectedExistingDeliv.items.isNotEmpty()) {
+                val byName = selectedExistingDeliv.items.associateBy { it.itemName.trim().lowercase() }
+                baseItems.forEachIndexed { idx, line ->
+                    val prev = byName[line.itemName.trim().lowercase()] ?: selectedExistingDeliv.items.getOrNull(idx)
+                    add(prev?.gift ?: line.gift)
+                }
+            } else {
+                baseItems.forEach { line -> add(line.gift) }
+            }
+        }
+    }
     var singleDispatchText by remember(existingBatch?.id, selectedTargetDeliveryId) {
         val initial = if (selectedExistingDeliv != null) {
             selectedExistingDeliv.totalDispatchedQty.takeIf { it > 0.0 } ?: (existingBatch?.producedQty ?: 0.0)
@@ -398,19 +659,35 @@ fun ProductionEditorSheet(
         }
         mutableStateOf(DateKeyUtils.formatQty(initial))
     }
+    var singleDispatchIsGift by remember(existingBatch?.id, selectedTargetDeliveryId) {
+        mutableStateOf(selectedExistingDeliv?.hasGiftItem == true)
+    }
 
     val dispatchLineItems = if (effectiveLineItems.isNotEmpty()) {
         effectiveLineItems.mapIndexed { idx, line ->
             val q = DateKeyUtils.parseNumber(dispatchItemQtyTexts.getOrNull(idx) ?: "")?.coerceAtLeast(0.0) ?: 0.0
+            val isGift = dispatchItemGiftFlags.getOrNull(idx) ?: line.gift
             DeliveryLineItem(
                 itemName = line.itemName,
                 itemSize = line.itemSize,
                 brandType = line.brandType,
                 qty = q,
                 unit = line.unit,
-                unitPrice = line.unitPrice
+                unitPrice = if (isGift) 0.0 else line.unitPrice,
+                gift = isGift
             )
         }
+    } else if (singleDispatchIsGift) {
+        val singleQ = (DateKeyUtils.parseNumber(singleDispatchText) ?: 0.0).coerceAtLeast(0.0)
+        listOf(
+            DeliveryLineItem(
+                itemName = productName.ifBlank { existingBatch?.productName ?: "Gift Item" },
+                qty = singleQ,
+                unit = unit.ifBlank { "pcs" },
+                unitPrice = 0.0,
+                gift = true
+            )
+        )
     } else emptyList()
 
     val currentDispatchTotal = if (dispatchLineItems.isNotEmpty()) {
@@ -1260,17 +1537,42 @@ fun ProductionEditorSheet(
                                                         item.brandType.takeIf { it.isNotBlank() }
                                                     ).joinToString(" • ")
                                                     val metaSuffix = if (itemMeta.isNotBlank()) " ($itemMeta)" else ""
-                                                    Text(
-                                                        text = "${idx + 1}. ${item.itemName}$metaSuffix",
-                                                        style = MaterialTheme.typography.bodyMedium,
-                                                        fontWeight = FontWeight.Medium,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = "${idx + 1}. ${item.itemName}$metaSuffix",
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            fontWeight = FontWeight.Medium,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f, fill = false)
+                                                        )
+                                                        if (item.gift) {
+                                                            Surface(
+                                                                shape = MaterialTheme.shapes.extraSmall,
+                                                                color = PrestigeGold.copy(alpha = 0.22f),
+                                                                border = BorderStroke(0.8.dp, PrestigeGold.copy(alpha = 0.6f))
+                                                            ) {
+                                                                Text(
+                                                                    text = "GIFT",
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    color = PrestigeGold,
+                                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                                )
+                                                            }
+                                                        }
+                                                    }
                                                     val itemTodayProd = existingBatch?.producedQtyForItemOnDate(item.itemName, activeDateKey) ?: 0.0
                                                     Text(
                                                         text = "Order: ${DateKeyUtils.formatQty(item.targetQty)} • Today: ${DateKeyUtils.formatQty(itemTodayProd)} • Deliv: ${DateKeyUtils.formatQty(item.deliveredQty)} • Due: ${DateKeyUtils.formatQty(item.orderRemainingDueQty)} ${item.unit}" +
-                                                            if (item.unitPrice > 0.0) " • ${DateKeyUtils.formatCurrency(item.unitPrice)}/${item.unit}" else "",
+                                                            when {
+                                                                item.gift -> " • Gift (৳0)"
+                                                                item.unitPrice > 0.0 -> " • ${DateKeyUtils.formatCurrency(item.unitPrice)}/${item.unit}"
+                                                                else -> ""
+                                                            },
                                                         style = MaterialTheme.typography.bodySmall,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                                     )
@@ -1296,7 +1598,14 @@ fun ProductionEditorSheet(
                                                             color = PrestigeGold
                                                         )
                                                     }
-                                                    if (item.unitPrice > 0.0) {
+                                                    if (item.gift) {
+                                                        Text(
+                                                            text = "Free Gift Item (৳0)",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontFamily = JetBrainsMonoFamily,
+                                                            color = PrestigeGold
+                                                        )
+                                                    } else if (item.unitPrice > 0.0) {
                                                         Text(
                                                             text = "Produced Amt: ${DateKeyUtils.formatCurrency(linePrice)}",
                                                             style = MaterialTheme.typography.labelSmall,
@@ -1339,6 +1648,76 @@ fun ProductionEditorSheet(
                                     }
                                 }
                             }
+
+            if (showAddExtraInProd) {
+                ExtraProductComposerPanel(
+                    customerName = batchCustomerName,
+                    savedItems = savedItems,
+                    customerItemPresets = customerItemPresets,
+                    allRegularPrices = allRegularPrices,
+                    defaultUnit = unit.ifBlank { "pcs" },
+                    qtyLabel = "Extra Qty *",
+                    confirmLabel = "Add to Batch",
+                    onCancel = { showAddExtraInProd = false },
+                    onAdd = { eName, eSize, eBrand, eQty, eUnit, ePrice, eGift ->
+                        if (lineItems.isEmpty()) {
+                            val baseQty = parsedTarget.coerceAtLeast(0.0).let { if (it > 0.0) it else effectiveProducedQty }
+                            val baseProd = effectiveProducedQty.coerceAtLeast(0.0)
+                            val baseLine = ProductionLineItem(
+                                itemName = productName.ifBlank { "Main Product" },
+                                targetQty = baseQty.coerceAtLeast(0.01),
+                                producedQty = baseProd,
+                                deliveredQty = existingBatch?.deliveredQty ?: 0.0,
+                                unit = unit.ifBlank { "pcs" },
+                                unitPrice = parsedUnitPrice.coerceAtLeast(0.0),
+                                gift = singleDispatchIsGift
+                            )
+                            lineItems.add(baseLine)
+                            itemProducedTexts.add(DateKeyUtils.formatQty(baseProd))
+                            dispatchItemQtyTexts.add(singleDispatchText.ifBlank { DateKeyUtils.formatQty(baseProd) })
+                            dispatchItemGiftFlags.add(singleDispatchIsGift)
+                        }
+                        val extraLine = ProductionLineItem(
+                            itemName = eName,
+                            itemSize = eSize,
+                            brandType = eBrand,
+                            targetQty = eQty,
+                            producedQty = eQty,
+                            deliveredQty = 0.0,
+                            unit = eUnit,
+                            unitPrice = if (eGift) 0.0 else ePrice,
+                            gift = eGift
+                        )
+                        lineItems.add(extraLine)
+                        itemProducedTexts.add(DateKeyUtils.formatQty(eQty))
+                        dispatchItemQtyTexts.add(DateKeyUtils.formatQty(eQty))
+                        dispatchItemGiftFlags.add(eGift)
+                        targetQtyText = DateKeyUtils.formatQty(lineItems.sumOf { it.targetQty })
+                        producedQtyText = DateKeyUtils.formatQty(
+                            itemProducedTexts.sumOf { (DateKeyUtils.parseNumber(it) ?: 0.0).coerceAtLeast(0.0) }
+                        )
+                        productName = lineItems.joinToString(", ") { it.itemName }.take(100)
+                        showAddExtraInProd = false
+                        validationError = null
+                    }
+                )
+            } else {
+                OutlinedButton(
+                    onClick = { showAddExtraInProd = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("prod_add_extra_product_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("+ Add Extra Product (with Price / Gift)")
+                }
+            }
 
                             if (pendingDailyConsumptions.isNotEmpty()) {
                                 Surface(
@@ -1708,36 +2087,91 @@ fun ProductionEditorSheet(
                                     effectiveLineItems.forEachIndexed { idx, line ->
                                         val itemDisp = DateKeyUtils.parseNumber(dispatchItemQtyTexts.getOrNull(idx) ?: "")
                                             ?.coerceAtLeast(0.0) ?: 0.0
-                                        Row(
+                                        val itemIsGift = dispatchItemGiftFlags.getOrNull(idx) ?: line.gift
+                                        Column(
                                             modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
-                                            Column(modifier = Modifier.weight(1.3f)) {
-                                                Text(
-                                                    text = line.itemName,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    fontWeight = FontWeight.Medium,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = "Ready ${DateKeyUtils.formatQty(line.readyToDeliverQty)} • Deliv ${DateKeyUtils.formatQty(line.deliveredQty)}/${DateKeyUtils.formatQty(line.targetQty)}" +
-                                                        if (line.unitPrice > 0.0) " • ${DateKeyUtils.formatCurrency(itemDisp * line.unitPrice)}" else "",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontFamily = JetBrainsMonoFamily,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1.3f)) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = line.itemName,
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            fontWeight = FontWeight.Medium,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f, fill = false)
+                                                        )
+                                                        if (itemIsGift) {
+                                                            Surface(
+                                                                shape = MaterialTheme.shapes.extraSmall,
+                                                                color = PrestigeGold.copy(alpha = 0.22f),
+                                                                border = BorderStroke(0.8.dp, PrestigeGold.copy(alpha = 0.6f))
+                                                            ) {
+                                                                Text(
+                                                                    text = "GIFT",
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    color = PrestigeGold,
+                                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                    Text(
+                                                        text = "Ready ${DateKeyUtils.formatQty(line.readyToDeliverQty)} • Deliv ${DateKeyUtils.formatQty(line.deliveredQty)}/${DateKeyUtils.formatQty(line.targetQty)}" +
+                                                            when {
+                                                                itemIsGift -> " • Gift (৳0)"
+                                                                line.unitPrice > 0.0 -> " • ${DateKeyUtils.formatCurrency(itemDisp * line.unitPrice)}"
+                                                                else -> ""
+                                                            },
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontFamily = JetBrainsMonoFamily,
+                                                        color = if (itemIsGift) PrestigeGold else MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                                OutlinedTextField(
+                                                    value = dispatchItemQtyTexts.getOrElse(idx) { "0" },
+                                                    onValueChange = { if (idx < dispatchItemQtyTexts.size) dispatchItemQtyTexts[idx] = it },
+                                                    label = { Text("Dispatch (${line.unit})") },
+                                                    singleLine = true,
+                                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("prod_editor_dispatch_item_qty_$idx")
                                                 )
                                             }
-                                            OutlinedTextField(
-                                                value = dispatchItemQtyTexts.getOrElse(idx) { "0" },
-                                                onValueChange = { if (idx < dispatchItemQtyTexts.size) dispatchItemQtyTexts[idx] = it },
-                                                label = { Text("Dispatch (${line.unit})") },
-                                                singleLine = true,
-                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                            FilterChip(
+                                                selected = itemIsGift,
+                                                onClick = {
+                                                    if (idx < dispatchItemGiftFlags.size) {
+                                                        dispatchItemGiftFlags[idx] = !dispatchItemGiftFlags[idx]
+                                                    }
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Outlined.CardGiftcard,
+                                                        contentDescription = "Mark ${line.itemName} as gift",
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                },
+                                                label = { Text(if (itemIsGift) "Gift (Free • ৳0)" else "Mark as Gift") },
+                                                colors = FilterChipDefaults.filterChipColors(
+                                                    selectedContainerColor = PrestigeGold.copy(alpha = 0.22f),
+                                                    selectedLabelColor = PrestigeGold,
+                                                    selectedLeadingIconColor = PrestigeGold
+                                                ),
                                                 modifier = Modifier
-                                                    .weight(1f)
-                                                    .testTag("prod_editor_dispatch_item_qty_$idx")
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("prod_editor_dispatch_item_gift_$idx")
                                             )
                                         }
                                     }
@@ -1755,6 +2189,26 @@ fun ProductionEditorSheet(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .testTag("prod_editor_dispatch_single_qty_input")
+                                    )
+                                    FilterChip(
+                                        selected = singleDispatchIsGift,
+                                        onClick = { singleDispatchIsGift = !singleDispatchIsGift },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Outlined.CardGiftcard,
+                                                contentDescription = "Mark dispatch as free gift",
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        },
+                                        label = { Text(if (singleDispatchIsGift) "Gift Dispatch (Free • ৳0)" else "Mark as Gift (Free)") },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = PrestigeGold.copy(alpha = 0.22f),
+                                            selectedLabelColor = PrestigeGold,
+                                            selectedLeadingIconColor = PrestigeGold
+                                        ),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("prod_editor_dispatch_single_gift_chip")
                                     )
                                 }
 
@@ -1971,9 +2425,14 @@ fun ProductionEditorSheet(
                                 } else {
                                     emptyList()
                                 }
+                                val finalName = if (finalItems.isNotEmpty()) {
+                                    finalItems.joinToString(", ") { it.itemName }.take(100)
+                                } else {
+                                    productName
+                                }
                                 onSave(
                                     normalizedDate,
-                                    productName,
+                                    finalName,
                                     batchCode,
                                     target,
                                     prod,
@@ -2048,15 +2507,32 @@ fun ProductionEditorSheet(
                                                 validationError = "Enter valid dispatch quantity for ${line.itemName}."
                                                 return@Button
                                             }
+                                            val isGift = dispatchItemGiftFlags.getOrNull(idx) ?: line.gift
                                             DeliveryLineItem(
                                                 itemName = line.itemName,
                                                 itemSize = line.itemSize,
                                                 brandType = line.brandType,
                                                 qty = q,
                                                 unit = line.unit,
-                                                unitPrice = line.unitPrice
+                                                unitPrice = if (isGift) 0.0 else line.unitPrice,
+                                                gift = isGift
                                             )
                                         }
+                                    } else if (singleDispatchIsGift) {
+                                        val singleQ = DateKeyUtils.parseNumber(singleDispatchText) ?: -1.0
+                                        if (singleQ < 0.0) {
+                                            validationError = "Enter valid dispatch quantity."
+                                            return@Button
+                                        }
+                                        listOf(
+                                            DeliveryLineItem(
+                                                itemName = productName.ifBlank { existingBatch.productName },
+                                                qty = singleQ,
+                                                unit = unit.ifBlank { "pcs" },
+                                                unitPrice = 0.0,
+                                                gift = true
+                                            )
+                                        )
                                     } else emptyList()
 
                                     val totalDispatched = if (parsedDispatchItems.isNotEmpty()) {
@@ -3054,6 +3530,9 @@ fun SubmitProductionToDeliverySheet(
     existingDeliveries: List<DeliveryRecord> = emptyList(),
     orderRemainingDue: Double? = null,
     savedCustomers: List<CustomerProfile>,
+    savedItems: List<SavedItem> = emptyList(),
+    customerItemPresets: List<CustomerItemPreset> = emptyList(),
+    allRegularPrices: List<RegularPriceItem> = emptyList(),
     isSaving: Boolean,
     saveError: String? = null,
     onDismiss: () -> Unit,
@@ -3131,6 +3610,19 @@ fun SubmitProductionToDeliverySheet(
             }
         }
     }
+    val itemGiftFlags = remember(batch.id, selectedTargetDeliveryId) {
+        mutableStateListOf<Boolean>().apply {
+            if (selectedExistingDeliv != null && selectedExistingDeliv.items.isNotEmpty()) {
+                val byName = selectedExistingDeliv.items.associateBy { it.itemName.trim().lowercase() }
+                batch.items.forEachIndexed { idx, line ->
+                    val prev = byName[line.itemName.trim().lowercase()] ?: selectedExistingDeliv.items.getOrNull(idx)
+                    add(prev?.gift ?: line.gift)
+                }
+            } else {
+                batch.items.forEach { line -> add(line.gift) }
+            }
+        }
+    }
     var singleDispatchText by remember(batch.id, selectedTargetDeliveryId) {
         val initial = if (selectedExistingDeliv != null) {
             selectedExistingDeliv.totalDispatchedQty.takeIf { it > 0.0 } ?: batch.producedQty
@@ -3143,19 +3635,73 @@ fun SubmitProductionToDeliverySheet(
         }
         mutableStateOf(DateKeyUtils.formatQty(initial))
     }
+    var singleDispatchIsGift by remember(batch.id, selectedTargetDeliveryId) {
+        mutableStateOf(selectedExistingDeliv?.hasGiftItem == true && batch.items.isEmpty() && (selectedExistingDeliv?.items?.size ?: 0) <= 1)
+    }
+
+    val extraDeliveryItems = remember(batch.id, selectedTargetDeliveryId) {
+        mutableStateListOf<DeliveryLineItem>().apply {
+            if (selectedExistingDeliv != null && selectedExistingDeliv.items.isNotEmpty()) {
+                val baseNamesLower = if (batch.items.isNotEmpty()) {
+                    batch.items.map { it.itemName.trim().lowercase() }.toSet()
+                } else {
+                    setOf(batch.productName.trim().lowercase())
+                }
+                selectedExistingDeliv.items.forEach { dItem ->
+                    if (dItem.itemName.trim().lowercase() !in baseNamesLower) {
+                        add(dItem)
+                    }
+                }
+            }
+        }
+    }
+    var showAddExtraInDispatch by remember(batch.id, selectedTargetDeliveryId) { mutableStateOf(false) }
+
+    val baseDerivedUnitPrice = remember(batch) {
+        when {
+            batch.unitPrice > 0.0 -> batch.unitPrice
+            batch.orderTotalAmount > 0.0 && batch.targetQty > 0.0 -> batch.orderTotalAmount / batch.targetQty
+            batch.codAmount > 0.0 && batch.targetQty > 0.0 -> (batch.codAmount + batch.orderPaidAmount) / batch.targetQty
+            else -> 0.0
+        }
+    }
 
     val dispatchLineItems = if (batch.items.isNotEmpty()) {
         batch.items.mapIndexed { idx, line ->
             val q = DateKeyUtils.parseNumber(itemQtyTexts.getOrNull(idx) ?: "")?.coerceAtLeast(0.0) ?: 0.0
+            val isGift = itemGiftFlags.getOrNull(idx) ?: line.gift
             DeliveryLineItem(
                 itemName = line.itemName,
                 itemSize = line.itemSize,
                 brandType = line.brandType,
                 qty = q,
                 unit = line.unit,
-                unitPrice = line.unitPrice
+                unitPrice = if (isGift) 0.0 else line.unitPrice,
+                gift = isGift
             )
-        }
+        } + extraDeliveryItems
+    } else if (extraDeliveryItems.isNotEmpty()) {
+        val singleQ = (DateKeyUtils.parseNumber(singleDispatchText) ?: 0.0).coerceAtLeast(0.0)
+        listOf(
+            DeliveryLineItem(
+                itemName = batch.productName,
+                qty = singleQ,
+                unit = batch.unit,
+                unitPrice = if (singleDispatchIsGift) 0.0 else baseDerivedUnitPrice,
+                gift = singleDispatchIsGift
+            )
+        ) + extraDeliveryItems
+    } else if (singleDispatchIsGift) {
+        val singleQ = (DateKeyUtils.parseNumber(singleDispatchText) ?: 0.0).coerceAtLeast(0.0)
+        listOf(
+            DeliveryLineItem(
+                itemName = batch.productName,
+                qty = singleQ,
+                unit = batch.unit,
+                unitPrice = 0.0,
+                gift = true
+            )
+        )
     } else emptyList()
 
     val currentDispatchTotal = if (dispatchLineItems.isNotEmpty()) {
@@ -3373,41 +3919,96 @@ fun SubmitProductionToDeliverySheet(
                 Text("Dispatch Quantity per Item", style = MaterialTheme.typography.labelLarge)
                 batch.items.forEachIndexed { index, item ->
                     val itemDisp = DateKeyUtils.parseNumber(itemQtyTexts.getOrNull(index) ?: "")?.coerceAtLeast(0.0) ?: 0.0
-                    Row(
+                    val itemIsGift = itemGiftFlags.getOrNull(index) ?: item.gift
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1.3f)) {
-                            val itemMeta = listOfNotNull(
-                                item.itemSize.takeIf { it.isNotBlank() },
-                                item.brandType.takeIf { it.isNotBlank() }
-                            ).joinToString(" • ")
-                            val metaSuffix = if (itemMeta.isNotBlank()) " ($itemMeta)" else ""
-                            Text(
-                                text = "${item.itemName}$metaSuffix",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "Order ${DateKeyUtils.formatQty(item.targetQty)} • Prev Deliv ${DateKeyUtils.formatQty(item.deliveredQty)} • Due ${DateKeyUtils.formatQty(item.orderRemainingDueQty)} • Ready ${DateKeyUtils.formatQty(item.readyToDeliverQty)}" +
-                                    if (item.unitPrice > 0.0) " • ${DateKeyUtils.formatCurrency(itemDisp * item.unitPrice)}" else "",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = JetBrainsMonoFamily,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1.3f)) {
+                                val itemMeta = listOfNotNull(
+                                    item.itemSize.takeIf { it.isNotBlank() },
+                                    item.brandType.takeIf { it.isNotBlank() }
+                                ).joinToString(" • ")
+                                val metaSuffix = if (itemMeta.isNotBlank()) " ($itemMeta)" else ""
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "${item.itemName}$metaSuffix",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (itemIsGift) {
+                                        Surface(
+                                            shape = MaterialTheme.shapes.extraSmall,
+                                            color = PrestigeGold.copy(alpha = 0.22f),
+                                            border = BorderStroke(0.8.dp, PrestigeGold.copy(alpha = 0.6f))
+                                        ) {
+                                            Text(
+                                                text = "GIFT",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = PrestigeGold,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = "Order ${DateKeyUtils.formatQty(item.targetQty)} • Prev Deliv ${DateKeyUtils.formatQty(item.deliveredQty)} • Due ${DateKeyUtils.formatQty(item.orderRemainingDueQty)} • Ready ${DateKeyUtils.formatQty(item.readyToDeliverQty)}" +
+                                        when {
+                                            itemIsGift -> " • Gift (৳0)"
+                                            item.unitPrice > 0.0 -> " • ${DateKeyUtils.formatCurrency(itemDisp * item.unitPrice)}"
+                                            else -> ""
+                                        },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    color = if (itemIsGift) PrestigeGold else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            OutlinedTextField(
+                                value = itemQtyTexts.getOrElse(index) { "0" },
+                                onValueChange = { if (index < itemQtyTexts.size) itemQtyTexts[index] = it },
+                                label = { Text("Dispatch (${item.unit})") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("dispatch_item_qty_$index")
                             )
                         }
-                        OutlinedTextField(
-                            value = itemQtyTexts.getOrElse(index) { "0" },
-                            onValueChange = { if (index < itemQtyTexts.size) itemQtyTexts[index] = it },
-                            label = { Text("Dispatch (${item.unit})") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        FilterChip(
+                            selected = itemIsGift,
+                            onClick = {
+                                if (index < itemGiftFlags.size) {
+                                    itemGiftFlags[index] = !itemGiftFlags[index]
+                                }
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.CardGiftcard,
+                                    contentDescription = "Mark ${item.itemName} as gift",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text(if (itemIsGift) "Gift (Free • ৳0)" else "Mark as Gift") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = PrestigeGold.copy(alpha = 0.22f),
+                                selectedLabelColor = PrestigeGold,
+                                selectedLeadingIconColor = PrestigeGold
+                            ),
                             modifier = Modifier
-                                .weight(1f)
-                                .testTag("dispatch_item_qty_$index")
+                                .heightIn(min = 48.dp)
+                                .testTag("dispatch_item_gift_$index")
                         )
                     }
                 }
@@ -3425,6 +4026,124 @@ fun SubmitProductionToDeliverySheet(
                         .fillMaxWidth()
                         .testTag("submit_delivery_produced_input")
                 )
+                FilterChip(
+                    selected = singleDispatchIsGift,
+                    onClick = { singleDispatchIsGift = !singleDispatchIsGift },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.CardGiftcard,
+                            contentDescription = "Mark dispatch as free gift",
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = { Text(if (singleDispatchIsGift) "Gift Dispatch (Free • ৳0)" else "Mark Dispatch as Gift (Free)") },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = PrestigeGold.copy(alpha = 0.22f),
+                        selectedLabelColor = PrestigeGold,
+                        selectedLeadingIconColor = PrestigeGold
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("dispatch_single_gift_chip")
+                )
+            }
+
+            if (extraDeliveryItems.isNotEmpty()) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = NeonEmerald.copy(alpha = 0.09f),
+                    border = BorderStroke(1.dp, NeonEmerald.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Extra Products Added (${extraDeliveryItems.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = NeonEmerald,
+                            fontWeight = FontWeight.Bold
+                        )
+                        extraDeliveryItems.forEachIndexed { eIdx, eItem ->
+                            val eAmt = if (eItem.gift) 0.0 else eItem.qty * eItem.unitPrice
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = eItem.itemName + if (eItem.gift) " (GIFT)" else "",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = "${DateKeyUtils.formatQty(eItem.qty)} ${eItem.unit}" +
+                                            if (eItem.gift) " • Free ৳0"
+                                            else " × ${DateKeyUtils.formatCurrency(eItem.unitPrice)} = ${DateKeyUtils.formatCurrency(eAmt)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = if (eItem.gift) PrestigeGold else NeonEmerald
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { extraDeliveryItems.removeAt(eIdx) },
+                                    modifier = Modifier.testTag("dispatch_remove_extra_$eIdx")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = "Remove extra product ${eItem.itemName}"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (showAddExtraInDispatch) {
+                ExtraProductComposerPanel(
+                    customerName = customerName,
+                    savedItems = savedItems,
+                    customerItemPresets = customerItemPresets,
+                    allRegularPrices = allRegularPrices,
+                    defaultUnit = batch.unit.ifBlank { "pcs" },
+                    qtyLabel = "Dispatch Qty *",
+                    confirmLabel = "Add to Dispatch",
+                    onCancel = { showAddExtraInDispatch = false },
+                    onAdd = { eName, eSize, eBrand, eQty, eUnit, ePrice, eGift ->
+                        extraDeliveryItems.add(
+                            DeliveryLineItem(
+                                itemName = eName,
+                                itemSize = eSize,
+                                brandType = eBrand,
+                                qty = eQty,
+                                unit = eUnit,
+                                unitPrice = if (eGift) 0.0 else ePrice,
+                                gift = eGift
+                            )
+                        )
+                        showAddExtraInDispatch = false
+                        validationError = null
+                    }
+                )
+            } else {
+                OutlinedButton(
+                    onClick = { showAddExtraInDispatch = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("dispatch_add_extra_product_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("+ Add Extra Product (with Price)")
+                }
             }
 
             // Live Delivery Price Banner
@@ -3721,15 +4440,47 @@ fun SubmitProductionToDeliverySheet(
                                     validationError = "Enter valid dispatch quantity for ${line.itemName}."
                                     return@Button
                                 }
+                                val isGift = itemGiftFlags.getOrNull(idx) ?: line.gift
                                 DeliveryLineItem(
                                     itemName = line.itemName,
                                     itemSize = line.itemSize,
                                     brandType = line.brandType,
                                     qty = qty,
                                     unit = line.unit,
-                                    unitPrice = line.unitPrice
+                                    unitPrice = if (isGift) 0.0 else line.unitPrice,
+                                    gift = isGift
                                 )
+                            } + extraDeliveryItems
+                        } else if (extraDeliveryItems.isNotEmpty()) {
+                            val singleQ = DateKeyUtils.parseNumber(singleDispatchText) ?: -1.0
+                            if (singleQ < 0.0) {
+                                validationError = "Enter valid dispatch quantity."
+                                return@Button
                             }
+                            listOf(
+                                DeliveryLineItem(
+                                    itemName = batch.productName,
+                                    qty = singleQ,
+                                    unit = batch.unit,
+                                    unitPrice = if (singleDispatchIsGift) 0.0 else baseDerivedUnitPrice,
+                                    gift = singleDispatchIsGift
+                                )
+                            ) + extraDeliveryItems
+                        } else if (singleDispatchIsGift) {
+                            val singleQ = DateKeyUtils.parseNumber(singleDispatchText) ?: -1.0
+                            if (singleQ < 0.0) {
+                                validationError = "Enter valid dispatch quantity."
+                                return@Button
+                            }
+                            listOf(
+                                DeliveryLineItem(
+                                    itemName = batch.productName,
+                                    qty = singleQ,
+                                    unit = batch.unit,
+                                    unitPrice = 0.0,
+                                    gift = true
+                                )
+                            )
                         } else emptyList()
 
                         val totalDispatched = if (parsedItems.isNotEmpty()) {
@@ -4108,6 +4859,73 @@ fun DeliveryEditorSheet(
                 maxLines = 2,
                 modifier = Modifier.fillMaxWidth()
             )
+
+            if (existingDelivery.items.isNotEmpty()) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                    border = BorderStroke(0.8.dp, NeonCyan.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Dispatched Items (${existingDelivery.items.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = NeonCyan
+                        )
+                        existingDelivery.items.forEachIndexed { idx, dItem ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "${idx + 1}. ${dItem.itemName}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (dItem.gift) {
+                                        Surface(
+                                            shape = MaterialTheme.shapes.extraSmall,
+                                            color = PrestigeGold.copy(alpha = 0.22f),
+                                            border = BorderStroke(0.8.dp, PrestigeGold.copy(alpha = 0.6f))
+                                        ) {
+                                            Text(
+                                                text = "GIFT",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = PrestigeGold,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (dItem.gift) {
+                                        "${DateKeyUtils.formatQty(dItem.qty)} ${dItem.unit} • Free Gift"
+                                    } else {
+                                        "${DateKeyUtils.formatQty(dItem.qty)} ${dItem.unit} • ${DateKeyUtils.formatCurrency(dItem.qty * dItem.unitPrice)}"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    color = if (dItem.gift) PrestigeGold else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
             OutlinedTextField(
                 value = itemsSummary,

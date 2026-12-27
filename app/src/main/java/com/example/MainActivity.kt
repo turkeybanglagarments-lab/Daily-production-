@@ -1,6 +1,7 @@
 package com.example
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -10,6 +11,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -59,7 +61,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.ai.configureAppCheck
+import com.example.auth.findActivity
 import com.example.auth.signOut
+import com.example.data.backup.BackupSnapshotCodec
+import com.example.data.backup.DriveAuthOutcome
+import com.example.data.backup.GoogleDriveBackupManager
 import com.example.data.model.CustomerIdentityUtils
 import com.example.data.model.CustomerOrder
 import com.example.data.model.CustomerProfile
@@ -107,6 +113,7 @@ import com.example.ui.screens.RawMaterialScreen
 import com.example.ui.screens.RegularPriceScreen
 import com.example.ui.screens.ReportsScreen
 import com.example.ui.screens.SecurityScannerScreen
+import com.example.ui.sheets.BackupAndRestoreScreen
 import com.example.ui.sheets.CollectDeliveryPaymentSheet
 import com.example.ui.sheets.CollectPaymentSheet
 import com.example.ui.sheets.CustomerEditorSheet
@@ -130,11 +137,13 @@ import com.example.ui.theme.TextNebulaMuted
 import com.example.ui.viewmodel.DailyOpsDashboardUi
 import com.example.ui.viewmodel.DailyOpsViewModel
 import com.example.ui.viewmodel.UiState
+import com.google.android.gms.auth.api.identity.Identity
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -155,9 +164,16 @@ private enum class DailyOpsTab(val label: String) {
 private enum class OverlayHub {
     NONE,
     REPORTS,
+    BACKUP_DRIVE,
     DUE_LIST,
     AI_TOOLS,
     SECURITY_VAULT
+}
+
+private sealed interface PendingDriveAction {
+    data object Upload : PendingDriveAction
+    data object RefreshList : PendingDriveAction
+    data class Restore(val fileId: String, val fileName: String) : PendingDriveAction
 }
 
 private sealed interface ActiveEditor {
@@ -298,6 +314,7 @@ private fun DailyOpsMainFeature(
     )
 
     val dashboardState by viewModel.dashboardState.collectAsStateWithLifecycle()
+    val backupUiState by viewModel.backupUiState.collectAsStateWithLifecycle()
     val isSaving by viewModel.isSaving.collectAsStateWithLifecycle()
     val saveError by viewModel.saveError.collectAsStateWithLifecycle()
     val syncAlert by viewModel.syncAlert.collectAsStateWithLifecycle()
@@ -308,6 +325,7 @@ private fun DailyOpsMainFeature(
     var activePriceBrandTab by rememberSaveable { mutableStateOf(ItemCatalogUtils.BRANDED) }
     var activeEditor by remember { mutableStateOf<ActiveEditor?>(null) }
     var showNotificationsSheet by rememberSaveable { mutableStateOf(false) }
+    var pendingDriveAction by remember { mutableStateOf<PendingDriveAction?>(null) }
     var hasPhoneNotifPermission by remember {
         mutableStateOf(DeliveryNotificationHelper.hasNotificationPermission(context))
     }
@@ -328,7 +346,76 @@ private fun DailyOpsMainFeature(
         }
     }
 
+    val exportBackupJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportBackupToSafUri(context, uri)
+        }
+    }
+
+    val importBackupJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importBackupFromSafUri(context, uri)
+        }
+    }
+
+    fun executeDriveActionWithToken(token: String, action: PendingDriveAction) {
+        when (action) {
+            PendingDriveAction.Upload -> viewModel.backupNowToGoogleDrive(context, token)
+            PendingDriveAction.RefreshList -> viewModel.refreshDriveBackups(context, token)
+            is PendingDriveAction.Restore -> viewModel.restoreDriveBackup(context, token, action.fileId, action.fileName)
+        }
+    }
+
+    val driveConsentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { activityResult ->
+        val action = pendingDriveAction
+        pendingDriveAction = null
+        if (activityResult.resultCode == Activity.RESULT_OK && action != null) {
+            val token = runCatching {
+                Identity.getAuthorizationClient(context)
+                    .getAuthorizationResultFromIntent(activityResult.data)
+                    .accessToken
+            }.getOrNull()
+            if (!token.isNullOrBlank()) {
+                executeDriveActionWithToken(token, action)
+            } else {
+                viewModel.setBackupError("Could not obtain Google Drive access token.")
+            }
+        } else {
+            viewModel.setBackupError("Google Drive authorization was cancelled.")
+        }
+    }
+
+    fun launchDriveAction(action: PendingDriveAction) {
+        val activity = context.findActivity()
+        if (activity == null) {
+            viewModel.setBackupError("Google Drive requires an active screen context.")
+            return
+        }
+        scope.launch {
+            runCatching { GoogleDriveBackupManager.authorizeDriveAccess(activity) }
+                .onSuccess { outcome ->
+                    when (outcome) {
+                        is DriveAuthOutcome.Authorized -> executeDriveActionWithToken(outcome.accessToken, action)
+                        is DriveAuthOutcome.NeedsConsent -> {
+                            pendingDriveAction = action
+                            driveConsentLauncher.launch(IntentSenderRequest.Builder(outcome.intentSender).build())
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    viewModel.setBackupError(err.localizedMessage ?: "Failed to authorize Google Drive.")
+                }
+        }
+    }
+
     LaunchedEffect(Unit) {
+        viewModel.initializeBackupState(context)
         DeliveryNotificationHelper.createChannel(context)
         DeliveryReminderScheduler.scheduleDailyCheck(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasPhoneNotifPermission) {
@@ -343,6 +430,16 @@ private fun DailyOpsMainFeature(
     }
 
     val loadedDashboard = (dashboardState as? UiState.Success)?.data
+    val backupDigest = remember(loadedDashboard) {
+        loadedDashboard?.let { viewModel.computeBackupDigest(it) }.orEmpty()
+    }
+    LaunchedEffect(backupDigest, backupUiState.autoDeviceBackupEnabled) {
+        if (backupDigest.isNotBlank() && backupUiState.autoDeviceBackupEnabled) {
+            delay(12_000L)
+            viewModel.runAutoDeviceBackupIfChanged(context, backupDigest)
+        }
+    }
+
     val allReminders = loadedDashboard?.deliveryReminders.orEmpty()
     val urgentReminders = allReminders.filter { it.isUrgent }
     val activeBannerReminders = urgentReminders.filter { it.notificationKey !in dismissedBannerKeys }
@@ -418,6 +515,7 @@ private fun DailyOpsMainFeature(
 
     val activeDestination = when (activeOverlay) {
         OverlayHub.REPORTS -> SidebarDestination.REPORTS
+        OverlayHub.BACKUP_DRIVE -> SidebarDestination.BACKUP_DRIVE
         OverlayHub.DUE_LIST -> SidebarDestination.DUE_LIST
         OverlayHub.AI_TOOLS -> SidebarDestination.AI_TOOLS
         OverlayHub.SECURITY_VAULT -> SidebarDestination.SECURITY_VAULT
@@ -438,16 +536,24 @@ private fun DailyOpsMainFeature(
 
     val activeSectionTitle = when (activeOverlay) {
         OverlayHub.REPORTS -> "Reports"
+        OverlayHub.BACKUP_DRIVE -> "Backup & Drive"
         OverlayHub.DUE_LIST -> "Due List"
         OverlayHub.AI_TOOLS -> "AI Hub"
         OverlayHub.SECURITY_VAULT -> "3D Vault"
         OverlayHub.NONE -> currentTab.label
     }
 
-    val dueOrdersCount = remember(loadedDashboard?.allOrders) {
+    val cancelledOrderIds = remember(loadedDashboard?.allOrders) {
         loadedDashboard?.allOrders
-            ?.filter { it.orderStatus != OrderStatus.CANCELLED }
-            ?.count { it.paymentState != PaymentStatus.PAID && it.dueAmount > 0.0 }
+            ?.filter { it.orderStatus == OrderStatus.CANCELLED }
+            ?.map { it.id }
+            ?.toSet()
+            ?: emptySet()
+    }
+    val dueOrdersCount = remember(loadedDashboard?.allDeliveries, cancelledOrderIds) {
+        loadedDashboard?.allDeliveries
+            ?.filter { it.orderId !in cancelledOrderIds }
+            ?.count { it.hasAnyReceivableDue }
             ?: 0
     }
     val dailyProdDueCount = remember(loadedDashboard?.dailyProductionPools) {
@@ -561,6 +667,7 @@ private fun DailyOpsMainFeature(
                                 }
                                 SidebarDestination.DUE_LIST -> activeOverlay = OverlayHub.DUE_LIST
                                 SidebarDestination.REPORTS -> activeOverlay = OverlayHub.REPORTS
+                                SidebarDestination.BACKUP_DRIVE -> activeOverlay = OverlayHub.BACKUP_DRIVE
                                 SidebarDestination.AI_TOOLS -> activeOverlay = OverlayHub.AI_TOOLS
                                 SidebarDestination.SECURITY_VAULT -> activeOverlay = OverlayHub.SECURITY_VAULT
                             }
@@ -710,6 +817,45 @@ private fun DailyOpsMainFeature(
                                             reportInitialCustomerKey = null
                                             reportInitialItemKey = null
                                             reportInitialMode = null
+                                            currentTab = DailyOpsTab.OVERVIEW
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+
+                                OverlayHub.BACKUP_DRIVE -> {
+                                    BackupAndRestoreScreen(
+                                        uiState = backupUiState,
+                                        userEmail = userEmail,
+                                        onToggleAutoDeviceBackup = { enabled ->
+                                            viewModel.setAutoDeviceBackupEnabled(context, enabled)
+                                        },
+                                        onBackupNowToDevice = {
+                                            viewModel.backupNowToDevice(context)
+                                        },
+                                        onExportBackupJson = {
+                                            exportBackupJsonLauncher.launch(BackupSnapshotCodec.buildDefaultFileName())
+                                        },
+                                        onImportBackupJson = {
+                                            importBackupJsonLauncher.launch(arrayOf("application/json", "*/*"))
+                                        },
+                                        onRestoreDeviceBackup = { summary ->
+                                            viewModel.restoreDeviceBackup(context, summary.fileName)
+                                        },
+                                        onDeleteDeviceBackup = { summary ->
+                                            viewModel.deleteDeviceBackup(context, summary.fileName)
+                                        },
+                                        onBackupNowToDrive = {
+                                            launchDriveAction(PendingDriveAction.Upload)
+                                        },
+                                        onRefreshDriveBackups = {
+                                            launchDriveAction(PendingDriveAction.RefreshList)
+                                        },
+                                        onRestoreDriveBackup = { summary ->
+                                            launchDriveAction(PendingDriveAction.Restore(summary.id, summary.fileName))
+                                        },
+                                        onBackToHome = {
+                                            activeOverlay = OverlayHub.NONE
                                             currentTab = DailyOpsTab.OVERVIEW
                                         },
                                         modifier = Modifier.weight(1f)
@@ -905,6 +1051,15 @@ private fun DailyOpsMainFeature(
                                                 DailyOpsTab.ORDERS -> OrdersScreen(
                                                     orders = data.orders,
                                                     showDateBadge = data.showAllDates,
+                                                    dueDeliveriesCount = remember(data.allDeliveries, data.allOrders) {
+                                                        val cancelled = data.allOrders
+                                                            .filter { it.orderStatus == OrderStatus.CANCELLED }
+                                                            .map { it.id }
+                                                            .toSet()
+                                                        data.allDeliveries
+                                                            .filter { it.orderId !in cancelled }
+                                                            .count { it.hasAnyReceivableDue }
+                                                    },
                                                     onAddOrder = { activeEditor = ActiveEditor.Order() },
                                                     onOpenDueList = { activeOverlay = OverlayHub.DUE_LIST },
                                                     onEditOrder = { order -> activeEditor = ActiveEditor.Order(existing = order) },
@@ -1552,6 +1707,9 @@ private fun DailyOpsMainFeature(
                 existingDeliveries = allDelivsForBatch,
                 orderRemainingDue = linkedOrderDue,
                 savedCustomers = savedCustomers,
+                savedItems = savedItems,
+                customerItemPresets = customerItemPresets,
+                allRegularPrices = allRegularPrices,
                 isSaving = isSaving,
                 saveError = saveError,
                 onDismiss = {

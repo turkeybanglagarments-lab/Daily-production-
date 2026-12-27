@@ -95,7 +95,8 @@ fun OrdersScreen(
     savedItems: List<SavedItem> = emptyList(),
     allRegularPrices: List<RegularPriceItem> = emptyList(),
     customerItemPresets: List<CustomerItemPreset> = emptyList(),
-    profitSettings: ProfitSettings = ProfitSettings()
+    profitSettings: ProfitSettings = ProfitSettings(),
+    dueDeliveriesCount: Int? = null
 ) {
     var statusFilter by remember { mutableStateOf<OrderStatus?>(null) }
     var onlyUrgent by remember { mutableStateOf(false) }
@@ -124,13 +125,7 @@ fun OrdersScreen(
             matchesStatus && matchesUrgent
         }
     }
-    val dueCount = remember(orders) {
-        orders.count {
-            it.orderStatus != OrderStatus.CANCELLED &&
-                it.paymentState != PaymentStatus.PAID &&
-                it.dueAmount > 0.009
-        }
-    }
+    val dueCount = dueDeliveriesCount ?: remember(orders) { 0 }
     val urgentCount = remember(orders) {
         orders.count { it.urgentDelivery && it.orderStatus != OrderStatus.CANCELLED }
     }
@@ -154,7 +149,7 @@ fun OrdersScreen(
                         modifier = Modifier.size(16.dp)
                     )
                 },
-                label = { Text("Due List ($dueCount)") },
+                label = { Text("Deliv Due List ($dueCount)") },
                 colors = FilterChipDefaults.filterChipColors(
                     containerColor = PrestigeGold.copy(alpha = 0.14f),
                     labelColor = PrestigeGold
@@ -373,25 +368,33 @@ private fun CustomerOrderCard(
 
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = DateKeyUtils.formatCurrency(order.totalAmount),
+                        text = "Ord ${DateKeyUtils.formatCurrency(order.totalAmount)}",
                         style = MaterialTheme.typography.titleMedium,
                         fontFamily = JetBrainsMonoFamily,
                         fontWeight = FontWeight.Bold,
-                        color = NeonCyan
+                        color = if (order.hasGiftItem && order.totalAmount <= 0.0) PrestigeGold else NeonCyan
                     )
-                    if (order.paymentState == PaymentStatus.PARTIAL) {
+                    if (order.hasGiftItem && order.totalAmount <= 0.0) {
                         Text(
-                            text = "Paid ${DateKeyUtils.formatCurrency(order.effectivePaidAmount)} • Due ${DateKeyUtils.formatCurrency(order.dueAmount)}",
+                            text = "Free Gift Order",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            color = PrestigeGold
+                        )
+                    } else if (order.paymentState == PaymentStatus.PARTIAL) {
+                        Text(
+                            text = "Adv ${DateKeyUtils.formatCurrency(order.effectivePaidAmount)} • Ord Bal ${DateKeyUtils.formatCurrency(order.dueAmount)}",
                             style = MaterialTheme.typography.labelSmall,
                             fontFamily = JetBrainsMonoFamily,
                             color = PrestigeGold
                         )
                     } else if (order.paymentState == PaymentStatus.UNPAID && order.totalAmount > 0.0) {
                         Text(
-                            text = "Due ${DateKeyUtils.formatCurrency(order.dueAmount)}",
+                            text = "Order Amt (Not Delivered)",
                             style = MaterialTheme.typography.labelSmall,
                             fontFamily = JetBrainsMonoFamily,
-                            color = NeonRose
+                            color = TextNebulaMuted
                         )
                     }
                 }
@@ -420,21 +423,46 @@ private fun CustomerOrderCard(
                                 line.brandType.takeIf { it.isNotBlank() }
                             ).joinToString(" • ")
                             val metaSuffix = if (itemMeta.isNotBlank()) " ($itemMeta)" else ""
-                            Text(
-                                text = "${idx + 1}. ${line.itemName}$metaSuffix",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = TextIcePrimary,
+                            Row(
                                 modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "${idx + 1}. ${line.itemName}$metaSuffix",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = TextIcePrimary,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (line.gift) {
+                                    Surface(
+                                        shape = MaterialTheme.shapes.extraSmall,
+                                        color = PrestigeGold.copy(alpha = 0.2f),
+                                        border = BorderStroke(0.8.dp, PrestigeGold.copy(alpha = 0.65f))
+                                    ) {
+                                        Text(
+                                            text = "GIFT",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = PrestigeGold,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                            }
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "${DateKeyUtils.formatQty(line.quantity)} ${line.unit} • ${DateKeyUtils.formatCurrency(line.lineTotal)}",
+                                text = if (line.gift) {
+                                    "${DateKeyUtils.formatQty(line.quantity)} ${line.unit} • Gift (৳0)"
+                                } else {
+                                    "${DateKeyUtils.formatQty(line.quantity)} ${line.unit} • ${DateKeyUtils.formatCurrency(line.lineTotal)}"
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 fontFamily = JetBrainsMonoFamily,
-                                color = NeonCyan
+                                color = if (line.gift) PrestigeGold else NeonCyan
                             )
                         }
                     }
@@ -567,6 +595,13 @@ private fun CustomerOrderCard(
             ) {
                 if (order.urgentDelivery) {
                     StatusBadge("URGENT", StatusDangerBg, StatusDangerFg)
+                }
+                if (order.hasGiftItem) {
+                    StatusBadge(
+                        label = if (order.giftItemsCount == itemsList.size) "GIFT" else "GIFT (${order.giftItemsCount})",
+                        bgColor = PrestigeGold.copy(alpha = 0.2f),
+                        fgColor = PrestigeGold
+                    )
                 }
                 StatusBadge(order.orderStatus.label, statusBg, statusFg)
                 StatusBadge("Pay: ${order.paymentState.label}", payBg, payFg)

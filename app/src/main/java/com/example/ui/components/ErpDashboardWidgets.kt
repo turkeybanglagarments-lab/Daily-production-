@@ -112,6 +112,8 @@ data class ErpEnterpriseMetrics(
     val activeOrdersCount: Int,
     val readyOrdersCount: Int,
     val allOrderValue: Double,
+    val allDeliverySalesValue: Double,
+    val allDeliveryDueValue: Double,
     val allPaidValue: Double,
     val allDueValue: Double,
     val dueOrdersCount: Int,
@@ -151,14 +153,8 @@ data class ErpEnterpriseMetrics(
         fun fromDashboard(dashboard: DailyOpsDashboardUi): ErpEnterpriseMetrics {
             val orders = dashboard.allOrders
             val nonCancelled = orders.filter { it.orderStatus != OrderStatus.CANCELLED }
+            val cancelledOrderIds = orders.filter { it.orderStatus == OrderStatus.CANCELLED }.map { it.id }.toSet()
             val totalVal = nonCancelled.sumOf { it.totalAmount }
-            val paidVal = nonCancelled.sumOf { it.effectivePaidAmount }
-            val dueVal = (totalVal - paidVal).coerceAtLeast(0.0)
-            val collectionPct = if (totalVal <= 0.0) 0 else ((paidVal / totalVal) * 100.0).toInt().coerceIn(0, 100)
-            val collectionMetrics = DashboardCollectionCalculator.compute(
-                allOrders = orders,
-                selectedDateKey = dashboard.selectedDateKey
-            )
 
             val prods = dashboard.allProductions
             val targetQty = prods.sumOf { it.targetQty }
@@ -166,6 +162,18 @@ data class ErpEnterpriseMetrics(
             val prodPct = if (targetQty <= 0.0) 0 else ((producedQty / targetQty) * 100.0).toInt().coerceIn(0, 100)
 
             val delivs = dashboard.allDeliveries
+            val activeDelivs = delivs.filter { it.orderId !in cancelledOrderIds }
+            val collectionMetrics = DashboardCollectionCalculator.compute(
+                allOrders = orders,
+                selectedDateKey = dashboard.selectedDateKey,
+                allDeliveries = delivs
+            )
+            val paidVal = collectionMetrics.totalCollected
+            val deliverySalesVal = activeDelivs.sumOf { it.effectiveDeliveryAmount.coerceAtLeast(0.0) }
+            val deliveryDueVal = activeDelivs.sumOf { it.effectiveReceivableDue }
+            val dueDelivsCount = activeDelivs.count { it.hasAnyReceivableDue }
+            val collectionPct = collectionMetrics.collectionPercent
+
             val profitMetrics = DashboardProfitCalculator.compute(
                 allOrders = orders,
                 allDeliveries = delivs,
@@ -209,8 +217,10 @@ data class ErpEnterpriseMetrics(
                 },
                 readyOrdersCount = orders.count { it.orderStatus == OrderStatus.READY },
                 allOrderValue = totalVal,
+                allDeliverySalesValue = deliverySalesVal,
+                allDeliveryDueValue = deliveryDueVal,
                 allPaidValue = paidVal,
-                allDueValue = dueVal,
+                allDueValue = deliveryDueVal,
                 dueOrdersCount = nonCancelled.count {
                     it.paymentState != PaymentStatus.PAID && it.dueAmount > 0.0
                 },
@@ -221,12 +231,12 @@ data class ErpEnterpriseMetrics(
                 allTargetQty = targetQty,
                 allProducedQty = producedQty,
                 productionPercent = prodPct,
-                allDeliveriesCount = delivs.size,
+                allDeliveriesCount = activeDelivs.size,
                 activeDeliveriesCount = openDelivs.size,
                 deliveredCount = delivs.count { it.deliveryStatus == DeliveryStatus.DELIVERED },
                 pendingCodAmount = openDelivs.sumOf { it.codAmount },
-                deferredDeliveryDueAmount = delivs.sumOf { it.effectiveDueAmount },
-                dueDeliveriesCount = delivs.count { it.hasRemainingDue },
+                deferredDeliveryDueAmount = activeDelivs.sumOf { it.effectiveDueAmount },
+                dueDeliveriesCount = dueDelivsCount,
                 conditionTotalAmount = delivs.filter { it.conditionEnabled }.sumOf { it.conditionAmount },
                 totalCourierCharge = totalCourierCost,
                 companyCourierCharge = companyCourierCost,
@@ -307,7 +317,7 @@ fun ErpCollectedAmountCard(
                             color = TextIcePrimary
                         )
                         Text(
-                            text = "${cm.fullPaidOrdersCount} paid • ${cm.partialPaidOrdersCount} partial • ${cm.collectionPercent}% collected",
+                            text = "${cm.fullPaidOrdersCount} settled • ${cm.partialPaidOrdersCount} partial • ${cm.collectionPercent}% of delivered sell",
                             style = MaterialTheme.typography.labelSmall,
                             color = TextNebulaMuted,
                             maxLines = 1,
@@ -329,20 +339,18 @@ fun ErpCollectedAmountCard(
                         horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Text(
-                            text = when {
-                                metrics.dueOrdersCount > 0 && metrics.dueDeliveriesCount > 0 ->
-                                    "Collect Due (${metrics.dueOrdersCount} ord, ${metrics.dueDeliveriesCount} del)"
-                                metrics.dueOrdersCount > 0 -> "Collect Due (${metrics.dueOrdersCount})"
-                                metrics.dueDeliveriesCount > 0 -> "Deliv Due (${metrics.dueDeliveriesCount})"
-                                else -> "All Settled"
+                            text = if (metrics.dueDeliveriesCount > 0) {
+                                "Deliv Due (${metrics.dueDeliveriesCount})"
+                            } else {
+                                "All Settled"
                             },
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (metrics.dueOrdersCount > 0 || metrics.dueDeliveriesCount > 0) PrestigeGold else NeonCyan
+                            color = if (metrics.dueDeliveriesCount > 0) PrestigeGold else NeonCyan
                         )
                         Icon(
                             imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
                             contentDescription = "Open Due List",
-                            tint = if (metrics.dueOrdersCount > 0 || metrics.dueDeliveriesCount > 0) PrestigeGold else NeonCyan,
+                            tint = if (metrics.dueDeliveriesCount > 0) PrestigeGold else NeonCyan,
                             modifier = Modifier.size(13.dp)
                         )
                     }
@@ -841,7 +849,7 @@ fun ErpExecutiveKpiGrid(
     onNavigateCustomers: () -> Unit,
     onNavigateItems: () -> Unit = {}
 ) {
-    val periodOrdersVal = dashboard.summary.totalOrderValue
+    val periodDeliverySalesVal = dashboard.summary.totalDeliverySalesValue
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -853,15 +861,14 @@ fun ErpExecutiveKpiGrid(
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             ErpKpiTile(
-                title = "Total Sales / Orders",
-                value = DateKeyUtils.formatCurrency(metrics.allOrderValue),
-                subtitle = "${metrics.allOrdersCount} orders • Selected: ${DateKeyUtils.formatCurrency(periodOrdersVal)}",
+                title = "Total Sales",
+                value = DateKeyUtils.formatCurrency(metrics.allDeliverySalesValue),
+                subtitle = "${metrics.allDeliveriesCount} deliv • Selected: ${DateKeyUtils.formatCurrency(periodDeliverySalesVal)} • Ord ${DateKeyUtils.formatCurrency(metrics.allOrderValue)}",
                 icon = Icons.Outlined.TrendingUp,
                 accent = NeonCyan,
-                onClick = onNavigateOrders,
+                onClick = onNavigateDelivery,
                 modifier = Modifier.weight(1f)
             )
-            val periodCollectedLabel = if (dashboard.showAllDates) "All" else "On ${dashboard.selectedDateKey.takeLast(5)}"
             ErpKpiTile(
                 title = "Net Account Balance",
                 value = DateKeyUtils.formatCurrency(metrics.netAccountBalance),
@@ -883,14 +890,14 @@ fun ErpExecutiveKpiGrid(
         ) {
             ErpKpiTile(
                 title = "Receivable / Due",
-                value = DateKeyUtils.formatCurrency(metrics.allDueValue),
-                subtitle = if (metrics.allDueValue > 0.009) {
-                    "${metrics.dueOrdersCount} due/partial • Tap to collect"
+                value = DateKeyUtils.formatCurrency(metrics.allDeliveryDueValue),
+                subtitle = if (metrics.allDeliveryDueValue > 0.009) {
+                    "${metrics.dueDeliveriesCount} due deliv • Tap to collect"
                 } else {
-                    "All dues settled • Collected ${DateKeyUtils.formatCurrency(metrics.allPaidValue)}"
+                    "All delivery dues settled • Collected ${DateKeyUtils.formatCurrency(metrics.allPaidValue)}"
                 },
                 icon = Icons.Outlined.Payments,
-                accent = if (metrics.allDueValue > 0.009) PrestigeGold else NeonEmerald,
+                accent = if (metrics.allDeliveryDueValue > 0.009) PrestigeGold else NeonEmerald,
                 onClick = onOpenDueList,
                 modifier = Modifier.weight(1f)
             )
@@ -1980,8 +1987,8 @@ fun ErpFinancialHealthCard(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Segmented Financial Progress Bar (Paid vs Due)
-        val total = metrics.allOrderValue.coerceAtLeast(1.0)
+        // Segmented Financial Progress Bar (Delivered Sell Paid vs Delivery Due)
+        val total = metrics.allDeliverySalesValue.coerceAtLeast(1.0)
         val paidFrac = (metrics.allPaidValue / total).toFloat().coerceIn(0f, 1f)
         Canvas(
             modifier = Modifier
@@ -2004,7 +2011,7 @@ fun ErpFinancialHealthCard(
                 )
             }
             val dueWidth = (size.width * (1f - paidFrac)).coerceAtLeast(0f)
-            if (dueWidth > 0f && metrics.allOrderValue > 0.0) {
+            if (dueWidth > 0f && metrics.allDeliverySalesValue > 0.0) {
                 drawRoundRect(
                     color = PrestigeGold.copy(alpha = 0.85f),
                     topLeft = Offset(size.width * paidFrac, 0f),
@@ -2020,7 +2027,7 @@ fun ErpFinancialHealthCard(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            FinancialMiniStat("Gross Collected", DateKeyUtils.formatCurrency(metrics.allPaidValue), NeonCyan)
+            FinancialMiniStat("Deliv Sell", DateKeyUtils.formatCurrency(metrics.allDeliverySalesValue), NeonCyan)
             FinancialMiniStat("Courier (Own)", "-${DateKeyUtils.formatCurrency(metrics.companyCourierCharge)}", NeonRose)
             FinancialMiniStat(
                 "Net Account Bal",
@@ -2028,9 +2035,9 @@ fun ErpFinancialHealthCard(
                 if (metrics.netAccountBalance >= 0.0) NeonEmerald else NeonRose
             )
             FinancialMiniStat(
-                "Due",
-                DateKeyUtils.formatCurrency(metrics.allDueValue),
-                if (metrics.allDueValue > 0.009) PrestigeGold else NeonEmerald
+                "Deliv Due",
+                DateKeyUtils.formatCurrency(metrics.allDeliveryDueValue),
+                if (metrics.allDeliveryDueValue > 0.009) PrestigeGold else NeonEmerald
             )
         }
     }

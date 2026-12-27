@@ -1771,6 +1771,94 @@ test("deliveries support non-COD DUE/PARTIAL/PAID payment terms and multi-channe
   );
 });
 
+test("Orders, productions, and deliveries validate gift boolean cleanly", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const orderRef = aliceDb.collection("orders").doc("order_gift_valid");
+  await assertSucceeds(
+    orderRef.set(
+      validOrderPayload(ALICE_UID, {
+        items: [
+          {
+            itemName: "Gift Spoon",
+            itemSize: "",
+            brandType: "Non Branded",
+            quantity: 10,
+            unit: "pcs",
+            unitPrice: 0,
+            lineTotal: 0,
+            gift: true,
+          },
+        ],
+        subtotalAmount: 0,
+        totalAmount: 0,
+      })
+    )
+  );
+  await assertFails(
+    aliceDb.collection("orders").doc("order_gift_invalid").set(
+      validOrderPayload(ALICE_UID, {
+        items: [
+          {
+            itemName: "Gift Spoon",
+            itemSize: "",
+            brandType: "Non Branded",
+            quantity: 10,
+            unit: "pcs",
+            unitPrice: 0,
+            lineTotal: 0,
+            gift: "yes",
+          },
+        ],
+      })
+    )
+  );
 
+  await assertSucceeds(
+    aliceDb.collection("productions").doc("prod_gift_valid").set({
+      userId: ALICE_UID,
+      dateKey: "2026-12-27",
+      productName: "Gift Spoon",
+      items: [
+        {
+          itemName: "Gift Spoon",
+          targetQty: 10,
+          producedQty: 10,
+          deliveredQty: 0,
+          unit: "pcs",
+          unitPrice: 0,
+          gift: true,
+        },
+      ],
+      targetQty: 10,
+      producedQty: 10,
+      deliveredQty: 0,
+      unit: "pcs",
+      status: "COMPLETED",
+      createdAt: new Date(Date.now() - 1000),
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
 
-
+  await assertSucceeds(
+    aliceDb.collection("deliveries").doc("deliv_gift_valid").set({
+      userId: ALICE_UID,
+      dateKey: "2026-12-27",
+      customerName: "Rahim Traders",
+      itemsSummary: "Gift Spoon (10 pcs • Gift)",
+      items: [
+        {
+          itemName: "Gift Spoon",
+          qty: 10,
+          unit: "pcs",
+          unitPrice: 0,
+          gift: true,
+        },
+      ],
+      codAmount: 0,
+      deliveryFee: 0,
+      status: "OUT_FOR_DELIVERY",
+      createdAt: new Date(Date.now() - 1000),
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+});

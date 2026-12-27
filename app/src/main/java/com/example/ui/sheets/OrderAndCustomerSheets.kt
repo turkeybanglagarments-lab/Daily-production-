@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -228,6 +229,8 @@ fun OrderEditorSheet(
     var draftQtyText by remember { mutableStateOf("1") }
     var draftUnit by remember { mutableStateOf("pcs") }
     var draftUnitPriceText by remember { mutableStateOf("0") }
+    var draftIsGift by remember { mutableStateOf(false) }
+    var draftPriceBeforeGift by remember { mutableStateOf("") }
     var draftCostPriceText by remember { mutableStateOf("") }
     var draftProfitPercentText by remember { mutableStateOf("") }
     var orderProfitPercentText by remember(existingOrder) {
@@ -552,14 +555,21 @@ fun OrderEditorSheet(
                     draftBrandType = matchedBrand
                 }
                 draftUnit = customerMatch.unit.ifBlank { "pcs" }
-                draftUnitPriceText = DateKeyUtils.formatQty(customerMatch.unitPrice)
+                val autoPriceTxt = DateKeyUtils.formatQty(customerMatch.unitPrice)
+                if (draftIsGift) {
+                    draftPriceBeforeGift = autoPriceTxt
+                    draftUnitPriceText = "0"
+                    draftProfitPercentText = ""
+                } else {
+                    draftUnitPriceText = autoPriceTxt
+                    draftProfitPercentText = if (customerMatch.profitPercent > 0.0) {
+                        DateKeyUtils.formatQty(customerMatch.profitPercent)
+                    } else {
+                        ""
+                    }
+                }
                 draftCostPriceText = if (customerMatch.costPrice > 0.0) {
                     DateKeyUtils.formatQty(customerMatch.costPrice)
-                } else {
-                    ""
-                }
-                draftProfitPercentText = if (customerMatch.profitPercent > 0.0) {
-                    DateKeyUtils.formatQty(customerMatch.profitPercent)
                 } else {
                     ""
                 }
@@ -586,14 +596,21 @@ fun OrderEditorSheet(
         draftItemSize = suggestion.itemSize
         draftBrandType = resolvedBrand
         draftUnit = resolvedUnit
-        draftUnitPriceText = DateKeyUtils.formatQty(suggestion.unitPrice)
+        val sugPriceTxt = DateKeyUtils.formatQty(suggestion.unitPrice)
+        if (draftIsGift) {
+            draftPriceBeforeGift = sugPriceTxt
+            draftUnitPriceText = "0"
+            draftProfitPercentText = ""
+        } else {
+            draftUnitPriceText = sugPriceTxt
+            draftProfitPercentText = if (suggestion.profitPercent > 0.0) {
+                DateKeyUtils.formatQty(suggestion.profitPercent)
+            } else {
+                ""
+            }
+        }
         draftCostPriceText = if (suggestion.costPrice > 0.0) {
             DateKeyUtils.formatQty(suggestion.costPrice)
-        } else {
-            ""
-        }
-        draftProfitPercentText = if (suggestion.profitPercent > 0.0) {
-            DateKeyUtils.formatQty(suggestion.profitPercent)
         } else {
             ""
         }
@@ -662,9 +679,16 @@ fun OrderEditorSheet(
         draftItemSize = resolvedSize
         draftBrandType = resolvedBrandType
         draftUnit = resolvedUnit
-        draftUnitPriceText = DateKeyUtils.formatQty(resolvedPrice)
+        val resPriceTxt = DateKeyUtils.formatQty(resolvedPrice)
+        if (draftIsGift) {
+            draftPriceBeforeGift = resPriceTxt
+            draftUnitPriceText = "0"
+            draftProfitPercentText = ""
+        } else {
+            draftUnitPriceText = resPriceTxt
+            draftProfitPercentText = if (resolvedProfitPct > 0.0) DateKeyUtils.formatQty(resolvedProfitPct) else ""
+        }
         draftCostPriceText = if (resolvedCost > 0.0) DateKeyUtils.formatQty(resolvedCost) else ""
-        draftProfitPercentText = if (resolvedProfitPct > 0.0) DateKeyUtils.formatQty(resolvedProfitPct) else ""
         suppressSuggestionsForName = cleanName
         showItemPicker = false
         validationError = null
@@ -699,12 +723,15 @@ fun OrderEditorSheet(
         draftQty,
         draftUnit,
         draftPrice,
+        draftIsGift,
         draftCostPrice,
         draftProfitPct
     ) {
         buildList {
             committedOrderItemsSnapshot.forEachIndexed { idx, line ->
                 if (idx == activeEditIdx && draftItemName.isNotBlank() && draftQty > 0.0) {
+                    val effPrice = if (draftIsGift) 0.0 else draftPrice
+                    val effPct = if (draftIsGift) 0.0 else draftProfitPct
                     add(
                         line.copy(
                             itemName = ItemCatalogUtils.normalizeItemName(draftItemName),
@@ -712,10 +739,11 @@ fun OrderEditorSheet(
                             brandType = ItemCatalogUtils.normalizeBrandType(draftBrandType),
                             quantity = draftQty,
                             unit = draftUnit.trim().ifBlank { "pcs" }.take(20),
-                            unitPrice = draftPrice,
+                            unitPrice = effPrice,
                             costPrice = draftCostPrice,
-                            profitPercent = draftProfitPct,
-                            lineTotal = draftQty * draftPrice
+                            profitPercent = effPct,
+                            lineTotal = if (draftIsGift) 0.0 else draftQty * effPrice,
+                            gift = draftIsGift
                         )
                     )
                 } else {
@@ -723,6 +751,8 @@ fun OrderEditorSheet(
                 }
             }
             if (activeEditIdx == null && draftItemName.isNotBlank() && draftQty > 0.0) {
+                val effPrice = if (draftIsGift) 0.0 else draftPrice
+                val effPct = if (draftIsGift) 0.0 else draftProfitPct
                 add(
                     OrderLineItem(
                         itemName = ItemCatalogUtils.normalizeItemName(draftItemName),
@@ -730,10 +760,11 @@ fun OrderEditorSheet(
                         brandType = ItemCatalogUtils.normalizeBrandType(draftBrandType),
                         quantity = draftQty,
                         unit = draftUnit.trim().ifBlank { "pcs" }.take(20),
-                        unitPrice = draftPrice,
+                        unitPrice = effPrice,
                         costPrice = draftCostPrice,
-                        profitPercent = draftProfitPct,
-                        lineTotal = draftQty * draftPrice
+                        profitPercent = effPct,
+                        lineTotal = if (draftIsGift) 0.0 else draftQty * effPrice,
+                        gift = draftIsGift
                     )
                 )
             }
@@ -825,6 +856,8 @@ fun OrderEditorSheet(
         draftBrandType = ""
         draftQtyText = "1"
         draftUnitPriceText = "0"
+        draftIsGift = false
+        draftPriceBeforeGift = ""
         draftCostPriceText = ""
         draftProfitPercentText = ""
         editingItemIndex = null
@@ -837,9 +870,9 @@ fun OrderEditorSheet(
     fun addOrUpdateDraftItemInList(): Boolean {
         val cleanName = draftItemName.trim()
         val qty = DateKeyUtils.parseNumber(draftQtyText)
-        val price = DateKeyUtils.parseNumber(draftUnitPriceText) ?: 0.0
+        val price = if (draftIsGift) 0.0 else (DateKeyUtils.parseNumber(draftUnitPriceText) ?: 0.0)
         val costPrice = if (draftCostPriceText.isBlank()) 0.0 else DateKeyUtils.parseNumber(draftCostPriceText)
-        val lineProfitPct = if (draftProfitPercentText.isBlank()) 0.0 else DateKeyUtils.parseNumber(draftProfitPercentText)
+        val lineProfitPct = if (draftIsGift || draftProfitPercentText.isBlank()) 0.0 else DateKeyUtils.parseNumber(draftProfitPercentText)
         val currentEditIdx = editingItemIndex?.takeIf { it in orderItems.indices }
         return when {
             cleanName.isEmpty() -> {
@@ -881,26 +914,29 @@ fun OrderEditorSheet(
                     unitPrice = price,
                     costPrice = costPrice,
                     profitPercent = lineProfitPct,
-                    lineTotal = qty * price
+                    lineTotal = if (draftIsGift) 0.0 else qty * price,
+                    gift = draftIsGift
                 )
                 if (currentEditIdx != null) {
                     orderItems[currentEditIdx] = lineItem
                 } else {
                     orderItems.add(lineItem)
                 }
-                onSaveItemToCatalog(finalName, finalSize, finalBrandType, finalUnit, price, costPrice, lineProfitPct)
-                if (customerName.isNotBlank()) {
-                    onSaveCustomerItemPreset(
-                        customerName,
-                        customerPhone,
-                        finalName,
-                        finalSize,
-                        finalBrandType,
-                        finalUnit,
-                        price,
-                        costPrice,
-                        lineProfitPct
-                    )
+                if (!lineItem.gift) {
+                    onSaveItemToCatalog(finalName, finalSize, finalBrandType, finalUnit, price, costPrice, lineProfitPct)
+                    if (customerName.isNotBlank()) {
+                        onSaveCustomerItemPreset(
+                            customerName,
+                            customerPhone,
+                            finalName,
+                            finalSize,
+                            finalBrandType,
+                            finalUnit,
+                            price,
+                            costPrice,
+                            lineProfitPct
+                        )
+                    }
                 }
                 resetDraftInputs()
                 true
@@ -1930,10 +1966,19 @@ fun OrderEditorSheet(
                         .testTag("order_quantity_input")
                 )
                 OutlinedTextField(
-                    value = draftUnitPriceText,
-                    onValueChange = { draftUnitPriceText = it },
-                    label = { Text("Unit Price (৳)") },
-                    enabled = !isCancelled,
+                    value = if (draftIsGift) "0" else draftUnitPriceText,
+                    onValueChange = { if (!draftIsGift) draftUnitPriceText = it },
+                    label = { Text(if (draftIsGift) "Unit Price (Free Gift)" else "Unit Price (৳)") },
+                    supportingText = if (draftIsGift) {
+                        {
+                            Text(
+                                text = "Free Gift — Customer pays ৳0",
+                                color = PrestigeGold
+                            )
+                        }
+                    } else null,
+                    enabled = !isCancelled && !draftIsGift,
+                    readOnly = draftIsGift,
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier
@@ -1944,14 +1989,61 @@ fun OrderEditorSheet(
 
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                FilterChip(
+                    selected = draftIsGift,
+                    onClick = {
+                        if (!isCancelled) {
+                            if (!draftIsGift) {
+                                val currentNum = DateKeyUtils.parseNumber(draftUnitPriceText) ?: 0.0
+                                if (currentNum > 0.0) {
+                                    draftPriceBeforeGift = draftUnitPriceText
+                                }
+                                draftUnitPriceText = "0"
+                                draftProfitPercentText = ""
+                                draftIsGift = true
+                            } else {
+                                draftIsGift = false
+                                if (draftPriceBeforeGift.isNotBlank()) {
+                                    draftUnitPriceText = draftPriceBeforeGift
+                                }
+                            }
+                        }
+                    },
+                    enabled = !isCancelled,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.CardGiftcard,
+                            contentDescription = "Mark item as free gift",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    label = {
+                        Text(if (draftIsGift) "Gift Item (Free • ৳0)" else "Mark as Gift (Free)")
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = PrestigeGold.copy(alpha = 0.22f),
+                        selectedLabelColor = PrestigeGold,
+                        selectedLeadingIconColor = PrestigeGold
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("order_item_gift_toggle")
+                )
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 OutlinedTextField(
                     value = draftCostPriceText,
                     onValueChange = { draftCostPriceText = it },
-                    label = { Text("Cost / Unit (৳)") },
+                    label = { Text(if (draftIsGift) "Gift Cost / Unit (৳)" else "Cost / Unit (৳)") },
                     placeholder = { Text("Optional cost") },
-                    supportingText = if (draftCostPrice > 0.0 && draftPrice > 0.0) {
+                    supportingText = if (draftCostPrice > 0.0 && !draftIsGift && draftPrice > 0.0) {
                         {
                             val unitMargin = draftPrice - draftCostPrice
                             val marginPct = ((unitMargin / draftPrice) * 100.0).toInt()
@@ -1959,6 +2051,14 @@ fun OrderEditorSheet(
                                 text = "Profit: ${DateKeyUtils.formatCurrency(unitMargin)} ($marginPct%)",
                                 fontFamily = JetBrainsMonoFamily,
                                 color = if (unitMargin >= 0.0) NeonEmerald else NeonRose
+                            )
+                        }
+                    } else if (draftIsGift && draftCostPrice > 0.0) {
+                        {
+                            Text(
+                                text = "Gift cost tracked internally",
+                                fontFamily = JetBrainsMonoFamily,
+                                color = PrestigeGold
                             )
                         }
                     } else null,
@@ -1971,12 +2071,12 @@ fun OrderEditorSheet(
                 )
 
                 OutlinedTextField(
-                    value = draftProfitPercentText,
-                    onValueChange = { draftProfitPercentText = it.take(8) },
+                    value = if (draftIsGift) "" else draftProfitPercentText,
+                    onValueChange = { if (!draftIsGift) draftProfitPercentText = it.take(8) },
                     label = { Text("Item Profit %") },
-                    placeholder = { Text("0-100%") },
-                    suffix = { Text("%") },
-                    supportingText = if (draftProfitPct > 0.0 && draftPrice > 0.0) {
+                    placeholder = { Text(if (draftIsGift) "Free Gift" else "0-100%") },
+                    suffix = { if (!draftIsGift) Text("%") },
+                    supportingText = if (!draftIsGift && draftProfitPct > 0.0 && draftPrice > 0.0) {
                         {
                             val unitPctProfit = draftPrice * (draftProfitPct / 100.0)
                             Text(
@@ -1986,7 +2086,7 @@ fun OrderEditorSheet(
                             )
                         }
                     } else null,
-                    enabled = !isCancelled,
+                    enabled = !isCancelled && !draftIsGift,
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier
@@ -2023,7 +2123,14 @@ fun OrderEditorSheet(
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(if (editingItemIndex != null) "Update Item & Save Preset" else "Add Item to List")
+                Text(
+                    when {
+                        editingItemIndex != null && draftIsGift -> "Update Gift Item"
+                        editingItemIndex != null -> "Update Item & Save Preset"
+                        draftIsGift -> "Add Gift Item to List"
+                        else -> "Add Item to List"
+                    }
+                )
             }
 
             // Item List Shown Directly Below
@@ -2068,13 +2175,34 @@ fun OrderEditorSheet(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "${index + 1}. ${item.itemName}",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "${index + 1}. ${item.itemName}",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (item.gift) {
+                                            Surface(
+                                                shape = MaterialTheme.shapes.extraSmall,
+                                                color = PrestigeGold.copy(alpha = 0.22f),
+                                                border = BorderStroke(0.8.dp, PrestigeGold.copy(alpha = 0.6f))
+                                            ) {
+                                                Text(
+                                                    text = "GIFT",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = PrestigeGold,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                     val itemMetaParts = listOfNotNull(
                                         item.itemSize.takeIf { it.isNotBlank() }?.let { "Size: $it" },
                                         item.brandType.takeIf { it.isNotBlank() }
@@ -2087,12 +2215,25 @@ fun OrderEditorSheet(
                                         )
                                     }
                                     Text(
-                                        text = "${DateKeyUtils.formatQty(item.quantity)} ${item.unit} × ${DateKeyUtils.formatCurrency(item.unitPrice)} = ${DateKeyUtils.formatCurrency(item.lineTotal)}",
+                                        text = if (item.gift) {
+                                            "${DateKeyUtils.formatQty(item.quantity)} ${item.unit} • Free Gift (৳0)"
+                                        } else {
+                                            "${DateKeyUtils.formatQty(item.quantity)} ${item.unit} × ${DateKeyUtils.formatCurrency(item.unitPrice)} = ${DateKeyUtils.formatCurrency(item.lineTotal)}"
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         fontFamily = JetBrainsMonoFamily,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = if (item.gift) PrestigeGold else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    if (item.profitPercent > 0.0) {
+                                    if (item.gift) {
+                                        if (item.costPrice > 0.0) {
+                                            Text(
+                                                text = "Gift Cost ${DateKeyUtils.formatCurrency(item.costPrice)}/u (Total ${DateKeyUtils.formatCurrency(item.costTotal)})",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = JetBrainsMonoFamily,
+                                                color = NeonRose
+                                            )
+                                        }
+                                    } else if (item.profitPercent > 0.0) {
                                         val linePctProfit = item.lineTotal * (item.profitPercent / 100.0)
                                         Text(
                                             text = "Item Profit ${DateKeyUtils.formatQty(item.profitPercent)}% • +${DateKeyUtils.formatCurrency(linePctProfit)}",
@@ -2120,9 +2261,11 @@ fun OrderEditorSheet(
                                                 draftBrandType = ItemCatalogUtils.normalizeBrandType(item.brandType)
                                                 draftQtyText = DateKeyUtils.formatQty(item.quantity)
                                                 draftUnit = item.unit.ifBlank { "pcs" }
-                                                draftUnitPriceText = DateKeyUtils.formatQty(item.unitPrice)
+                                                draftIsGift = item.gift
+                                                draftPriceBeforeGift = ""
+                                                draftUnitPriceText = if (item.gift) "0" else DateKeyUtils.formatQty(item.unitPrice)
                                                 draftCostPriceText = if (item.costPrice > 0.0) DateKeyUtils.formatQty(item.costPrice) else ""
-                                                draftProfitPercentText = if (item.profitPercent > 0.0) DateKeyUtils.formatQty(item.profitPercent) else ""
+                                                draftProfitPercentText = if (!item.gift && item.profitPercent > 0.0) DateKeyUtils.formatQty(item.profitPercent) else ""
                                                 suppressSuggestionsForName = item.itemName
                                                 presetBannerText = "Editing item #${index + 1} — updated details will be saved"
                                                 validationError = null
@@ -2451,6 +2594,26 @@ fun OrderEditorSheet(
                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             modifier = Modifier.padding(vertical = 2.dp)
                         )
+                    }
+                    val giftCount = remember(previewLineItems) { previewLineItems.count { it.gift } }
+                    if (giftCount > 0) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Gift Items Included (Free)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = PrestigeGold
+                            )
+                            Text(
+                                text = "$giftCount item(s) • ৳0",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = JetBrainsMonoFamily,
+                                color = PrestigeGold
+                            )
+                        }
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -2994,9 +3157,9 @@ fun OrderEditorSheet(
                         val finalItems = orderItems.toMutableList()
                         if (draftItemName.isNotBlank()) {
                             val qty = DateKeyUtils.parseNumber(draftQtyText)
-                            val price = DateKeyUtils.parseNumber(draftUnitPriceText) ?: 0.0
+                            val price = if (draftIsGift) 0.0 else (DateKeyUtils.parseNumber(draftUnitPriceText) ?: 0.0)
                             val costPrice = if (draftCostPriceText.isBlank()) 0.0 else DateKeyUtils.parseNumber(draftCostPriceText)
-                            val linePct = if (draftProfitPercentText.isBlank()) 0.0 else DateKeyUtils.parseNumber(draftProfitPercentText)
+                            val linePct = if (draftIsGift || draftProfitPercentText.isBlank()) 0.0 else DateKeyUtils.parseNumber(draftProfitPercentText)
                             if (qty == null || qty <= 0.0 || qty > 1_000_000.0 || price < 0.0 ||
                                 costPrice == null || costPrice < 0.0 || costPrice > 10_000_000.0 ||
                                 linePct == null || linePct < 0.0 || linePct > 100.0
@@ -3013,7 +3176,8 @@ fun OrderEditorSheet(
                                 unitPrice = price,
                                 costPrice = costPrice,
                                 profitPercent = linePct,
-                                lineTotal = qty * price
+                                lineTotal = if (draftIsGift) 0.0 else qty * price,
+                                gift = draftIsGift
                             )
                             val editIdx = editingItemIndex?.takeIf { it in finalItems.indices }
                             if (editIdx != null) {

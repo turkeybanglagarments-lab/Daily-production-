@@ -40,7 +40,8 @@ service cloud.firestore {
              (!('itemSize' in item) || (item.itemSize is string && item.itemSize.size() <= 60)) &&
              (!('brandType' in item) || item.brandType in ['', 'Branded', 'Non Branded']) &&
              (!('costPrice' in item) || (item.costPrice is number && item.costPrice >= 0 && item.costPrice <= 10000000)) &&
-             (!('profitPercent' in item) || (item.profitPercent is number && item.profitPercent >= 0 && item.profitPercent <= 100));
+             (!('profitPercent' in item) || (item.profitPercent is number && item.profitPercent >= 0 && item.profitPercent <= 100)) &&
+             (!('gift' in item) || item.gift is bool);
     }
 
     function isValidPaymentEntry0(entry) {
@@ -189,7 +190,8 @@ service cloud.firestore {
                  data.items[0].itemName.size() <= 100 &&
                  (!('itemSize' in data.items[0]) || (data.items[0].itemSize is string && data.items[0].itemSize.size() <= 60)) &&
                  (!('brandType' in data.items[0]) || data.items[0].brandType in ['', 'Branded', 'Non Branded']) &&
-                 (!('deliveredQty' in data.items[0]) || (data.items[0].deliveredQty is number && data.items[0].deliveredQty >= 0 && data.items[0].deliveredQty <= 1000000))
+                 (!('deliveredQty' in data.items[0]) || (data.items[0].deliveredQty is number && data.items[0].deliveredQty >= 0 && data.items[0].deliveredQty <= 1000000)) &&
+                 (!('gift' in data.items[0]) || data.items[0].gift is bool)
                ))
              )) &&
              (!('productionRuns' in data) || (
@@ -235,7 +237,8 @@ service cloud.firestore {
                  data.items[0].itemName.size() <= 100 &&
                  data.items[0].qty is number &&
                  data.items[0].qty >= 0 &&
-                 data.items[0].qty <= 1000000
+                 data.items[0].qty <= 1000000 &&
+                 (!('gift' in data.items[0]) || data.items[0].gift is bool)
                ))
              )) &&
              data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 80 &&

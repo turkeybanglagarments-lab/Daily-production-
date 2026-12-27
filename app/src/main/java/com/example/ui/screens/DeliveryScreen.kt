@@ -423,6 +423,17 @@ private fun DeliveryRecordCard(
                         bgColor = if (isCourier) NeonBlue.copy(0.22f) else NeonCyan.copy(0.18f),
                         fgColor = if (isCourier) NeonBlue else NeonCyan
                     )
+                    if (delivery.hasGiftItem) {
+                        StatusBadge(
+                            label = if (delivery.items.isNotEmpty() && delivery.giftItemsCount == delivery.items.size) {
+                                "GIFT"
+                            } else {
+                                "GIFT (${delivery.giftItemsCount})"
+                            },
+                            bgColor = PrestigeGold.copy(0.22f),
+                            fgColor = PrestigeGold
+                        )
+                    }
                 }
             }
 
@@ -468,16 +479,36 @@ private fun DeliveryRecordCard(
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (delivery.effectiveDeliveryAmount > 0.0 || delivery.codAmount > 0.0 || delivery.effectiveDueAmount > 0.0) {
+                    if (delivery.effectiveDeliveryAmount > 0.0 ||
+                        delivery.codAmount > 0.0 ||
+                        delivery.effectiveDueAmount > 0.0 ||
+                        delivery.hasGiftItem
+                    ) {
                         Spacer(modifier = Modifier.width(8.dp))
                         Column(horizontalAlignment = Alignment.End) {
+                            val isAllFreeGift = delivery.hasGiftItem &&
+                                delivery.effectiveDeliveryAmount <= 0.0 &&
+                                delivery.codAmount <= 0.0 &&
+                                delivery.effectiveDueAmount <= 0.0
                             Text(
-                                text = "Amt ${DateKeyUtils.formatCurrency(delivery.effectiveDeliveryAmount)}",
+                                text = if (isAllFreeGift) {
+                                    "Gift (৳0)"
+                                } else {
+                                    "Amt ${DateKeyUtils.formatCurrency(delivery.effectiveDeliveryAmount)}"
+                                },
                                 style = MaterialTheme.typography.labelLarge,
                                 fontFamily = JetBrainsMonoFamily,
                                 fontWeight = FontWeight.Bold,
                                 color = PrestigeGold
                             )
+                            if (delivery.hasGiftItem && !isAllFreeGift) {
+                                Text(
+                                    text = "Incl. ${delivery.giftItemsCount} Gift (৳0)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    color = PrestigeGold
+                                )
+                            }
                             if (delivery.isDeferredDueOrPartial || delivery.effectivePaidAmount > 0.0 || delivery.effectiveDueAmount > 0.0) {
                                 if (delivery.effectivePaidAmount > 0.0) {
                                     Text(

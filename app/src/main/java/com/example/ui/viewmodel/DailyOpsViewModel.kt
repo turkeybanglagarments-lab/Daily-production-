@@ -571,11 +571,31 @@ class DailyOpsViewModel(
                 .filter { it.orderStatus == OrderStatus.CANCELLED }
                 .map { it.id }
                 .toSet()
-            val collectedForSelectedPeriod = if (allDates) {
+            val activePeriodDelivs = dateDelivs.filter { it.orderId !in cancelledOrderIds }
+            val activeOrderIds = allNonCancelledOrders.map { it.id }.toSet()
+            val unlinkedPeriodDelivs = activePeriodDelivs.filter { it.orderId.isBlank() || it.orderId !in activeOrderIds }
+            val collectedFromOrders = if (allDates) {
                 allNonCancelledOrders.sumOf { it.effectivePaidAmount }
             } else {
                 allNonCancelledOrders.sumOf { it.collectedAmountOnDate(dateKey) }
             }
+            val collectedFromUnlinkedDelivs = if (allDates) {
+                unlinkedPeriodDelivs.sumOf { it.effectivePaidAmount }
+            } else {
+                unlinkedPeriodDelivs.sumOf { d ->
+                    if (d.paymentHistory.isEmpty()) {
+                        val rawD = d.lastPaidDate.ifBlank { d.dateKey }
+                        val normD = DateKeyUtils.normalizeDateKey(rawD) ?: rawD
+                        if (normD == dateKey) d.effectivePaidAmount else 0.0
+                    } else {
+                        d.paymentHistory.filter { (DateKeyUtils.normalizeDateKey(it.paidDate) ?: it.paidDate) == dateKey }
+                            .sumOf { it.amount.coerceAtLeast(0.0) }
+                    }
+                }
+            }
+            val collectedForSelectedPeriod = collectedFromOrders + collectedFromUnlinkedDelivs
+            val periodDeliverySales = activePeriodDelivs.sumOf { it.effectiveDeliveryAmount.coerceAtLeast(0.0) }
+            val periodDeliveryDue = activePeriodDelivs.sumOf { it.effectiveReceivableDue }
             val dateExpenses = if (allDates) allExpenses else allExpenses.filter { it.dateKey == dateKey }
             val filteredExpenses = if (query.isEmpty()) dateExpenses else dateExpenses.filter {
                 it.title.lowercase().contains(query) ||
@@ -613,6 +633,8 @@ class DailyOpsViewModel(
                 },
                 readyOrders = dateOrders.count { it.orderStatus == OrderStatus.READY },
                 totalOrderValue = nonCancelledOrders.sumOf { it.totalAmount },
+                totalDeliverySalesValue = periodDeliverySales,
+                totalDeliveryDueValue = periodDeliveryDue,
                 totalPaidValue = collectedForSelectedPeriod,
                 paidOrdersCount = nonCancelledOrders.count { it.paymentState == PaymentStatus.PAID },
                 totalBatches = dateProds.size,

@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Factory
 import androidx.compose.material.icons.outlined.Fingerprint
@@ -94,6 +95,7 @@ enum class SidebarDestination {
     REGULAR_PRICE,
     DUE_LIST,
     REPORTS,
+    BACKUP_DRIVE,
     AI_TOOLS,
     SECURITY_VAULT
 }
@@ -418,6 +420,15 @@ fun DailyOpsSidebarContent(
                 accent = PrestigeGold,
                 onClick = { onSelectDestination(SidebarDestination.REPORTS) },
                 testTag = "drawer_nav_reports"
+            )
+            SidebarMenuItem(
+                label = "Backup & Drive",
+                icon = Icons.Outlined.CloudUpload,
+                selected = activeDestination == SidebarDestination.BACKUP_DRIVE,
+                badge = "Device+Drive",
+                accent = NeonEmerald,
+                onClick = { onSelectDestination(SidebarDestination.BACKUP_DRIVE) },
+                testTag = "drawer_nav_backup_drive"
             )
             SidebarMenuItem(
                 label = "Delivery Notifications",

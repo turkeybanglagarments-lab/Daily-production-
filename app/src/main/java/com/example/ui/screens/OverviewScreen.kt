@@ -271,8 +271,8 @@ fun OverviewScreen(
                         ) {
                             HeroMetricTile(
                                 label = "Enterprise Sales",
-                                value = DateKeyUtils.formatCurrency(metrics.allOrderValue),
-                                subValue = "${metrics.allOrdersCount} orders total",
+                                value = DateKeyUtils.formatCurrency(metrics.allDeliverySalesValue),
+                                subValue = "${metrics.allDeliveriesCount} deliv • Ord ${DateKeyUtils.formatCurrency(metrics.allOrderValue)}",
                                 accent = NeonCyan,
                                 modifier = Modifier.weight(1f)
                             )
@@ -478,6 +478,13 @@ fun OverviewScreen(
                                     if (order.urgentDelivery) {
                                         StatusBadge("URGENT", StatusDangerBg, StatusDangerFg)
                                     }
+                                    if (order.hasGiftItem) {
+                                        StatusBadge(
+                                            if (order.giftItemsCount == order.effectiveItems.size) "GIFT" else "GIFT (${order.giftItemsCount})",
+                                            PrestigeGold.copy(alpha = 0.2f),
+                                            PrestigeGold
+                                        )
+                                    }
                                     StatusBadge(order.orderStatus.label, bg, fg)
                                     StatusBadge(order.paymentState.label, payBg, payFg)
                                 }
@@ -485,7 +492,7 @@ fun OverviewScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Column(horizontalAlignment = Alignment.End) {
                                 Text(
-                                    text = DateKeyUtils.formatCurrency(order.totalAmount),
+                                    text = "Ord ${DateKeyUtils.formatCurrency(order.totalAmount)}",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontFamily = JetBrainsMonoFamily,
                                     fontWeight = FontWeight.Bold,
@@ -493,7 +500,7 @@ fun OverviewScreen(
                                 )
                                 if (order.effectivePaidAmount > 0.0) {
                                     Text(
-                                        text = "Paid ${DateKeyUtils.formatCurrency(order.effectivePaidAmount)}",
+                                        text = "Adv ${DateKeyUtils.formatCurrency(order.effectivePaidAmount)}",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontFamily = JetBrainsMonoFamily,
                                         color = NeonEmerald
@@ -501,7 +508,7 @@ fun OverviewScreen(
                                 }
                                 if (order.dueAmount > 0.0) {
                                     Text(
-                                        text = "Due ${DateKeyUtils.formatCurrency(order.dueAmount)}",
+                                        text = "Ord Bal ${DateKeyUtils.formatCurrency(order.dueAmount)}",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontFamily = JetBrainsMonoFamily,
                                         color = PrestigeGold
@@ -573,6 +580,9 @@ fun OverviewScreen(
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     if (batch.urgentDelivery) {
                                         StatusBadge("URGENT", StatusDangerBg, StatusDangerFg)
+                                    }
+                                    if (batch.hasGiftItem) {
+                                        StatusBadge("GIFT", PrestigeGold.copy(alpha = 0.2f), PrestigeGold)
                                     }
                                     StatusBadge(batch.productionStatus.label, bg, fg)
                                 }
@@ -990,6 +1000,8 @@ fun OverviewScreen(
                                 val paySummary = when {
                                     delivery.effectiveDueAmount > 0.009 ->
                                         "Due ${DateKeyUtils.formatCurrency(delivery.effectiveDueAmount)}"
+                                    delivery.hasGiftItem && delivery.effectiveDeliveryAmount <= 0.0 && delivery.codAmount <= 0.0 ->
+                                        "Free Gift (৳0)"
                                     delivery.paymentTermType == DeliveryPaymentTerm.PAID ->
                                         "Paid ${DateKeyUtils.formatCurrency(delivery.effectivePaidAmount)}"
                                     else -> "COD ${DateKeyUtils.formatCurrency(delivery.codAmount)}"
@@ -1004,6 +1016,17 @@ fun OverviewScreen(
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     StatusBadge(delivery.deliveryStatus.label, bg, fg)
+                                    if (delivery.hasGiftItem) {
+                                        StatusBadge(
+                                            if (delivery.items.isNotEmpty() && delivery.giftItemsCount == delivery.items.size) {
+                                                "GIFT"
+                                            } else {
+                                                "GIFT (${delivery.giftItemsCount})"
+                                            },
+                                            PrestigeGold.copy(alpha = 0.2f),
+                                            PrestigeGold
+                                        )
+                                    }
                                     val term = delivery.paymentTermType
                                     if (term != DeliveryPaymentTerm.COD) {
                                         val tc = when (term) {

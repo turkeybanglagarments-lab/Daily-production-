@@ -4,8 +4,11 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
@@ -21,6 +24,7 @@ import android.print.PrintDocumentInfo
 import android.print.PrintManager
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
+import com.example.R
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -32,8 +36,14 @@ object ReportPdfGenerator {
     private const val PAGE_WIDTH = 595
     private const val PAGE_HEIGHT = 842
     private const val MARGIN_X = 28f
-    private const val MARGIN_TOP = 32f
-    private const val MARGIN_BOTTOM = 34f
+    private const val MARGIN_TOP = 24f
+    private const val FOOTER_RESERVED_HEIGHT = 96f
+
+    private const val COMPANY_NAME = "Euro Bangla Consumer and Packaging"
+    private const val COMPANY_TAGLINE = "Innovating Packaging & Food Presentation to Connect the World"
+    private const val COMPANY_ADDRESS = "Address:Uttara,Dhaka,Bangladesh"
+    private const val COMPANY_PHONE = "Phone:01317315450,01319776666"
+    private const val COMPANY_EMAIL = "Email:eurobanglacp@gmail.com"
 
     fun generate(context: Context, doc: ReportDocument): File {
         val outDir = File(context.cacheDir, "reports").apply { mkdirs() }
@@ -42,66 +52,126 @@ object ReportPdfGenerator {
         val pdf = PdfDocument()
         val contentWidth = PAGE_WIDTH - MARGIN_X * 2f
 
-        val headerBgPaint = Paint().apply { color = Color.rgb(12, 23, 52) }
-        val accentPaint = Paint().apply { color = Color.rgb(34, 211, 238) }
+        val padPaperPaint = Paint().apply { color = Color.WHITE }
+        val crimsonPaint = Paint().apply {
+            color = Color.rgb(198, 24, 34)
+            isAntiAlias = true
+        }
+        val slateRulePaint = Paint().apply {
+            color = Color.rgb(107, 114, 128)
+            isAntiAlias = true
+        }
+        val charcoalRulePaint = Paint().apply {
+            color = Color.rgb(17, 24, 39)
+            isAntiAlias = true
+        }
+        val companyTitlePaint = Paint().apply {
+            color = Color.rgb(17, 24, 39)
+            textSize = 15.5f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            isAntiAlias = true
+        }
+        val companyTaglinePaint = Paint().apply {
+            color = Color.rgb(55, 65, 81)
+            textSize = 8.8f
+            isAntiAlias = true
+        }
+        val dateLabelPaint = Paint().apply {
+            color = Color.rgb(31, 41, 55)
+            textSize = 8.5f
+            isAntiAlias = true
+        }
+        val reportStripBgPaint = Paint().apply {
+            color = Color.rgb(254, 242, 242)
+            isAntiAlias = true
+        }
+        val reportStripBorderPaint = Paint().apply {
+            color = Color.rgb(252, 165, 165)
+            style = Paint.Style.STROKE
+            strokeWidth = 0.8f
+            isAntiAlias = true
+        }
         val titlePaint = Paint().apply {
-            color = Color.WHITE
-            textSize = 15f
+            color = Color.rgb(153, 27, 27)
+            textSize = 11.5f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             isAntiAlias = true
         }
         val subtitlePaint = Paint().apply {
-            color = Color.rgb(186, 230, 253)
-            textSize = 9.5f
+            color = Color.rgb(75, 85, 99)
+            textSize = 8.5f
             isAntiAlias = true
         }
-        val kpiBgPaint = Paint().apply { color = Color.rgb(241, 245, 249) }
+        val kpiBgPaint = Paint().apply { color = Color.rgb(248, 250, 252) }
         val kpiBorderPaint = Paint().apply {
-            color = Color.rgb(203, 213, 225)
+            color = Color.rgb(226, 232, 240)
             style = Paint.Style.STROKE
             strokeWidth = 0.8f
         }
         val kpiLabelPaint = Paint().apply {
-            color = Color.rgb(71, 85, 105)
-            textSize = 7.5f
+            color = Color.rgb(100, 116, 139)
+            textSize = 7.3f
             isAntiAlias = true
         }
         val kpiValPaint = Paint().apply {
-            color = Color.rgb(15, 23, 42)
+            color = Color.rgb(17, 24, 39)
             textSize = 9.5f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             isAntiAlias = true
         }
-        val tableHeaderBgPaint = Paint().apply { color = Color.rgb(30, 41, 59) }
+        val tableHeaderBgPaint = Paint().apply { color = Color.rgb(198, 24, 34) }
         val tableHeaderTextPaint = Paint().apply {
             color = Color.WHITE
             textSize = 8.5f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             isAntiAlias = true
         }
-        val rowAltPaint = Paint().apply { color = Color.rgb(248, 250, 252) }
-        val rowWarnPaint = Paint().apply { color = Color.rgb(255, 251, 235) }
+        val rowAltPaint = Paint().apply { color = Color.argb(185, 248, 250, 252) }
+        val rowWarnPaint = Paint().apply { color = Color.argb(215, 255, 247, 237) }
         val rowTextPaint = Paint().apply {
-            color = Color.rgb(30, 41, 59)
+            color = Color.rgb(31, 41, 55)
             textSize = 8f
             isAntiAlias = true
         }
         val rowBoldPaint = Paint().apply {
-            color = Color.rgb(15, 23, 42)
+            color = Color.rgb(17, 24, 39)
             textSize = 8.5f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             isAntiAlias = true
         }
-        val totalsBgPaint = Paint().apply { color = Color.rgb(224, 242, 254) }
+        val totalsBgPaint = Paint().apply { color = Color.rgb(254, 242, 242) }
         val gridPaint = Paint().apply {
             color = Color.rgb(226, 232, 240)
             strokeWidth = 0.6f
         }
-        val footerPaint = Paint().apply {
-            color = Color.rgb(100, 116, 139)
-            textSize = 8f
+        val watermarkPaint = Paint().apply {
+            alpha = 26
+            isFilterBitmap = true
+        }
+        val bitmapPaint = Paint().apply {
+            isFilterBitmap = true
             isAntiAlias = true
         }
+        val footerContactPaint = Paint().apply {
+            color = Color.rgb(31, 41, 55)
+            textSize = 7.4f
+            isAntiAlias = true
+        }
+        val footerPagePaint = Paint().apply {
+            color = Color.rgb(107, 114, 128)
+            textSize = 7.5f
+            isAntiAlias = true
+        }
+
+        val logoBitmap: Bitmap? = runCatching {
+            BitmapFactory.decodeResource(context.resources, R.drawable.ic_company_pad_logo)
+        }.getOrNull()
+        val watermarkBitmap: Bitmap? = runCatching {
+            BitmapFactory.decodeResource(context.resources, R.drawable.img_company_pad_watermark)
+        }.getOrNull()
+        val qrBitmap: Bitmap? = runCatching {
+            BitmapFactory.decodeResource(context.resources, R.drawable.ic_company_pad_qr)
+        }.getOrNull()
 
         val weights = if (doc.columnWeights.size == doc.columnHeaders.size) {
             doc.columnWeights
@@ -113,6 +183,7 @@ object ReportPdfGenerator {
 
         val rowHeight = 20f
         val tableHeaderHeight = 22f
+        val maxContentY = PAGE_HEIGHT - FOOTER_RESERVED_HEIGHT
 
         var pageNum = 1
         var rowIndex = 0
@@ -121,185 +192,296 @@ object ReportPdfGenerator {
         var totalsDrawn = false
         val wrappedCache = HashMap<Int, List<List<String>>>()
 
-        while (true) {
-            val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNum).create()
-            val page = pdf.startPage(pageInfo)
-            val canvas = page.canvas
-            var y = MARGIN_TOP
+        try {
+            while (true) {
+                val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNum).create()
+                val page = pdf.startPage(pageInfo)
+                val canvas = page.canvas
 
-            // Page Header Banner
-            val bannerHeight = if (pageNum == 1) 56f else 36f
-            canvas.drawRoundRect(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y + bannerHeight, 8f, 8f, headerBgPaint)
-            canvas.drawRect(MARGIN_X, y + bannerHeight - 3f, PAGE_WIDTH - MARGIN_X, y + bannerHeight, accentPaint)
-            canvas.drawText("DailyOps • ${doc.title}", MARGIN_X + 12f, y + 20f, titlePaint)
-            if (pageNum == 1) {
-                canvas.drawText(doc.scopeLabel, MARGIN_X + 12f, y + 36f, subtitlePaint)
-                val genWidth = subtitlePaint.measureText(doc.generatedAtLabel)
-                canvas.drawText(doc.generatedAtLabel, PAGE_WIDTH - MARGIN_X - genWidth - 12f, y + 36f, subtitlePaint)
-            }
-            y += bannerHeight + 10f
+                // White Official Paper Base
+                canvas.drawRect(0f, 0f, PAGE_WIDTH.toFloat(), PAGE_HEIGHT.toFloat(), padPaperPaint)
 
-            // KPI Strip on first page
-            if (pageNum == 1 && doc.kpis.isNotEmpty()) {
-                val kpiCount = doc.kpis.size
-                val kpiGap = 6f
-                val kpiW = (contentWidth - kpiGap * (kpiCount - 1)) / kpiCount
-                doc.kpis.forEachIndexed { idx, kpi ->
-                    val kx = MARGIN_X + idx * (kpiW + kpiGap)
-                    canvas.drawRoundRect(kx, y, kx + kpiW, y + 34f, 6f, 6f, kpiBgPaint)
-                    canvas.drawRoundRect(kx, y, kx + kpiW, y + 34f, 6f, 6f, kpiBorderPaint)
-                    canvas.drawText(ellipsize(kpi.label, kpiLabelPaint, kpiW - 8f), kx + 6f, y + 12f, kpiLabelPaint)
-                    canvas.drawText(ellipsize(kpi.value, kpiValPaint, kpiW - 8f), kx + 6f, y + 26f, kpiValPaint)
+                // Centered Subtle Company Watermark behind page body
+                watermarkBitmap?.let { wm ->
+                    val targetW = 240f
+                    val aspect = if (wm.width > 0) wm.height.toFloat() / wm.width.toFloat() else 0.8f
+                    val targetH = targetW * aspect
+                    val left = (PAGE_WIDTH - targetW) / 2f
+                    val top = (PAGE_HEIGHT - targetH) / 2f + 12f
+                    canvas.drawBitmap(wm, null, RectF(left, top, left + targetW, top + targetH), watermarkPaint)
                 }
-                y += 44f
-            }
 
-            // Table Header
-            canvas.drawRect(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y + tableHeaderHeight, tableHeaderBgPaint)
-            var cx = MARGIN_X
-            doc.columnHeaders.forEachIndexed { colIdx, header ->
-                val cw = colWidths[colIdx]
+                var y = MARGIN_TOP
+
+                // Official Company Pad Top Letterhead (every page)
+                val logoSize = 42f
+                logoBitmap?.let { logo ->
+                    canvas.drawBitmap(logo, null, RectF(MARGIN_X, y, MARGIN_X + logoSize, y + logoSize), bitmapPaint)
+                }
+                val textStartX = MARGIN_X + logoSize + 10f
                 canvas.drawText(
-                    ellipsize(header, tableHeaderTextPaint, cw - 6f),
-                    cx + 4f,
-                    y + 14.5f,
-                    tableHeaderTextPaint
+                    ellipsize(COMPANY_NAME, companyTitlePaint, PAGE_WIDTH - MARGIN_X - textStartX),
+                    textStartX,
+                    y + 17f,
+                    companyTitlePaint
                 )
-                cx += cw
-            }
-            y += tableHeaderHeight
+                canvas.drawText(
+                    ellipsize(COMPANY_TAGLINE, companyTaglinePaint, PAGE_WIDTH - MARGIN_X - textStartX),
+                    textStartX,
+                    y + 30f,
+                    companyTaglinePaint
+                )
+                // Red + Slate dual divider lines matching the pad
+                val ruleRedStartX = textStartX + 18f
+                val ruleRedEndX = (PAGE_WIDTH - MARGIN_X - 48f).coerceAtLeast(ruleRedStartX + 60f)
+                canvas.drawRect(ruleRedStartX, y + 36f, ruleRedEndX, y + 38.5f, crimsonPaint)
+                val ruleSlateStartX = textStartX + 64f
+                canvas.drawRect(ruleSlateStartX, y + 40.5f, PAGE_WIDTH.toFloat(), y + 42.5f, slateRulePaint)
 
-            if (totalRows == 0 && pageNum == 1) {
-                canvas.drawText("No records found for this report filter.", MARGIN_X + 8f, y + 20f, rowTextPaint)
-                y += 28f
-            }
+                y += logoSize + 10f
 
-            val maxContentY = PAGE_HEIGHT - MARGIN_BOTTOM - 8f
-            val freshPageBodyHeight = (PAGE_HEIGHT - MARGIN_BOTTOM - 8f) - (MARGIN_TOP + 36f + 10f + tableHeaderHeight)
-            var hasDrawnRowOnPage = false
-
-            // Rows loop with dynamic multi-line wrapping and safe multi-page slicing for large customer records
-            while (rowIndex < totalRows) {
-                val row = doc.rows[rowIndex]
-                val wrappedCells = wrappedCache.getOrPut(rowIndex) {
-                    row.cells.mapIndexed { colIdx, cellVal ->
-                        val cw = colWidths.getOrElse(colIdx) { 60f }
-                        val paintForCol = if (colIdx == 0) rowBoldPaint else rowTextPaint
-                        wrapLines(cellVal, paintForCol, (cw - 8f).coerceAtLeast(16f))
-                    }
+                // Date + Report Title / Scope Strip
+                val stripHeight = if (pageNum == 1) 34f else 22f
+                canvas.drawRoundRect(
+                    MARGIN_X,
+                    y,
+                    PAGE_WIDTH - MARGIN_X,
+                    y + stripHeight,
+                    6f,
+                    6f,
+                    reportStripBgPaint
+                )
+                canvas.drawRoundRect(
+                    MARGIN_X,
+                    y,
+                    PAGE_WIDTH - MARGIN_X,
+                    y + stripHeight,
+                    6f,
+                    6f,
+                    reportStripBorderPaint
+                )
+                val dateText = "Date: ${doc.generatedAtLabel}"
+                val dateW = dateLabelPaint.measureText(dateText)
+                canvas.drawText(
+                    ellipsize(doc.title, titlePaint, contentWidth - dateW - 22f),
+                    MARGIN_X + 8f,
+                    y + 14.5f,
+                    titlePaint
+                )
+                canvas.drawText(
+                    dateText,
+                    PAGE_WIDTH - MARGIN_X - dateW - 8f,
+                    y + 14.5f,
+                    dateLabelPaint
+                )
+                if (pageNum == 1) {
+                    canvas.drawText(
+                        ellipsize(doc.scopeLabel, subtitlePaint, contentWidth - 16f),
+                        MARGIN_X + 8f,
+                        y + 27.5f,
+                        subtitlePaint
+                    )
                 }
-                val maxLines = (wrappedCells.maxOfOrNull { it.size } ?: 1).coerceAtLeast(1)
-                val remainingLines = (maxLines - lineOffset).coerceAtLeast(1)
-                val remainingRowHeight = (remainingLines * 11f + 8f).coerceAtLeast(rowHeight)
-                val availableHeight = maxContentY - y
+                y += stripHeight + 8f
 
-                if (remainingRowHeight > availableHeight) {
-                    // If we already drew rows on this page and haven't started this row yet,
-                    // start a fresh page first so a normal customer card stays together.
-                    if (hasDrawnRowOnPage && lineOffset == 0 && remainingRowHeight <= freshPageBodyHeight) {
-                        break
+                // KPI Strip on first page
+                if (pageNum == 1 && doc.kpis.isNotEmpty()) {
+                    val kpiCount = doc.kpis.size
+                    val kpiGap = 6f
+                    val kpiW = (contentWidth - kpiGap * (kpiCount - 1)) / kpiCount
+                    doc.kpis.forEachIndexed { idx, kpi ->
+                        val kx = MARGIN_X + idx * (kpiW + kpiGap)
+                        canvas.drawRoundRect(kx, y, kx + kpiW, y + 32f, 5f, 5f, kpiBgPaint)
+                        canvas.drawRoundRect(kx, y, kx + kpiW, y + 32f, 5f, 5f, kpiBorderPaint)
+                        canvas.drawText(ellipsize(kpi.label, kpiLabelPaint, kpiW - 8f), kx + 6f, y + 11.5f, kpiLabelPaint)
+                        canvas.drawText(ellipsize(kpi.value, kpiValPaint, kpiW - 8f), kx + 6f, y + 24.5f, kpiValPaint)
                     }
-                    val maxFitLines = ((availableHeight - 8f) / 11f).toInt()
-                    if (maxFitLines < 2) {
-                        if (hasDrawnRowOnPage) break
-                    }
-                    val linesToDraw = maxFitLines.coerceIn(1, remainingLines)
-                    val sliceHeight = (linesToDraw * 11f + 8f).coerceAtLeast(rowHeight)
+                    y += 40f
+                }
 
-                    if (row.highlightWarning) {
-                        canvas.drawRect(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y + sliceHeight, rowWarnPaint)
-                    } else if (rowIndex % 2 == 1) {
-                        canvas.drawRect(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y + sliceHeight, rowAltPaint)
-                    }
+                // Table Header
+                canvas.drawRect(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y + tableHeaderHeight, tableHeaderBgPaint)
+                var cx = MARGIN_X
+                doc.columnHeaders.forEachIndexed { colIdx, header ->
+                    val cw = colWidths[colIdx]
+                    canvas.drawText(
+                        ellipsize(header, tableHeaderTextPaint, cw - 6f),
+                        cx + 4f,
+                        y + 14.5f,
+                        tableHeaderTextPaint
+                    )
+                    cx += cw
+                }
+                y += tableHeaderHeight
 
-                    var cellX = MARGIN_X
-                    wrappedCells.forEachIndexed { colIdx, lines ->
-                        if (colIdx < colWidths.size) {
-                            val cw = colWidths[colIdx]
-                            val sliceEnd = (lineOffset + linesToDraw).coerceAtMost(lines.size)
-                            for (i in lineOffset until sliceEnd) {
-                                val drawIdx = i - lineOffset
-                                val paint = if (colIdx == 0 && i == 0) rowBoldPaint else rowTextPaint
-                                canvas.drawText(
-                                    lines[i],
-                                    cellX + 4f,
-                                    y + 12.5f + drawIdx * 11f,
-                                    paint
-                                )
-                            }
-                            cellX += cw
+                if (totalRows == 0 && pageNum == 1) {
+                    canvas.drawText("No records found for this report filter.", MARGIN_X + 8f, y + 20f, rowTextPaint)
+                    y += 28f
+                }
+
+                val contHeaderBottomY = MARGIN_TOP + logoSize + 10f + 22f + 8f + tableHeaderHeight
+                val freshPageBodyHeight = maxContentY - contHeaderBottomY
+                var hasDrawnRowOnPage = false
+
+                // Rows loop with dynamic multi-line wrapping and safe multi-page slicing
+                while (rowIndex < totalRows) {
+                    val row = doc.rows[rowIndex]
+                    val wrappedCells = wrappedCache.getOrPut(rowIndex) {
+                        row.cells.mapIndexed { colIdx, cellVal ->
+                            val cw = colWidths.getOrElse(colIdx) { 60f }
+                            val paintForCol = if (colIdx == 0) rowBoldPaint else rowTextPaint
+                            wrapLines(cellVal, paintForCol, (cw - 8f).coerceAtLeast(16f))
                         }
                     }
+                    val maxLines = (wrappedCells.maxOfOrNull { it.size } ?: 1).coerceAtLeast(1)
+                    val remainingLines = (maxLines - lineOffset).coerceAtLeast(1)
+                    val remainingRowHeight = (remainingLines * 11f + 8f).coerceAtLeast(rowHeight)
+                    val availableHeight = maxContentY - y
 
-                    lineOffset += linesToDraw
-                    y += sliceHeight
-                    hasDrawnRowOnPage = true
+                    if (remainingRowHeight > availableHeight) {
+                        if (hasDrawnRowOnPage && lineOffset == 0 && remainingRowHeight <= freshPageBodyHeight) {
+                            break
+                        }
+                        val maxFitLines = ((availableHeight - 8f) / 11f).toInt()
+                        if (maxFitLines < 2 && hasDrawnRowOnPage) {
+                            break
+                        }
+                        val linesToDraw = maxFitLines.coerceIn(1, remainingLines)
+                        val sliceHeight = (linesToDraw * 11f + 8f).coerceAtLeast(rowHeight)
 
-                    if (lineOffset >= maxLines) {
-                        canvas.drawLine(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y, gridPaint)
+                        if (row.highlightWarning) {
+                            canvas.drawRect(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y + sliceHeight, rowWarnPaint)
+                        } else if (rowIndex % 2 == 1) {
+                            canvas.drawRect(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y + sliceHeight, rowAltPaint)
+                        }
+
+                        var cellX = MARGIN_X
+                        wrappedCells.forEachIndexed { colIdx, lines ->
+                            if (colIdx < colWidths.size) {
+                                val cw = colWidths[colIdx]
+                                val sliceEnd = (lineOffset + linesToDraw).coerceAtMost(lines.size)
+                                for (i in lineOffset until sliceEnd) {
+                                    val drawIdx = i - lineOffset
+                                    val paint = if (colIdx == 0 && i == 0) rowBoldPaint else rowTextPaint
+                                    canvas.drawText(
+                                        lines[i],
+                                        cellX + 4f,
+                                        y + 12.5f + drawIdx * 11f,
+                                        paint
+                                    )
+                                }
+                                cellX += cw
+                            }
+                        }
+
+                        lineOffset += linesToDraw
+                        y += sliceHeight
+                        hasDrawnRowOnPage = true
+
+                        if (lineOffset >= maxLines) {
+                            canvas.drawLine(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y, gridPaint)
+                            rowIndex++
+                            lineOffset = 0
+                        } else {
+                            break
+                        }
+                    } else {
+                        if (row.highlightWarning) {
+                            canvas.drawRect(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y + remainingRowHeight, rowWarnPaint)
+                        } else if (rowIndex % 2 == 1) {
+                            canvas.drawRect(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y + remainingRowHeight, rowAltPaint)
+                        }
+                        canvas.drawLine(MARGIN_X, y + remainingRowHeight, PAGE_WIDTH - MARGIN_X, y + remainingRowHeight, gridPaint)
+
+                        var cellX = MARGIN_X
+                        wrappedCells.forEachIndexed { colIdx, lines ->
+                            if (colIdx < colWidths.size) {
+                                val cw = colWidths[colIdx]
+                                for (i in lineOffset until lines.size) {
+                                    val drawIdx = i - lineOffset
+                                    val paint = if (colIdx == 0 && i == 0) rowBoldPaint else rowTextPaint
+                                    canvas.drawText(
+                                        lines[i],
+                                        cellX + 4f,
+                                        y + 12.5f + drawIdx * 11f,
+                                        paint
+                                    )
+                                }
+                                cellX += cw
+                            }
+                        }
+                        y += remainingRowHeight
                         rowIndex++
                         lineOffset = 0
-                    } else {
-                        break
+                        hasDrawnRowOnPage = true
                     }
-                } else {
-                    if (row.highlightWarning) {
-                        canvas.drawRect(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y + remainingRowHeight, rowWarnPaint)
-                    } else if (rowIndex % 2 == 1) {
-                        canvas.drawRect(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y + remainingRowHeight, rowAltPaint)
-                    }
-                    canvas.drawLine(MARGIN_X, y + remainingRowHeight, PAGE_WIDTH - MARGIN_X, y + remainingRowHeight, gridPaint)
+                }
 
-                    var cellX = MARGIN_X
-                    wrappedCells.forEachIndexed { colIdx, lines ->
-                        if (colIdx < colWidths.size) {
-                            val cw = colWidths[colIdx]
-                            for (i in lineOffset until lines.size) {
-                                val drawIdx = i - lineOffset
-                                val paint = if (colIdx == 0 && i == 0) rowBoldPaint else rowTextPaint
+                // Totals Row if all rows are drawn and there is room above the footer
+                if (rowIndex >= totalRows && !totalsDrawn) {
+                    if (doc.totalsRow.isEmpty()) {
+                        totalsDrawn = true
+                    } else if (y + rowHeight + 8f <= maxContentY) {
+                        canvas.drawRect(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y + rowHeight + 2f, totalsBgPaint)
+                        canvas.drawRect(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y + 1.2f, crimsonPaint)
+                        var cellX = MARGIN_X
+                        doc.totalsRow.forEachIndexed { colIdx, cellVal ->
+                            if (colIdx < colWidths.size) {
+                                val cw = colWidths[colIdx]
                                 canvas.drawText(
-                                    lines[i],
+                                    ellipsize(cellVal, rowBoldPaint, cw - 6f),
                                     cellX + 4f,
-                                    y + 12.5f + drawIdx * 11f,
-                                    paint
+                                    y + 14.5f,
+                                    rowBoldPaint
                                 )
+                                cellX += cw
                             }
-                            cellX += cw
                         }
-                    }
-                    y += remainingRowHeight
-                    rowIndex++
-                    lineOffset = 0
-                    hasDrawnRowOnPage = true
-                }
-            }
-
-            // Totals Row if all rows are drawn and there's room
-            if (rowIndex >= totalRows && !totalsDrawn && y + rowHeight + 10f <= PAGE_HEIGHT - MARGIN_BOTTOM) {
-                canvas.drawRect(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y + rowHeight + 2f, totalsBgPaint)
-                var cellX = MARGIN_X
-                doc.totalsRow.forEachIndexed { colIdx, cellVal ->
-                    if (colIdx < colWidths.size) {
-                        val cw = colWidths[colIdx]
-                        canvas.drawText(
-                            ellipsize(cellVal, rowBoldPaint, cw - 6f),
-                            cellX + 4f,
-                            y + 14f,
-                            rowBoldPaint
-                        )
-                        cellX += cw
+                        totalsDrawn = true
                     }
                 }
-                totalsDrawn = true
+
+                // Official Company Pad Footer (every page)
+                val footerTopY = PAGE_HEIGHT - 86f
+                val contactRightCenterX = PAGE_WIDTH - MARGIN_X - 58f
+                val qrSize = 34f
+                qrBitmap?.let { qr ->
+                    canvas.drawBitmap(
+                        qr,
+                        null,
+                        RectF(
+                            contactRightCenterX - qrSize / 2f,
+                            footerTopY,
+                            contactRightCenterX + qrSize / 2f,
+                            footerTopY + qrSize
+                        ),
+                        bitmapPaint
+                    )
+                }
+                val addrW = footerContactPaint.measureText(COMPANY_ADDRESS)
+                val phoneW = footerContactPaint.measureText(COMPANY_PHONE)
+                val emailW = footerContactPaint.measureText(COMPANY_EMAIL)
+                canvas.drawText(COMPANY_ADDRESS, contactRightCenterX - addrW / 2f, footerTopY + 43f, footerContactPaint)
+                canvas.drawText(COMPANY_PHONE, contactRightCenterX - phoneW / 2f, footerTopY + 52f, footerContactPaint)
+                canvas.drawText(COMPANY_EMAIL, contactRightCenterX - emailW / 2f, footerTopY + 61f, footerContactPaint)
+
+                canvas.drawText("Euro Bangla Official Report • Page $pageNum", MARGIN_X, footerTopY + 56f, footerPagePaint)
+
+                // Bottom Dual Accent Stripes matching official pad
+                val stripeY = PAGE_HEIGHT - 18f
+                canvas.drawRect(0f, stripeY, PAGE_WIDTH * 0.62f, stripeY + 3f, crimsonPaint)
+                canvas.drawRect(PAGE_WIDTH * 0.16f, stripeY + 5.5f, PAGE_WIDTH * 0.78f, stripeY + 8.5f, charcoalRulePaint)
+
+                pdf.finishPage(page)
+
+                if (rowIndex >= totalRows && totalsDrawn) break
+                if (pageNum >= 100) break
+                pageNum++
             }
-
-            // Footer
-            canvas.drawText("DailyOps Ledger • Page $pageNum", MARGIN_X, PAGE_HEIGHT - 16f, footerPaint)
-            pdf.finishPage(page)
-
-            if (rowIndex >= totalRows && totalsDrawn) break
-            if (pageNum >= 100) break
-            pageNum++
+        } finally {
+            logoBitmap?.recycle()
+            watermarkBitmap?.recycle()
+            qrBitmap?.recycle()
         }
 
         FileOutputStream(outFile).use { fos ->

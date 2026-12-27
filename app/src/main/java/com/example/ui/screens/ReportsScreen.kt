@@ -83,6 +83,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -90,12 +91,17 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.R
 import com.example.data.model.DateKeyUtils
+import com.example.reports.ReportDocument
 import com.example.reports.ReportCustomerOption
 import com.example.reports.ReportDataBuilder
 import com.example.reports.ReportDownloadOutcome
@@ -1274,320 +1280,16 @@ fun ReportsScreen(
             }
         }
 
-        // KPI Summary Strip
-        item {
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                items(reportDoc.kpis) { kpi ->
-                    GlassNeonCard(
-                        cornerRadius = 14.dp,
-                        borderStart = NeonCyan.copy(0.45f),
-                        borderEnd = CyberPurple.copy(0.45f),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
-                    ) {
-                        Text(
-                            text = kpi.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = NeonCyan
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = kpi.value,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontFamily = JetBrainsMonoFamily,
-                            fontWeight = FontWeight.Bold,
-                            color = TextIcePrimary
-                        )
-                    }
+        // Official Company Pad Report Preview (Header, Centered Watermark, KPIs, Totals, Rows, QR Footer)
+        item(key = "official_company_pad_sheet") {
+            OfficialCompanyPadReportSheet(
+                reportDoc = reportDoc,
+                onDrillItem = { drillKey ->
+                    selectedItemKey = drillKey
+                    selectedMode = ReportMode.PRODUCT_WISE
+                    filterQuery = ""
                 }
-            }
-        }
-
-        // Totals Summary Banner
-        if (reportDoc.totalsRow.isNotEmpty()) {
-            item {
-                GlassNeonCard(
-                    cornerRadius = 16.dp,
-                    borderStart = NeonBlue.copy(0.55f),
-                    borderEnd = PrestigeGold.copy(0.55f),
-                    contentPadding = PaddingValues(12.dp)
-                ) {
-                    Text(
-                        text = "${reportDoc.title} — Totals",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = PrestigeGold
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        reportDoc.columnHeaders.forEachIndexed { idx, colName ->
-                            val totVal = reportDoc.totalsRow.getOrElse(idx) { "-" }
-                            if (totVal != "-") {
-                                Column {
-                                    Text(
-                                        text = colName,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = TextNebulaMuted
-                                    )
-                                    Text(
-                                        text = totVal,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontFamily = JetBrainsMonoFamily,
-                                        color = TextIcePrimary
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Detailed Report Rows Preview
-        if (reportDoc.rows.isEmpty()) {
-            item {
-                GlassNeonCard(
-                    cornerRadius = 18.dp,
-                    borderStart = GlassNavyElevated,
-                    borderEnd = GlassNavyElevated,
-                    contentPadding = PaddingValues(18.dp)
-                ) {
-                    Text(
-                        text = "No matching records for ${reportDoc.scopeLabel}",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = TextIcePrimary
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Try switching dates or clearing the search filter above.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextNebulaMuted
-                    )
-                }
-            }
-        } else {
-            itemsIndexed(reportDoc.rows) { idx, row ->
-                val drillKey = row.drillItemKey
-                val isConsolidatedCustomerView = (reportDoc.mode == ReportMode.CUSTOMER_WISE || reportDoc.mode == ReportMode.DAILY_WISE) && row.cells.size >= 7
-                GlassNeonCard(
-                    cornerRadius = 16.dp,
-                    borderStart = if (row.highlightWarning) PrestigeGold.copy(0.65f) else NeonCyan.copy(0.42f),
-                    borderEnd = if (row.highlightWarning) CyberPurple.copy(0.55f) else NeonBlue.copy(0.42f),
-                    onClick = if (drillKey != null) {
-                        {
-                            selectedItemKey = drillKey
-                            selectedMode = ReportMode.PRODUCT_WISE
-                            filterQuery = ""
-                        }
-                    } else null,
-                    contentPadding = PaddingValues(12.dp)
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            Text(
-                                text = "${idx + 1}. ${row.cells.firstOrNull().orEmpty()}",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = TextIcePrimary,
-                                maxLines = 5,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (row.statusBadge.isNotBlank()) {
-                                Surface(
-                                    shape = RoundedCornerShape(100.dp),
-                                    color = if (row.highlightWarning) PrestigeGold.copy(0.18f) else NeonEmerald.copy(0.18f),
-                                    border = BorderStroke(
-                                        0.8.dp,
-                                        if (row.highlightWarning) PrestigeGold.copy(0.6f) else NeonEmerald.copy(0.6f)
-                                    )
-                                ) {
-                                    Text(
-                                        text = row.statusBadge,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (row.highlightWarning) PrestigeGold else NeonEmerald,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        HorizontalDivider(color = GlassNavyElevated)
-
-                        if (isConsolidatedCustomerView) {
-                            // Full-width consolidated All Items & Orders block
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = CosmicNavySurface.copy(alpha = 0.72f),
-                                border = BorderStroke(0.8.dp, NeonCyan.copy(alpha = 0.25f)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text(
-                                        text = reportDoc.columnHeaders.getOrElse(1) { "All Items & Orders" },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = NeonCyan
-                                    )
-                                    Text(
-                                        text = row.cells[1],
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontFamily = JetBrainsMonoFamily,
-                                        color = TextIcePrimary
-                                    )
-                                }
-                            }
-
-                            // 2x2 Summary Metrics Grid (Qty, Billed, Paid, Due)
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = reportDoc.columnHeaders.getOrElse(2) { "Order Qty" },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = TextNebulaMuted
-                                    )
-                                    Text(
-                                        text = row.cells[2],
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontFamily = JetBrainsMonoFamily,
-                                        color = TextIcePrimary
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = reportDoc.columnHeaders.getOrElse(3) { "Total" },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = TextNebulaMuted
-                                    )
-                                    Text(
-                                        text = row.cells[3],
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontFamily = JetBrainsMonoFamily,
-                                        color = NeonCyan
-                                    )
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = reportDoc.columnHeaders.getOrElse(4) { "Paid (Details)" },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = TextNebulaMuted
-                                    )
-                                    Text(
-                                        text = row.cells[4],
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontFamily = JetBrainsMonoFamily,
-                                        color = NeonEmerald
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = reportDoc.columnHeaders.getOrElse(5) { "Pay Due" },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = TextNebulaMuted
-                                    )
-                                    Text(
-                                        text = row.cells[5],
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontFamily = JetBrainsMonoFamily,
-                                        color = if (row.highlightWarning) PrestigeGold else NeonCyan
-                                    )
-                                }
-                            }
-
-                            // Full-width consolidated Production & Delivery Details block
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = CosmicNavySurface.copy(alpha = 0.65f),
-                                border = BorderStroke(0.8.dp, CyberPurple.copy(alpha = 0.28f)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text(
-                                        text = reportDoc.columnHeaders.getOrElse(6) { "Prod & Delivery Details" },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = PrestigeGold
-                                    )
-                                    Text(
-                                        text = row.cells[6],
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontFamily = JetBrainsMonoFamily,
-                                        color = TextIcePrimary
-                                    )
-                                }
-                            }
-                        } else {
-                            // Remaining columns as clean label-value pairs
-                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                for (c in 1 until row.cells.size step 2) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = reportDoc.columnHeaders.getOrElse(c) { "" },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = TextNebulaMuted
-                                            )
-                                            Text(
-                                                text = row.cells[c],
-                                                style = MaterialTheme.typography.bodySmall,
-                                                fontFamily = JetBrainsMonoFamily,
-                                                color = TextIcePrimary
-                                            )
-                                        }
-                                        if (c + 1 < row.cells.size) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = reportDoc.columnHeaders.getOrElse(c + 1) { "" },
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = TextNebulaMuted
-                                                )
-                                                Text(
-                                                    text = row.cells[c + 1],
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    fontFamily = JetBrainsMonoFamily,
-                                                    color = if (row.highlightWarning && (c + 1 == 5 || c + 1 == 4 || c + 1 == 6)) {
-                                                        PrestigeGold
-                                                    } else {
-                                                        NeonCyan
-                                                    }
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            )
         }
 
         // Bottom 3D Back to Home Button
@@ -1931,6 +1633,569 @@ private fun InAppPdfViewerDialog(
         }
     }
 }
+
+@Composable
+private fun OfficialCompanyPadReportSheet(
+    reportDoc: ReportDocument,
+    onDrillItem: (String) -> Unit
+) {
+    val crimson = Color(0xFFC61822)
+    val darkCrimson = Color(0xFF991B1B)
+    val charcoal = Color(0xFF111827)
+    val bodyInk = Color(0xFF1F2937)
+    val slate = Color(0xFF4B5563)
+    val mutedSlate = Color(0xFF6B7280)
+    val softBorder = Color(0xFFE2E8F0)
+    val softRoseBg = Color(0xFFFEF2F2)
+    val softRoseBorder = Color(0xFFFCA5A5)
+    val softSurface = Color(0xFFF8FAFC)
+    val emeraldInk = Color(0xFF047857)
+    val amberInk = Color(0xFFB45309)
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = Color.White,
+        border = BorderStroke(1.2.dp, Color(0xFFCBD5E1)),
+        shadowElevation = 6.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("official_company_pad_sheet")
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Top Letterhead matching Euro Bangla Consumer and Packaging Official Pad
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 14.dp, top = 16.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_company_pad_logo),
+                        contentDescription = "Euro Bangla Logo",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.size(48.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Euro Bangla Consumer and Packaging",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = charcoal
+                        )
+                        Text(
+                            text = "Innovating Packaging & Food Presentation to Connect the World",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            color = slate
+                        )
+                        Spacer(modifier = Modifier.height(5.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.84f)
+                                .height(2.5.dp)
+                                .background(crimson)
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            Spacer(modifier = Modifier.weight(0.18f))
+                            Box(
+                                modifier = Modifier
+                                    .weight(0.82f)
+                                    .height(2.dp)
+                                    .background(mutedSlate)
+                            )
+                        }
+                    }
+                }
+
+                // Date + Official Report Title / Scope Strip
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = softRoseBg,
+                    border = BorderStroke(1.dp, softRoseBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = reportDoc.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = darkCrimson,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "Date: ${reportDoc.generatedAtLabel}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFamily,
+                                color = bodyInk
+                            )
+                        }
+                        Text(
+                            text = reportDoc.scopeLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = slate
+                        )
+                    }
+                }
+            }
+
+            // Document Body with Centered Company Watermark
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.img_company_pad_watermark),
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .fillMaxWidth(0.68f)
+                        .aspectRatio(1.15f)
+                        .alpha(0.09f)
+                )
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // KPI Summary Strip
+                    if (reportDoc.kpis.isNotEmpty()) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            items(reportDoc.kpis) { kpi ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = softSurface.copy(alpha = 0.92f),
+                                    border = BorderStroke(1.dp, softBorder)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)
+                                    ) {
+                                        Text(
+                                            text = kpi.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = darkCrimson
+                                        )
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = kpi.value,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            color = charcoal
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Totals Summary Banner
+                    if (reportDoc.totalsRow.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = softRoseBg.copy(alpha = 0.92f),
+                            border = BorderStroke(1.dp, softRoseBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(11.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Text(
+                                    text = "${reportDoc.title} — Totals",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = darkCrimson
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    reportDoc.columnHeaders.forEachIndexed { idx, colName ->
+                                        val totVal = reportDoc.totalsRow.getOrElse(idx) { "-" }
+                                        if (totVal != "-") {
+                                            Column {
+                                                Text(
+                                                    text = colName,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = slate
+                                                )
+                                                Text(
+                                                    text = totVal,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontFamily = JetBrainsMonoFamily,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = charcoal
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Detailed Report Rows
+                    if (reportDoc.rows.isEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = softSurface.copy(alpha = 0.88f),
+                            border = BorderStroke(1.dp, softBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Text(
+                                    text = "No matching records for ${reportDoc.scopeLabel}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = charcoal
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "Try switching dates or clearing the search filter above.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = slate
+                                )
+                            }
+                        }
+                    } else {
+                        reportDoc.rows.forEachIndexed { idx, row ->
+                            val drillKey = row.drillItemKey
+                            val isConsolidatedCustomerView =
+                                (reportDoc.mode == ReportMode.CUSTOMER_WISE || reportDoc.mode == ReportMode.DAILY_WISE) &&
+                                    row.cells.size >= 7
+                            val cardBg = if (row.highlightWarning) {
+                                Color(0xFFFFFBEB).copy(alpha = 0.92f)
+                            } else {
+                                Color.White.copy(alpha = 0.9f)
+                            }
+                            val cardBorder = if (row.highlightWarning) {
+                                Color(0xFFFCD34D)
+                            } else {
+                                softBorder
+                            }
+
+                            val cardModifier = Modifier.fillMaxWidth()
+                            val cardContent: @Composable () -> Unit = {
+                                Column(
+                                    modifier = Modifier.padding(11.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        Text(
+                                            text = "${idx + 1}. ${row.cells.firstOrNull().orEmpty()}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = charcoal,
+                                            maxLines = 5,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (row.statusBadge.isNotBlank()) {
+                                            Surface(
+                                                shape = RoundedCornerShape(100.dp),
+                                                color = if (row.highlightWarning) Color(0xFFFEF3C7) else Color(0xFFD1FAE5),
+                                                border = BorderStroke(
+                                                    0.8.dp,
+                                                    if (row.highlightWarning) amberInk.copy(alpha = 0.5f) else emeraldInk.copy(alpha = 0.5f)
+                                                )
+                                            ) {
+                                                Text(
+                                                    text = row.statusBadge,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (row.highlightWarning) amberInk else emeraldInk,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    HorizontalDivider(color = softBorder)
+
+                                    if (isConsolidatedCustomerView) {
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = softSurface,
+                                            border = BorderStroke(0.8.dp, softBorder),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(9.dp),
+                                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                                            ) {
+                                                Text(
+                                                    text = reportDoc.columnHeaders.getOrElse(1) { "All Items & Orders" },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = darkCrimson
+                                                )
+                                                Text(
+                                                    text = row.cells[1],
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontFamily = JetBrainsMonoFamily,
+                                                    color = bodyInk
+                                                )
+                                            }
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = reportDoc.columnHeaders.getOrElse(2) { "Order Qty" },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = slate
+                                                )
+                                                Text(
+                                                    text = row.cells[2],
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontFamily = JetBrainsMonoFamily,
+                                                    color = charcoal
+                                                )
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = reportDoc.columnHeaders.getOrElse(3) { "Total" },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = slate
+                                                )
+                                                Text(
+                                                    text = row.cells[3],
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontFamily = JetBrainsMonoFamily,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = darkCrimson
+                                                )
+                                            }
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = reportDoc.columnHeaders.getOrElse(4) { "Paid (Details)" },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = slate
+                                                )
+                                                Text(
+                                                    text = row.cells[4],
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontFamily = JetBrainsMonoFamily,
+                                                    color = emeraldInk
+                                                )
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = reportDoc.columnHeaders.getOrElse(5) { "Pay Due" },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = slate
+                                                )
+                                                Text(
+                                                    text = row.cells[5],
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontFamily = JetBrainsMonoFamily,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (row.highlightWarning) amberInk else emeraldInk
+                                                )
+                                            }
+                                        }
+
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = softSurface,
+                                            border = BorderStroke(0.8.dp, softBorder),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(9.dp),
+                                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                                            ) {
+                                                Text(
+                                                    text = reportDoc.columnHeaders.getOrElse(6) { "Prod & Delivery Details" },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = darkCrimson
+                                                )
+                                                Text(
+                                                    text = row.cells[6],
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontFamily = JetBrainsMonoFamily,
+                                                    color = bodyInk
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            for (c in 1 until row.cells.size step 2) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = reportDoc.columnHeaders.getOrElse(c) { "" },
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = slate
+                                                        )
+                                                        Text(
+                                                            text = row.cells[c],
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            fontFamily = JetBrainsMonoFamily,
+                                                            color = charcoal
+                                                        )
+                                                    }
+                                                    if (c + 1 < row.cells.size) {
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = reportDoc.columnHeaders.getOrElse(c + 1) { "" },
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = slate
+                                                            )
+                                                            Text(
+                                                                text = row.cells[c + 1],
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                fontFamily = JetBrainsMonoFamily,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = if (row.highlightWarning && (c + 1 == 5 || c + 1 == 4 || c + 1 == 6)) {
+                                                                    amberInk
+                                                                } else {
+                                                                    darkCrimson
+                                                                }
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (drillKey != null) {
+                                Surface(
+                                    onClick = { onDrillItem(drillKey) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = cardBg,
+                                    border = BorderStroke(1.dp, cardBorder),
+                                    modifier = cardModifier
+                                ) {
+                                    cardContent()
+                                }
+                            } else {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = cardBg,
+                                    border = BorderStroke(1.dp, cardBorder),
+                                    modifier = cardModifier
+                                ) {
+                                    cardContent()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Bottom Official Company Pad Footer matching QR + Address / Phone / Email + Dual Stripes
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.Bottom
+            ) {
+                Text(
+                    text = "Euro Bangla Official Report Pad",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = mutedSlate,
+                    modifier = Modifier.weight(1f)
+                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_company_pad_qr),
+                        contentDescription = "Euro Bangla QR Code",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.size(44.dp)
+                    )
+                    Text(
+                        text = "Address:Uttara,Dhaka,Bangladesh",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 9.5.sp,
+                        textAlign = TextAlign.Center,
+                        color = bodyInk
+                    )
+                    Text(
+                        text = "Phone:01317315450,01319776666",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 9.5.sp,
+                        textAlign = TextAlign.Center,
+                        color = bodyInk
+                    )
+                    Text(
+                        text = "Email:eurobanglacp@gmail.com",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 9.5.sp,
+                        textAlign = TextAlign.Center,
+                        color = bodyInk
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.64f)
+                    .height(3.dp)
+                    .background(crimson)
+            )
+            Spacer(modifier = Modifier.height(3.dp))
+            Row(modifier = Modifier.fillMaxWidth()) {
+                Spacer(modifier = Modifier.weight(0.16f))
+                Box(
+                    modifier = Modifier
+                        .weight(0.64f)
+                        .height(3.dp)
+                        .background(charcoal)
+                )
+                Spacer(modifier = Modifier.weight(0.20f))
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+    }
+}
+
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

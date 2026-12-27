@@ -220,7 +220,8 @@ data class OrderLineItem(
     val unitPrice: Double = 0.0,
     val lineTotal: Double = 0.0,
     val costPrice: Double = 0.0,
-    val profitPercent: Double = 0.0
+    val profitPercent: Double = 0.0,
+    val gift: Boolean = false
 ) {
     @get:Exclude
     val costTotal: Double
@@ -237,7 +238,8 @@ data class ProductionLineItem(
     val producedQty: Double = 0.0,
     val deliveredQty: Double = 0.0,
     val unit: String = "pcs",
-    val unitPrice: Double = 0.0
+    val unitPrice: Double = 0.0,
+    val gift: Boolean = false
 ) {
     val readyToDeliverQty: Double get() = (producedQty - deliveredQty).coerceAtLeast(0.0)
     val remainingToProduceQty: Double get() = (targetQty - producedQty).coerceAtLeast(0.0)
@@ -273,7 +275,8 @@ data class DeliveryLineItem(
     val brandType: String = "",
     val qty: Double = 0.0,
     val unit: String = "pcs",
-    val unitPrice: Double = 0.0
+    val unitPrice: Double = 0.0,
+    val gift: Boolean = false
 )
 
 @Keep
@@ -376,6 +379,14 @@ data class CustomerOrder(
 
     val dueAmount: Double
         get() = (totalAmount - effectivePaidAmount).coerceAtLeast(0.0)
+
+    @get:Exclude
+    val hasGiftItem: Boolean
+        get() = effectiveItems.any { it.gift }
+
+    @get:Exclude
+    val giftItemsCount: Int
+        get() = effectiveItems.count { it.gift }
 
     @get:Exclude
     val deliveryDeadlineSummary: String
@@ -512,6 +523,10 @@ data class ProductionBatch(
     }
 
     @get:Exclude
+    val hasGiftItem: Boolean
+        get() = items.any { it.gift }
+
+    @get:Exclude
     val deliveryDeadlineSummary: String
         get() {
             val est = estimatedDeliveryDate.trim()
@@ -542,17 +557,35 @@ object ProductionPriceCalculator {
     ): ProducedPriceBreakdown {
         val safeQty = producedQty.coerceAtLeast(0.0)
         val producedValue = when {
-            items.isNotEmpty() && items.any { it.unitPrice > 0.0 } -> {
-                items.sumOf { (it.producedQty.coerceAtLeast(0.0) * it.unitPrice.coerceAtLeast(0.0)) }
+            items.isNotEmpty() && items.all { it.gift } -> 0.0
+            items.isNotEmpty() && items.any { !it.gift && it.unitPrice > 0.0 } -> {
+                items.filter { !it.gift }.sumOf { (it.producedQty.coerceAtLeast(0.0) * it.unitPrice.coerceAtLeast(0.0)) }
+            }
+            items.isNotEmpty() && batch.unitPrice > 0.0 -> {
+                items.filter { !it.gift }.sumOf { it.producedQty.coerceAtLeast(0.0) } * batch.unitPrice
             }
             batch.unitPrice > 0.0 -> {
                 safeQty * batch.unitPrice
             }
             batch.orderTotalAmount > 0.0 && batch.targetQty > 0.0 -> {
-                (safeQty / batch.targetQty) * batch.orderTotalAmount
+                val ratioBase = if (items.isNotEmpty()) {
+                    val billableTarget = items.filter { !it.gift }.sumOf { it.targetQty.coerceAtLeast(0.0) }
+                    val billableProduced = items.filter { !it.gift }.sumOf { it.producedQty.coerceAtLeast(0.0) }
+                    if (billableTarget > 0.0) (billableProduced / billableTarget) else 0.0
+                } else {
+                    safeQty / batch.targetQty
+                }
+                ratioBase * batch.orderTotalAmount
             }
             batch.codAmount > 0.0 && batch.targetQty > 0.0 -> {
-                (safeQty / batch.targetQty) * (batch.codAmount + batch.orderPaidAmount)
+                val ratioBase = if (items.isNotEmpty()) {
+                    val billableTarget = items.filter { !it.gift }.sumOf { it.targetQty.coerceAtLeast(0.0) }
+                    val billableProduced = items.filter { !it.gift }.sumOf { it.producedQty.coerceAtLeast(0.0) }
+                    if (billableTarget > 0.0) (billableProduced / billableTarget) else 0.0
+                } else {
+                    safeQty / batch.targetQty
+                }
+                ratioBase * (batch.codAmount + batch.orderPaidAmount)
             }
             else -> 0.0
         }.coerceAtLeast(0.0)
@@ -575,27 +608,40 @@ object ProductionPriceCalculator {
     ): ProducedPriceBreakdown {
         val safeQty = dispatchQty.coerceAtLeast(0.0)
         val dispatchValue = when {
-            dispatchItems.isNotEmpty() && dispatchItems.any { it.unitPrice > 0.0 } -> {
-                dispatchItems.sumOf { (it.qty.coerceAtLeast(0.0) * it.unitPrice.coerceAtLeast(0.0)) }
+            dispatchItems.isNotEmpty() && dispatchItems.all { it.gift } -> 0.0
+            dispatchItems.isNotEmpty() && dispatchItems.any { !it.gift && it.unitPrice > 0.0 } -> {
+                dispatchItems.filter { !it.gift }.sumOf { (it.qty.coerceAtLeast(0.0) * it.unitPrice.coerceAtLeast(0.0)) }
+            }
+            dispatchItems.isNotEmpty() && batch.unitPrice > 0.0 -> {
+                dispatchItems.filter { !it.gift }.sumOf { it.qty.coerceAtLeast(0.0) } * batch.unitPrice
             }
             batch.unitPrice > 0.0 -> {
                 safeQty * batch.unitPrice
             }
             batch.orderTotalAmount > 0.0 && batch.targetQty > 0.0 -> {
-                (safeQty / batch.targetQty) * batch.orderTotalAmount
+                val ratioBase = if (dispatchItems.isNotEmpty()) {
+                    val billableDispatch = dispatchItems.filter { !it.gift }.sumOf { it.qty.coerceAtLeast(0.0) }
+                    (billableDispatch / batch.targetQty)
+                } else {
+                    safeQty / batch.targetQty
+                }
+                ratioBase * batch.orderTotalAmount
             }
             batch.codAmount > 0.0 && batch.targetQty > 0.0 -> {
-                (safeQty / batch.targetQty) * (batch.codAmount + batch.orderPaidAmount)
+                val ratioBase = if (dispatchItems.isNotEmpty()) {
+                    val billableDispatch = dispatchItems.filter { !it.gift }.sumOf { it.qty.coerceAtLeast(0.0) }
+                    (billableDispatch / batch.targetQty)
+                } else {
+                    safeQty / batch.targetQty
+                }
+                ratioBase * (batch.codAmount + batch.orderPaidAmount)
             }
             else -> 0.0
         }.coerceAtLeast(0.0)
 
         val totalPaid = batch.orderPaidAmount.coerceAtLeast(0.0)
         val remainingAdvance = (totalPaid - alreadyDeliveredValue.coerceAtLeast(0.0)).coerceAtLeast(0.0)
-        var payableCod = (dispatchValue - remainingAdvance).coerceAtLeast(0.0)
-        if (orderRemainingDue != null) {
-            payableCod = payableCod.coerceAtMost(orderRemainingDue.coerceAtLeast(0.0))
-        }
+        val payableCod = (dispatchValue - remainingAdvance).coerceAtLeast(0.0)
         return ProducedPriceBreakdown(
             producedValue = dispatchValue,
             advancePaid = totalPaid,
@@ -672,6 +718,16 @@ data class DeliveryRecord(
     val hasRemainingDue: Boolean
         get() = effectiveDueAmount > 0.001
     @get:Exclude
+    val effectiveReceivableDue: Double
+        get() = when (paymentTermType) {
+            DeliveryPaymentTerm.PAID -> 0.0
+            DeliveryPaymentTerm.COD -> if (conditionEnabled && conditionReceived) 0.0 else codAmount.coerceAtLeast(0.0)
+            DeliveryPaymentTerm.DUE, DeliveryPaymentTerm.PARTIAL -> effectiveDueAmount.coerceAtLeast(0.0)
+        }
+    @get:Exclude
+    val hasAnyReceivableDue: Boolean
+        get() = effectiveReceivableDue > 0.009
+    @get:Exclude
     val isDeferredDueOrPartial: Boolean
         get() = paymentTermType == DeliveryPaymentTerm.DUE ||
             paymentTermType == DeliveryPaymentTerm.PARTIAL ||
@@ -682,6 +738,12 @@ data class DeliveryRecord(
             courierName.isNotBlank() ||
             courierBranch.isNotBlank() ||
             courierSlipNo.isNotBlank()
+    @get:Exclude
+    val hasGiftItem: Boolean
+        get() = items.any { it.gift }
+    @get:Exclude
+    val giftItemsCount: Int
+        get() = items.count { it.gift }
     val conditionCourierSummary: String
         get() = listOfNotNull(
             courierName.trim().takeIf { it.isNotBlank() },
@@ -696,6 +758,8 @@ data class DailySummary(
     val activeOrders: Int = 0,
     val readyOrders: Int = 0,
     val totalOrderValue: Double = 0.0,
+    val totalDeliverySalesValue: Double = 0.0,
+    val totalDeliveryDueValue: Double = 0.0,
     val totalPaidValue: Double = 0.0,
     val paidOrdersCount: Int = 0,
     val totalBatches: Int = 0,
@@ -1663,6 +1727,7 @@ data class CollectionMetricsSummary(
     val fullPaidOrdersCount: Int = 0,
     val partialPaidOrdersCount: Int = 0,
     val unpaidOrdersCount: Int = 0,
+    val dueDeliveriesCount: Int = 0,
     val recentCollections: List<CollectionActivityEntry> = emptyList()
 )
 
@@ -1670,36 +1735,65 @@ object DashboardCollectionCalculator {
     fun compute(
         allOrders: List<CustomerOrder>,
         selectedDateKey: String,
-        todayDateKey: String = DateKeyUtils.todayKey()
+        todayDateKey: String = DateKeyUtils.todayKey(),
+        allDeliveries: List<DeliveryRecord> = emptyList()
     ): CollectionMetricsSummary {
         val activeOrders = allOrders.filter { it.orderStatus != OrderStatus.CANCELLED }
+        val activeOrderIds = activeOrders.map { it.id }.toSet()
+        val cancelledOrderIds = allOrders
+            .filter { it.orderStatus == OrderStatus.CANCELLED }
+            .map { it.id }
+            .toSet()
+        val activeDeliveries = allDeliveries.filter { it.orderId !in cancelledOrderIds }
+        val ordersById = activeOrders.associateBy { it.id }
+
         val normalizedToday = DateKeyUtils.normalizeDateKey(todayDateKey) ?: todayDateKey
         val normalizedSelected = DateKeyUtils.normalizeDateKey(selectedDateKey) ?: selectedDateKey
         val monthPrefix = normalizedSelected.take(7)
 
-        val totalBilled = activeOrders.sumOf { it.totalAmount.coerceAtLeast(0.0) }
-        val totalCollected = activeOrders.sumOf { it.effectivePaidAmount }
-        val totalDue = (totalBilled - totalCollected).coerceAtLeast(0.0)
+        // Sell & Due count strictly after delivery (orders alone do not count as Sell or Due).
+        val totalBilled = activeDeliveries.sumOf { it.effectiveDeliveryAmount.coerceAtLeast(0.0) }
+        val totalDue = activeDeliveries.sumOf { it.effectiveReceivableDue }
+        val dueDeliveriesCount = activeDeliveries.count { it.hasAnyReceivableDue }
+
+        val orderCollected = activeOrders.sumOf { it.effectivePaidAmount }
+        val unlinkedDeliveries = activeDeliveries.filter { it.orderId.isBlank() || it.orderId !in activeOrderIds }
+        val unlinkedDelivCollected = unlinkedDeliveries.sumOf { it.effectivePaidAmount }
+        val linkedDelivExcessTotal = activeDeliveries
+            .filter { it.orderId.isNotBlank() && it.orderId in activeOrderIds }
+            .groupBy { it.orderId }
+            .entries
+            .sumOf { (orderId, delivs) ->
+                val delivPaid = delivs.sumOf { it.effectivePaidAmount }
+                val ordPaid = ordersById[orderId]?.effectivePaidAmount ?: 0.0
+                (delivPaid - ordPaid).coerceAtLeast(0.0)
+            }
+        val totalCollected = orderCollected + unlinkedDelivCollected + linkedDelivExcessTotal
+
         val collectionPct = if (totalBilled <= 0.0) {
             0
         } else {
             ((totalCollected / totalBilled) * 100.0).toInt().coerceIn(0, 100)
         }
 
-        val todayCollected = activeOrders.sumOf { it.collectedAmountOnDate(normalizedToday) }
-        val selectedDateCollected = activeOrders.sumOf { it.collectedAmountOnDate(normalizedSelected) }
+        val todayCollected = activeOrders.sumOf { it.collectedAmountOnDate(normalizedToday) } +
+            unlinkedDeliveries.sumOf { deliveryCollectedOnDate(it, normalizedToday) }
+        val selectedDateCollected = activeOrders.sumOf { it.collectedAmountOnDate(normalizedSelected) } +
+            unlinkedDeliveries.sumOf { deliveryCollectedOnDate(it, normalizedSelected) }
         val monthCollected = activeOrders.sumOf { order ->
             collectedAmountInMonth(order, monthPrefix)
+        } + unlinkedDeliveries.sumOf { deliv ->
+            deliveryCollectedInMonth(deliv, monthPrefix)
         }
 
-        val fullPaidCount = activeOrders.count {
-            it.paymentState == PaymentStatus.PAID && it.effectivePaidAmount > 0.009
+        val fullPaidCount = activeDeliveries.count {
+            !it.hasAnyReceivableDue && (it.effectiveDeliveryAmount > 0.009 || it.effectivePaidAmount > 0.009)
         }
-        val partialPaidCount = activeOrders.count {
-            it.paymentState == PaymentStatus.PARTIAL && it.effectivePaidAmount > 0.009
+        val partialPaidCount = activeDeliveries.count {
+            it.hasAnyReceivableDue && it.effectivePaidAmount > 0.009
         }
-        val unpaidCount = activeOrders.count {
-            it.effectivePaidAmount <= 0.009 && it.totalAmount > 0.009
+        val unpaidCount = activeDeliveries.count {
+            it.hasAnyReceivableDue && it.effectivePaidAmount <= 0.009
         }
 
         val entries = mutableListOf<CollectionActivityEntry>()
@@ -1755,6 +1849,58 @@ object DashboardCollectionCalculator {
                 }
             }
         }
+        unlinkedDeliveries.forEach { deliv ->
+            val effectivePaid = deliv.effectivePaidAmount
+            if (effectivePaid <= 0.009) return@forEach
+            if (deliv.paymentHistory.isEmpty()) {
+                val rawDate = deliv.lastPaidDate.ifBlank { deliv.dateKey }
+                val pDate = DateKeyUtils.normalizeDateKey(rawDate) ?: rawDate
+                entries.add(
+                    CollectionActivityEntry(
+                        orderId = "",
+                        customerName = deliv.customerName,
+                        paidDate = pDate,
+                        amount = effectivePaid,
+                        paymentMethod = deliv.lastPaymentMethod.ifBlank { "Cash" },
+                        collectedBy = deliv.lastCollectedBy.trim()
+                    )
+                )
+            } else {
+                var historySum = 0.0
+                deliv.paymentHistory.forEach { hist ->
+                    val amt = hist.amount.coerceAtLeast(0.0)
+                    if (amt > 0.009) {
+                        historySum += amt
+                        val pDate = DateKeyUtils.normalizeDateKey(hist.paidDate) ?: hist.paidDate
+                        entries.add(
+                            CollectionActivityEntry(
+                                orderId = "",
+                                customerName = deliv.customerName,
+                                paidDate = pDate,
+                                amount = amt,
+                                paymentMethod = hist.paymentMethod.ifBlank { "Cash" },
+                                collectedBy = hist.collectedBy.trim()
+                            )
+                        )
+                    }
+                }
+                val unrecordedDelta = (effectivePaid - historySum).coerceAtLeast(0.0)
+                if (unrecordedDelta > 0.009) {
+                    val rawDate = deliv.lastPaidDate.ifBlank { deliv.dateKey }
+                    val pDate = DateKeyUtils.normalizeDateKey(rawDate) ?: rawDate
+                    entries.add(
+                        CollectionActivityEntry(
+                            orderId = "",
+                            customerName = deliv.customerName,
+                            paidDate = pDate,
+                            amount = unrecordedDelta,
+                            paymentMethod = deliv.lastPaymentMethod.ifBlank { "Cash" },
+                            collectedBy = deliv.lastCollectedBy.trim()
+                        )
+                    )
+                }
+            }
+        }
         val recentCollections = entries
             .sortedWith(
                 compareByDescending<CollectionActivityEntry> { it.paidDate }
@@ -1774,8 +1920,55 @@ object DashboardCollectionCalculator {
             fullPaidOrdersCount = fullPaidCount,
             partialPaidOrdersCount = partialPaidCount,
             unpaidOrdersCount = unpaidCount,
+            dueDeliveriesCount = dueDeliveriesCount,
             recentCollections = recentCollections
         )
+    }
+
+    private fun deliveryCollectedOnDate(delivery: DeliveryRecord, targetDateKey: String): Double {
+        val normalizedTarget = DateKeyUtils.normalizeDateKey(targetDateKey) ?: targetDateKey
+        val effectivePaid = delivery.effectivePaidAmount
+        if (effectivePaid <= 0.0) return 0.0
+        if (delivery.paymentHistory.isEmpty()) {
+            val rawDate = delivery.lastPaidDate.ifBlank { delivery.dateKey }
+            val pDate = DateKeyUtils.normalizeDateKey(rawDate) ?: rawDate
+            return if (pDate == normalizedTarget) effectivePaid else 0.0
+        }
+        val historyMatched = delivery.paymentHistory
+            .filter {
+                val pDate = DateKeyUtils.normalizeDateKey(it.paidDate) ?: it.paidDate
+                pDate == normalizedTarget
+            }
+            .sumOf { it.amount.coerceAtLeast(0.0) }
+        val historyTotal = delivery.paymentHistory.sumOf { it.amount.coerceAtLeast(0.0) }
+        val unrecordedDelta = (effectivePaid - historyTotal).coerceAtLeast(0.0)
+        val rawDate = delivery.lastPaidDate.ifBlank { delivery.dateKey }
+        val fallbackDate = DateKeyUtils.normalizeDateKey(rawDate) ?: rawDate
+        val deltaForDate = if (unrecordedDelta > 0.009 && fallbackDate == normalizedTarget) unrecordedDelta else 0.0
+        return (historyMatched + deltaForDate).coerceAtMost(effectivePaid)
+    }
+
+    private fun deliveryCollectedInMonth(delivery: DeliveryRecord, yearMonthPrefix: String): Double {
+        if (yearMonthPrefix.length < 7) return 0.0
+        val effectivePaid = delivery.effectivePaidAmount
+        if (effectivePaid <= 0.0) return 0.0
+        if (delivery.paymentHistory.isEmpty()) {
+            val rawDate = delivery.lastPaidDate.ifBlank { delivery.dateKey }
+            val pDate = DateKeyUtils.normalizeDateKey(rawDate) ?: rawDate
+            return if (pDate.startsWith(yearMonthPrefix)) effectivePaid else 0.0
+        }
+        val historyMatched = delivery.paymentHistory
+            .filter {
+                val pDate = DateKeyUtils.normalizeDateKey(it.paidDate) ?: it.paidDate
+                pDate.startsWith(yearMonthPrefix)
+            }
+            .sumOf { it.amount.coerceAtLeast(0.0) }
+        val historyTotal = delivery.paymentHistory.sumOf { it.amount.coerceAtLeast(0.0) }
+        val unrecordedDelta = (effectivePaid - historyTotal).coerceAtLeast(0.0)
+        val rawDate = delivery.lastPaidDate.ifBlank { delivery.dateKey }
+        val fallbackDate = DateKeyUtils.normalizeDateKey(rawDate) ?: rawDate
+        val deltaForMonth = if (unrecordedDelta > 0.009 && fallbackDate.startsWith(yearMonthPrefix)) unrecordedDelta else 0.0
+        return (historyMatched + deltaForMonth).coerceAtMost(effectivePaid)
     }
 
     private fun collectedAmountInMonth(order: CustomerOrder, yearMonthPrefix: String): Double {
@@ -2083,7 +2276,7 @@ object OrderProfitResolver {
         }
 
         val lineSum = items.sumOf {
-            if (it.lineTotal > 0.0) it.lineTotal else (it.quantity.coerceAtLeast(0.0) * it.unitPrice.coerceAtLeast(0.0))
+            if (it.gift) 0.0 else if (it.lineTotal > 0.0) it.lineTotal else (it.quantity.coerceAtLeast(0.0) * it.unitPrice.coerceAtLeast(0.0))
         }
         val anyLineHasCost = items.any { it.costPrice > 0.0 }
         val legacyOrderLevelCost = if (!anyLineHasCost && order.totalCostAmount > 0.0) {
@@ -2094,20 +2287,28 @@ object OrderProfitResolver {
         val orderPct = order.profitPercent.coerceIn(0.0, 100.0)
         val custPct = index.resolveCustomerProfitPercent(order.customerId, order.customerName, order.customerPhone)
         val globalPct = index.globalDefaultPercent
+        val nonGiftCount = items.count { !it.gift }.coerceAtLeast(1)
 
         val resolvedLines = items.map { line ->
-            val rawLineAmt = if (line.lineTotal > 0.0) {
+            val rawLineAmt = if (line.gift) {
+                0.0
+            } else if (line.lineTotal > 0.0) {
                 line.lineTotal.coerceAtLeast(0.0)
             } else {
                 (line.quantity.coerceAtLeast(0.0) * line.unitPrice.coerceAtLeast(0.0)).coerceAtLeast(0.0)
             }
-            val ratio = if (lineSum > 0.0) {
-                (rawLineAmt / lineSum).coerceIn(0.0, 1.0)
+            val revRatio = when {
+                line.gift -> 0.0
+                lineSum > 0.0 -> (rawLineAmt / lineSum).coerceIn(0.0, 1.0)
+                else -> 1.0 / nonGiftCount
+            }
+            val costRatio = if (lineSum > 0.0) {
+                if (line.gift) 0.0 else (rawLineAmt / lineSum).coerceIn(0.0, 1.0)
             } else {
                 1.0 / items.size.coerceAtLeast(1)
             }
-            val lineRev = if (orderRev > 0.0) orderRev * ratio else rawLineAmt
-            val legacyCostShare = legacyOrderLevelCost * ratio
+            val lineRev = if (line.gift) 0.0 else if (orderRev > 0.0) orderRev * revRatio else rawLineAmt
+            val legacyCostShare = legacyOrderLevelCost * costRatio
             val catalogPct = index.resolveCatalogItemProfitPercent(
                 customerName = order.customerName,
                 customerPhone = order.customerPhone,
@@ -2178,6 +2379,27 @@ object OrderProfitResolver {
         catalogProfitPercent: Double,
         globalProfitPercent: Double
     ): LineProfitResolution {
+        if (line.gift) {
+            val giftCost = if (line.costPrice > 0.0) {
+                line.costTotal.coerceAtLeast(0.0)
+            } else {
+                legacyOrderCostShare.coerceAtLeast(0.0)
+            }
+            val source = when {
+                line.costPrice > 0.0 -> ProfitSource.LINE_COST
+                legacyOrderCostShare > 0.0 -> ProfitSource.ORDER_COST
+                else -> ProfitSource.NONE
+            }
+            return LineProfitResolution(
+                revenueExclTax = 0.0,
+                explicitCostAmount = giftCost,
+                impliedCostAmount = 0.0,
+                effectiveCostAmount = giftCost,
+                grossProfitAmount = -giftCost,
+                appliedProfitPercent = 0.0,
+                source = source
+            )
+        }
         val cleanLinePct = line.profitPercent.coerceIn(0.0, 100.0)
         if (cleanLinePct > 0.0) {
             val gross = lineRev * (cleanLinePct / 100.0)

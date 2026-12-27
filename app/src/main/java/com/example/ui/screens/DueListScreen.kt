@@ -112,25 +112,54 @@ fun DueListScreen(
     val activeOrders = remember(dashboard.allOrders) {
         dashboard.allOrders.filter { it.orderStatus != OrderStatus.CANCELLED }
     }
-
-    val allDueOrders = remember(activeOrders) {
-        activeOrders.filter { it.paymentState != PaymentStatus.PAID && it.dueAmount > 0.009 }
+    val cancelledOrderIds = remember(dashboard.allOrders) {
+        dashboard.allOrders.filter { it.orderStatus == OrderStatus.CANCELLED }.map { it.id }.toSet()
     }
-    val unpaidOrders = remember(allDueOrders) {
-        allDueOrders.filter { it.paymentState == PaymentStatus.UNPAID }
-    }
-    val partialOrders = remember(allDueOrders) {
-        allDueOrders.filter { it.paymentState == PaymentStatus.PARTIAL }
-    }
-    val settledOrders = remember(activeOrders) {
-        activeOrders.filter { it.paymentState == PaymentStatus.PAID || it.dueAmount <= 0.009 }
+    val activeDeliveries = remember(dashboard.allDeliveries, cancelledOrderIds) {
+        dashboard.allDeliveries.filter { it.orderId !in cancelledOrderIds }
     }
 
-    val totalBilledAmount = remember(activeOrders) { activeOrders.sumOf { it.totalAmount } }
-    val totalDueAmount = remember(allDueOrders) { allDueOrders.sumOf { it.dueAmount } }
-    val unpaidTotalDue = remember(unpaidOrders) { unpaidOrders.sumOf { it.dueAmount } }
-    val partialTotalDue = remember(partialOrders) { partialOrders.sumOf { it.dueAmount } }
-    val totalCollected = remember(activeOrders) { activeOrders.sumOf { it.effectivePaidAmount } }
+    val allDueDeliveries = remember(activeDeliveries) {
+        activeDeliveries.filter { it.hasAnyReceivableDue }
+    }
+    val unpaidDeliveries = remember(allDueDeliveries) {
+        allDueDeliveries.filter { it.effectivePaidAmount <= 0.009 }
+    }
+    val partialDeliveries = remember(allDueDeliveries) {
+        allDueDeliveries.filter { it.effectivePaidAmount > 0.009 }
+    }
+    val settledDeliveries = remember(activeDeliveries) {
+        activeDeliveries.filter { !it.hasAnyReceivableDue }
+    }
+
+    val deliveredOrderIds = remember(activeDeliveries) {
+        activeDeliveries.mapNotNull { it.orderId.takeIf { id -> id.isNotBlank() } }.toSet()
+    }
+    val undeliveredOrdersCount = remember(activeOrders, deliveredOrderIds) {
+        activeOrders.count { it.id !in deliveredOrderIds }
+    }
+
+    val collectionMetrics = remember(dashboard.allOrders, dashboard.allDeliveries, dashboard.selectedDateKey) {
+        com.example.data.model.DashboardCollectionCalculator.compute(
+            allOrders = dashboard.allOrders,
+            selectedDateKey = dashboard.selectedDateKey,
+            allDeliveries = dashboard.allDeliveries
+        )
+    }
+
+    val totalBilledAmount = remember(activeDeliveries) {
+        activeDeliveries.sumOf { it.effectiveDeliveryAmount.coerceAtLeast(0.0) }
+    }
+    val totalDueAmount = remember(allDueDeliveries) {
+        allDueDeliveries.sumOf { it.effectiveReceivableDue }
+    }
+    val unpaidTotalDue = remember(unpaidDeliveries) {
+        unpaidDeliveries.sumOf { it.effectiveReceivableDue }
+    }
+    val partialTotalDue = remember(partialDeliveries) {
+        partialDeliveries.sumOf { it.effectiveReceivableDue }
+    }
+    val totalCollected = collectionMetrics.totalCollected
     val companyCourierCharge = remember(dashboard.allDeliveries) {
         dashboard.allDeliveries.sumOf { it.companyCourierCharge }
     }
@@ -138,38 +167,32 @@ fun DueListScreen(
         dashboard.allDeliveries.sumOf { it.customerCourierCharge }
     }
     val netAccountBalance = totalCollected - companyCourierCharge
-    val collectedSelectedDate = remember(activeOrders, dashboard.selectedDateKey, dashboard.showAllDates) {
-        if (dashboard.showAllDates) {
-            activeOrders.sumOf { it.effectivePaidAmount }
-        } else {
-            activeOrders.sumOf { it.collectedAmountOnDate(dashboard.selectedDateKey) }
-        }
+    val collectedSelectedDate = if (dashboard.showAllDates) {
+        collectionMetrics.totalCollected
+    } else {
+        collectionMetrics.selectedDateCollected
     }
 
-    val baseList = when (selectedFilter) {
-        DueListFilter.ALL_DUE -> allDueOrders
-        DueListFilter.UNPAID_ONLY -> unpaidOrders
-        DueListFilter.PARTIAL_ONLY -> partialOrders
-        DueListFilter.SETTLED -> settledOrders
+    val baseDeliveries = when (selectedFilter) {
+        DueListFilter.ALL_DUE -> allDueDeliveries
+        DueListFilter.UNPAID_ONLY -> unpaidDeliveries
+        DueListFilter.PARTIAL_ONLY -> partialDeliveries
+        DueListFilter.SETTLED -> settledDeliveries
     }
 
-    val filteredList = remember(baseList, searchQuery, selectedFilter) {
+    val dueDeliveries = remember(baseDeliveries, searchQuery, selectedFilter) {
         val q = searchQuery.trim().lowercase()
         val matching = if (q.isEmpty()) {
-            baseList
+            baseDeliveries
         } else {
-            baseList.filter { order ->
-                order.customerName.lowercase().contains(q) ||
-                    order.customerPhone.lowercase().contains(q) ||
-                    order.itemName.lowercase().contains(q) ||
-                    order.lastPaymentMethod.lowercase().contains(q) ||
-                    order.lastCollectedBy.lowercase().contains(q) ||
-                    (order.urgentDelivery && "urgent".contains(q)) ||
-                    order.items.any {
-                        it.itemName.lowercase().contains(q) ||
-                            it.brandType.lowercase().contains(q)
-                    } ||
-                    order.paymentHistory.any {
+            baseDeliveries.filter { d ->
+                d.customerName.lowercase().contains(q) ||
+                    d.customerPhone.lowercase().contains(q) ||
+                    d.itemsSummary.lowercase().contains(q) ||
+                    d.lastPaymentMethod.lowercase().contains(q) ||
+                    d.companyChallanNo.lowercase().contains(q) ||
+                    d.courierName.lowercase().contains(q) ||
+                    d.paymentHistory.any {
                         it.paymentMethod.lowercase().contains(q) ||
                             it.collectedBy.lowercase().contains(q)
                     }
@@ -178,30 +201,12 @@ fun DueListScreen(
         if (selectedFilter == DueListFilter.SETTLED) {
             matching.sortedByDescending { it.lastPaidDate.ifBlank { it.dateKey } }
         } else {
-            matching.sortedByDescending { it.dueAmount }
+            matching.sortedByDescending { it.effectiveReceivableDue }
         }
     }
 
-    val dueDeliveries = remember(dashboard.allDeliveries, searchQuery, selectedFilter) {
-        val q = searchQuery.trim().lowercase()
-        dashboard.allDeliveries.filter { d ->
-            val termMatch = when (selectedFilter) {
-                DueListFilter.ALL_DUE -> d.hasRemainingDue
-                DueListFilter.UNPAID_ONLY -> d.paymentTermType == DeliveryPaymentTerm.DUE && d.hasRemainingDue
-                DueListFilter.PARTIAL_ONLY -> d.paymentTermType == DeliveryPaymentTerm.PARTIAL && d.hasRemainingDue
-                DueListFilter.SETTLED -> d.paymentTermType == DeliveryPaymentTerm.PAID || d.paymentHistory.isNotEmpty()
-            }
-            val queryMatch = q.isEmpty() ||
-                d.customerName.lowercase().contains(q) ||
-                d.customerPhone.lowercase().contains(q) ||
-                d.itemsSummary.lowercase().contains(q) ||
-                d.lastPaymentMethod.lowercase().contains(q) ||
-                d.companyChallanNo.lowercase().contains(q)
-            termMatch && queryMatch
-        }
-    }
-    val totalDeliveryDue = remember(dashboard.allDeliveries) {
-        dashboard.allDeliveries.filter { it.hasRemainingDue }.sumOf { it.effectiveDueAmount }
+    val orderAdvanceLookup = remember(activeOrders) {
+        activeOrders.associateBy { it.id }
     }
 
     Column(
@@ -232,12 +237,7 @@ fun DueListScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = buildString {
-                            append("${allDueOrders.size} due order(s) • ${DateKeyUtils.formatCurrency(totalDueAmount)}")
-                            if (totalDeliveryDue > 0.009) {
-                                append(" + Deliv Due ${DateKeyUtils.formatCurrency(totalDeliveryDue)}")
-                            }
-                        },
+                        text = "${allDueDeliveries.size} due delivery(s) • ${DateKeyUtils.formatCurrency(totalDueAmount)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = PrestigeGold,
                         maxLines = 1,
@@ -268,7 +268,7 @@ fun DueListScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     DueSummaryColumn(
-                        label = "Remaining Due",
+                        label = "Delivery Due",
                         value = DateKeyUtils.formatCurrency(totalDueAmount),
                         color = if (totalDueAmount > 0.009) PrestigeGold else NeonEmerald
                     )
@@ -298,7 +298,7 @@ fun DueListScreen(
                         " • Cust.Courier ${DateKeyUtils.formatCurrency(customerCourierCharge)}"
                     } else ""
                     Text(
-                        text = "Billed ${DateKeyUtils.formatCurrency(totalBilledAmount)} • Unpaid ${DateKeyUtils.formatCurrency(unpaidTotalDue)} • Partial ${DateKeyUtils.formatCurrency(partialTotalDue)}$custCourierNote",
+                        text = "Deliv Sell ${DateKeyUtils.formatCurrency(totalBilledAmount)} • Unpaid ${DateKeyUtils.formatCurrency(unpaidTotalDue)} • Partial ${DateKeyUtils.formatCurrency(partialTotalDue)}$custCourierNote",
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = JetBrainsMonoFamily,
                         color = TextNebulaMuted,
@@ -317,6 +317,13 @@ fun DueListScreen(
                         )
                     }
                 }
+                if (undeliveredOrdersCount > 0) {
+                    Text(
+                        text = "$undeliveredOrdersCount undelivered order(s) excluded — due counts only after delivery",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = NeonCyan
+                    )
+                }
             }
         }
 
@@ -326,7 +333,7 @@ fun DueListScreen(
             onValueChange = { searchQuery = it },
             placeholder = {
                 Text(
-                    text = "Search customer, phone, item, method, collector...",
+                    text = "Search customer, phone, item, method, challan...",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextNebulaMuted,
                     maxLines = 1,
@@ -379,10 +386,10 @@ fun DueListScreen(
         ) {
             DueListFilter.entries.forEach { filter ->
                 val count = when (filter) {
-                    DueListFilter.ALL_DUE -> allDueOrders.size
-                    DueListFilter.UNPAID_ONLY -> unpaidOrders.size
-                    DueListFilter.PARTIAL_ONLY -> partialOrders.size
-                    DueListFilter.SETTLED -> settledOrders.size
+                    DueListFilter.ALL_DUE -> allDueDeliveries.size
+                    DueListFilter.UNPAID_ONLY -> unpaidDeliveries.size
+                    DueListFilter.PARTIAL_ONLY -> partialDeliveries.size
+                    DueListFilter.SETTLED -> settledDeliveries.size
                 }
                 val selected = selectedFilter == filter
                 FilterChip(
@@ -406,7 +413,7 @@ fun DueListScreen(
             }
         }
 
-        if (filteredList.isEmpty() && dueDeliveries.isEmpty()) {
+        if (dueDeliveries.isEmpty()) {
             GlassNeonCard(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -433,18 +440,18 @@ fun DueListScreen(
                     )
                     Text(
                         text = if (selectedFilter == DueListFilter.SETTLED) {
-                            "No Paid Orders Found"
+                            "No Settled Deliveries Found"
                         } else {
-                            "All Dues Settled!"
+                            "All Delivery Dues Settled!"
                         },
                         style = MaterialTheme.typography.titleMedium,
                         color = TextIcePrimary
                     )
                     Text(
                         text = if (selectedFilter == DueListFilter.SETTLED) {
-                            "Orders paid in full will appear here with payment dates and methods."
+                            "Deliveries paid in full will appear here with payment dates and channels."
                         } else {
-                            "No unpaid or partial due orders match the current filter."
+                            "No due or pending COD deliveries match the current filter. Undelivered orders do not count as due."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = TextNebulaMuted
@@ -457,37 +464,17 @@ fun DueListScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 104.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(filteredList, key = { "due_${it.id}" }) { order ->
-                    val businessType = customerBusinessMap[order.customerName.trim().lowercase()].orEmpty()
-                    DueOrderCard(
-                        order = order,
+                items(dueDeliveries, key = { "due_deliv_${it.id}" }) { delivery ->
+                    val linkedOrder = delivery.orderId.takeIf { it.isNotBlank() }?.let { orderAdvanceLookup[it] }
+                    val businessType = customerBusinessMap[delivery.customerName.trim().lowercase()].orEmpty()
+                    DueDeliveryCard(
+                        delivery = delivery,
                         businessType = businessType,
-                        onCollectPayment = { onCollectPayment(order) },
-                        onEditOrder = { onEditOrder(order) }
+                        linkedOrder = linkedOrder,
+                        onCollectPayment = { onCollectDeliveryPayment(delivery) },
+                        onEditDelivery = { onEditDelivery(delivery) },
+                        onEditOrder = { linkedOrder?.let(onEditOrder) }
                     )
-                }
-
-                if (dueDeliveries.isNotEmpty()) {
-                    item(key = "due_deliveries_header") {
-                        Text(
-                            text = if (selectedFilter == DueListFilter.SETTLED) {
-                                "Paid Delivery Payments (${dueDeliveries.size})"
-                            } else {
-                                "Delivery Due Receivables (${dueDeliveries.size})"
-                            },
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = PrestigeGold,
-                            modifier = Modifier.padding(top = 6.dp)
-                        )
-                    }
-                    items(dueDeliveries, key = { "due_deliv_${it.id}" }) { delivery ->
-                        DueDeliveryCard(
-                            delivery = delivery,
-                            onCollectPayment = { onCollectDeliveryPayment(delivery) },
-                            onEditDelivery = { onEditDelivery(delivery) }
-                        )
-                    }
                 }
             }
         }
@@ -497,14 +484,18 @@ fun DueListScreen(
 @Composable
 private fun DueDeliveryCard(
     delivery: DeliveryRecord,
+    businessType: String = "",
+    linkedOrder: CustomerOrder? = null,
     onCollectPayment: () -> Unit,
-    onEditDelivery: () -> Unit
+    onEditDelivery: () -> Unit,
+    onEditOrder: () -> Unit = {}
 ) {
-    val hasDue = delivery.hasRemainingDue
+    val receivableDue = delivery.effectiveReceivableDue
+    val hasDue = delivery.hasAnyReceivableDue
     val term = delivery.paymentTermType
     val accent = when {
         !hasDue -> NeonEmerald
-        term == DeliveryPaymentTerm.DUE -> NeonRose
+        term == DeliveryPaymentTerm.DUE || (term == DeliveryPaymentTerm.COD && delivery.effectivePaidAmount <= 0.009) -> NeonRose
         else -> PrestigeGold
     }
     GlassNeonCard(
@@ -523,13 +514,33 @@ private fun DueDeliveryCard(
                 verticalAlignment = Alignment.Top
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = delivery.customerName,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = TextIcePrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = delivery.customerName,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextIcePrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (businessType.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = CyberPurple.copy(alpha = 0.2f),
+                                border = BorderStroke(0.8.dp, CyberPurple.copy(alpha = 0.5f))
+                            ) {
+                                Text(
+                                    text = businessType,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = CyberPurple,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
                     Text(
                         text = "Dispatch #${delivery.dispatchNumber} • ${delivery.dateKey} • ${delivery.itemsSummary}",
                         style = MaterialTheme.typography.bodySmall,
@@ -537,14 +548,21 @@ private fun DueDeliveryCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (delivery.customerPhone.isNotBlank()) {
+                        Text(
+                            text = delivery.customerPhone,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NeonCyan
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = if (hasDue) {
-                            "Due ${DateKeyUtils.formatCurrency(delivery.effectiveDueAmount)}"
-                        } else {
-                            "Paid ${DateKeyUtils.formatCurrency(delivery.effectivePaidAmount)}"
+                        text = when {
+                            hasDue && term == DeliveryPaymentTerm.COD -> "COD Due ${DateKeyUtils.formatCurrency(receivableDue)}"
+                            hasDue -> "Due ${DateKeyUtils.formatCurrency(receivableDue)}"
+                            else -> "Paid ${DateKeyUtils.formatCurrency(delivery.effectivePaidAmount)}"
                         },
                         style = MaterialTheme.typography.titleSmall,
                         fontFamily = JetBrainsMonoFamily,
@@ -552,22 +570,68 @@ private fun DueDeliveryCard(
                         color = accent
                     )
                     Text(
-                        text = "Bill ${DateKeyUtils.formatCurrency(delivery.effectiveDeliveryAmount)}",
+                        text = "Sell ${DateKeyUtils.formatCurrency(delivery.effectiveDeliveryAmount)}",
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = JetBrainsMonoFamily,
                         color = TextNebulaMuted
                     )
+                    if (linkedOrder != null && linkedOrder.effectivePaidAmount > 0.009) {
+                        Text(
+                            text = "Ord Adv ${DateKeyUtils.formatCurrency(linkedOrder.effectivePaidAmount)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFamily,
+                            color = NeonEmerald
+                        )
+                    }
                 }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 StatusBadge(term.shortLabel, accent.copy(alpha = 0.2f), accent)
+                if (delivery.conditionEnabled) {
+                    StatusBadge(
+                        if (delivery.conditionReceived) "Cond Received" else "Cond Pending",
+                        if (delivery.conditionReceived) NeonEmerald.copy(alpha = 0.2f) else PrestigeGold.copy(alpha = 0.2f),
+                        if (delivery.conditionReceived) NeonEmerald else PrestigeGold
+                    )
+                }
                 if (delivery.lastPaymentMethod.isNotBlank()) {
                     StatusBadge(
                         "${delivery.lastPaymentMethod} (${PaymentChannels.channelGroup(delivery.lastPaymentMethod)})",
                         CyberPurple.copy(alpha = 0.2f),
                         NeonCyan
                     )
+                }
+            }
+
+            if (delivery.paymentHistory.isNotEmpty() || delivery.lastPaidDate.isNotBlank()) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = GlassNavySurface.copy(alpha = 0.65f),
+                    border = BorderStroke(0.8.dp, NeonEmerald.copy(0.3f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        if (delivery.lastPaidDate.isNotBlank()) {
+                            val bySuffix = if (delivery.lastCollectedBy.isNotBlank()) " • by ${delivery.lastCollectedBy}" else ""
+                            Text(
+                                text = "Last Paid: ${DateKeyUtils.formatDisplay(delivery.lastPaidDate)} via ${delivery.lastPaymentMethod.ifBlank { "Cash" }}$bySuffix",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NeonEmerald
+                            )
+                        }
+                        delivery.paymentHistory.asReversed().take(3).forEach { entry ->
+                            val bySuffix = if (entry.collectedBy.isNotBlank()) " • by ${entry.collectedBy}" else ""
+                            Text(
+                                text = "• ${entry.paidDate}: ${DateKeyUtils.formatCurrency(entry.amount)} (${entry.paymentMethod})$bySuffix",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextNebulaMuted
+                            )
+                        }
+                    }
                 }
             }
 
@@ -590,6 +654,15 @@ private fun DueDeliveryCard(
                     Spacer(modifier = Modifier.width(5.dp))
                     Text("Delivery", color = NeonCyan)
                 }
+                if (linkedOrder != null) {
+                    OutlinedButton(
+                        onClick = onEditOrder,
+                        border = BorderStroke(1.dp, CyberPurple.copy(0.45f)),
+                        modifier = Modifier.weight(0.8f)
+                    ) {
+                        Text("Order", color = CyberPurple)
+                    }
+                }
                 if (hasDue) {
                     FuturisticGradientButton(
                         text = "Collect Due",
@@ -598,7 +671,7 @@ private fun DueDeliveryCard(
                         contentColor = DeepNavyBg,
                         onClick = onCollectPayment,
                         modifier = Modifier
-                            .weight(1.4f)
+                            .weight(1.3f)
                             .testTag("due_screen_collect_deliv_${delivery.id}")
                     )
                 }

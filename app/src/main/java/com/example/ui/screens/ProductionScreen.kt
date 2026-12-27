@@ -970,15 +970,36 @@ private fun ProductionBatchCard(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = "${idx + 1}. ${line.itemName}$metaSuffix",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = TextIcePrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "${idx + 1}. ${line.itemName}$metaSuffix",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = TextIcePrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (line.gift) {
+                                            Surface(
+                                                shape = MaterialTheme.shapes.extraSmall,
+                                                color = PrestigeGold.copy(alpha = 0.2f),
+                                                border = BorderStroke(0.8.dp, PrestigeGold.copy(alpha = 0.65f))
+                                            ) {
+                                                Text(
+                                                    text = "GIFT (৳0)",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = PrestigeGold,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = if (line.orderRemainingDueQty > 0.0) {

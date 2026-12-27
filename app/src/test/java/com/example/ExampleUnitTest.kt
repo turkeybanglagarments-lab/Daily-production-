@@ -1,5 +1,8 @@
 package com.example
 
+import com.example.data.backup.BackupDocRecord
+import com.example.data.backup.BackupSnapshotCodec
+import com.example.data.backup.DailyOpsBackupSnapshot
 import com.example.data.model.BankMobileChannelType
 import com.example.data.model.BankMobileStatementCalculator
 import com.example.data.model.CourierChargePayer
@@ -14,6 +17,7 @@ import com.example.data.model.DailyProductionLog
 import com.example.data.model.DailyProductionPoolCalculator
 import com.example.data.model.DashboardCollectionCalculator
 import com.example.data.model.DashboardProfitCalculator
+import com.example.data.model.DeliveryLineItem
 import com.example.data.model.DeliveryMedia
 import com.example.data.model.DeliveryRecord
 import com.example.data.model.DeliveryStatus
@@ -29,6 +33,7 @@ import com.example.data.model.PaymentEntry
 import com.example.data.model.PaymentStatus
 import com.example.data.model.ProductionBatch
 import com.example.data.model.ProductionLineItem
+import com.example.data.model.ProductionPriceCalculator
 import com.example.data.model.DeliveryPaymentTerm
 import com.example.data.model.PaymentChannels
 import com.example.data.model.ProfitSettings
@@ -50,6 +55,7 @@ import com.example.reports.ReportDataBuilder
 import com.example.reports.ReportMode
 import com.example.ui.components.ErpEnterpriseMetrics
 import com.example.ui.viewmodel.DailyOpsDashboardUi
+import com.google.firebase.Timestamp
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -306,15 +312,53 @@ class ExampleUnitTest {
       )
     )
 
+    val deliveries = listOf(
+      DeliveryRecord(
+        id = "d1",
+        dateKey = "2026-12-20",
+        orderId = "o1",
+        customerName = "Rahim Traders",
+        deliveryAmount = 5000.0,
+        paymentTerm = DeliveryPaymentTerm.PARTIAL.name,
+        paidAmount = 3000.0,
+        dueAmount = 2000.0,
+        status = DeliveryStatus.DELIVERED.name
+      ),
+      DeliveryRecord(
+        id = "d2",
+        dateKey = "2026-12-24",
+        orderId = "o2",
+        customerName = "Karim Enterprise",
+        deliveryAmount = 2000.0,
+        paymentTerm = DeliveryPaymentTerm.PAID.name,
+        paidAmount = 2000.0,
+        dueAmount = 0.0,
+        status = DeliveryStatus.DELIVERED.name
+      ),
+      DeliveryRecord(
+        id = "d3",
+        dateKey = "2026-11-15",
+        orderId = "o3",
+        customerName = "Older Month Client",
+        deliveryAmount = 1500.0,
+        paymentTerm = DeliveryPaymentTerm.PAID.name,
+        paidAmount = 1500.0,
+        dueAmount = 0.0,
+        status = DeliveryStatus.DELIVERED.name
+      )
+    )
+
     val result = DashboardCollectionCalculator.compute(
       allOrders = orders,
       selectedDateKey = "2026-12-20",
-      todayDateKey = "2026-12-24"
+      todayDateKey = "2026-12-24",
+      allDeliveries = deliveries
     )
 
     assertEquals(8500.0, result.totalBilled, 0.001)
     assertEquals(6500.0, result.totalCollected, 0.001)
     assertEquals(2000.0, result.totalDue, 0.001)
+    assertEquals(1, result.dueDeliveriesCount)
     assertEquals(4000.0, result.todayCollected, 0.001)
     assertEquals(1000.0, result.selectedDateCollected, 0.001)
     assertEquals(5000.0, result.monthCollected, 0.001)
@@ -1653,5 +1697,378 @@ class ExampleUnitTest {
     assertTrue(stmt.methodBreakdowns.any { it.methodName == "bKash" && it.creditTotal == 7_000.0 })
     assertTrue(stmt.methodBreakdowns.any { it.methodName == "Bank Transfer" && it.creditTotal == 15_000.0 })
     assertTrue(stmt.methodBreakdowns.any { it.methodName == "Nagad" && it.debitTotal == 2_000.0 })
+  }
+
+  @Test
+  fun giftLineItems_billZero_ignorePercentages_and_trackGiftCost() {
+    val mixedOrder = CustomerOrder(
+      id = "ord_gift_mix",
+      dateKey = "2026-12-27",
+      customerName = "Rahim Traders",
+      customerPhone = "01711000111",
+      subtotalAmount = 1_000.0,
+      totalAmount = 1_000.0,
+      profitPercent = 20.0,
+      items = listOf(
+        OrderLineItem(
+          itemName = "Paper Cup",
+          quantity = 10.0,
+          unit = "pcs",
+          unitPrice = 100.0,
+          lineTotal = 1_000.0,
+          profitPercent = 15.0,
+          gift = false
+        ),
+        OrderLineItem(
+          itemName = "Wooden Spoon",
+          quantity = 5.0,
+          unit = "pcs",
+          unitPrice = 0.0,
+          lineTotal = 0.0,
+          costPrice = 20.0,
+          profitPercent = 25.0,
+          gift = true
+        )
+      )
+    )
+    val index = OrderProfitResolver.LookupIndex(
+      profitSettings = ProfitSettings(defaultSellProfitPercent = 10.0)
+    )
+    val mixedRes = OrderProfitResolver.resolveOrderWithIndex(mixedOrder, index)
+
+    assertEquals(2, mixedRes.lines.size)
+    // Paid item keeps full revenue and 15% profit
+    assertEquals(1_000.0, mixedRes.lines[0].revenueExclTax, 0.001)
+    assertEquals(150.0, mixedRes.lines[0].grossProfitAmount, 0.001)
+    assertEquals(ProfitSource.LINE_PERCENT, mixedRes.lines[0].source)
+
+    // Gift item has 0 revenue, ignores all percentages, and deducts its cost
+    assertEquals(0.0, mixedRes.lines[1].revenueExclTax, 0.001)
+    assertEquals(100.0, mixedRes.lines[1].explicitCostAmount, 0.001)
+    assertEquals(-100.0, mixedRes.lines[1].grossProfitAmount, 0.001)
+    assertEquals(ProfitSource.LINE_COST, mixedRes.lines[1].source)
+
+    assertEquals(50.0, mixedRes.grossProfitAmount, 0.001)
+    assertEquals(150.0, mixedRes.percentBasedGrossProfit, 0.001)
+    assertTrue(mixedOrder.hasGiftItem)
+    assertEquals(1, mixedOrder.giftItemsCount)
+
+    // Pure 100% gift order with internal cost
+    val pureGiftOrder = CustomerOrder(
+      id = "ord_pure_gift",
+      dateKey = "2026-12-27",
+      customerName = "Alpha Cafe",
+      subtotalAmount = 0.0,
+      totalAmount = 0.0,
+      items = listOf(
+        OrderLineItem(
+          itemName = "Sample Straw",
+          quantity = 4.0,
+          unit = "pcs",
+          unitPrice = 0.0,
+          lineTotal = 0.0,
+          costPrice = 15.0,
+          gift = true
+        )
+      )
+    )
+    val pureRes = OrderProfitResolver.resolveOrderWithIndex(pureGiftOrder, index)
+    assertEquals(0.0, pureRes.lines[0].revenueExclTax, 0.001)
+    assertEquals(60.0, pureRes.explicitCostAmount, 0.001)
+    assertEquals(-60.0, pureRes.grossProfitAmount, 0.001)
+    assertEquals(0.0, pureRes.percentBasedGrossProfit, 0.001)
+  }
+
+  @Test
+  fun giftItems_inProductionPriceCalculator_and_dispatchCalculator() {
+    val items = listOf(
+      ProductionLineItem(
+        itemName = "Coffee Cup",
+        targetQty = 10.0,
+        producedQty = 10.0,
+        unit = "pcs",
+        unitPrice = 50.0,
+        gift = false
+      ),
+      ProductionLineItem(
+        itemName = "Free Lid",
+        targetQty = 5.0,
+        producedQty = 5.0,
+        unit = "pcs",
+        unitPrice = 200.0,
+        gift = true
+      )
+    )
+    val batch = ProductionBatch(
+      id = "prod_gift",
+      targetQty = 15.0,
+      producedQty = 15.0,
+      items = items
+    )
+
+    val prodPrice = ProductionPriceCalculator.calculate(batch, 15.0, items)
+    assertEquals(500.0, prodPrice.producedValue, 0.001)
+
+    val allGiftItems = items.map { it.copy(gift = true) }
+    val allGiftPrice = ProductionPriceCalculator.calculate(batch, 15.0, allGiftItems)
+    assertEquals(0.0, allGiftPrice.producedValue, 0.001)
+
+    val dispatchLines = listOf(
+      DeliveryLineItem(itemName = "Coffee Cup", qty = 6.0, unit = "pcs", unitPrice = 50.0, gift = false),
+      DeliveryLineItem(itemName = "Free Lid", qty = 5.0, unit = "pcs", unitPrice = 200.0, gift = true)
+    )
+    val dispatchPrice = ProductionPriceCalculator.calculateDispatch(batch, 11.0, dispatchLines)
+    assertEquals(300.0, dispatchPrice.producedValue, 0.001)
+
+    val giftOnlyDispatch = listOf(
+      DeliveryLineItem(itemName = "Free Lid", qty = 5.0, unit = "pcs", unitPrice = 200.0, gift = true)
+    )
+    val giftOnlyPrice = ProductionPriceCalculator.calculateDispatch(batch, 5.0, giftOnlyDispatch)
+    assertEquals(0.0, giftOnlyPrice.producedValue, 0.001)
+  }
+
+  @Test
+  fun giftItems_inReportDataBuilder_doNotDilutePaidRevenueAndLabelGift() {
+    val order = CustomerOrder(
+      id = "ord_rep_gift",
+      dateKey = "2026-12-27",
+      customerName = "Cafe Noor",
+      customerPhone = "01811000222",
+      subtotalAmount = 1_000.0,
+      vatPercent = 10.0,
+      vatAmount = 100.0,
+      totalAmount = 1_100.0,
+      paidAmount = 1_000.0,
+      paymentStatus = PaymentStatus.PARTIAL.name,
+      items = listOf(
+        OrderLineItem(
+          itemName = "Paper Cup",
+          quantity = 10.0,
+          unit = "pcs",
+          unitPrice = 100.0,
+          lineTotal = 1_000.0,
+          gift = false
+        ),
+        OrderLineItem(
+          itemName = "Napkin",
+          quantity = 5.0,
+          unit = "pcs",
+          unitPrice = 0.0,
+          lineTotal = 0.0,
+          costPrice = 10.0,
+          gift = true
+        )
+      )
+    )
+
+    val productDoc = ReportDataBuilder.build(
+      mode = ReportMode.PRODUCT_WISE,
+      selectedDateKey = "2026-12-27",
+      startDateKey = "2026-12-27",
+      endDateKey = "2026-12-27",
+      filterQuery = "",
+      allOrders = listOf(order),
+      allProductions = emptyList(),
+      allDeliveries = emptyList()
+    )
+    val cupRow = productDoc.rows.first { it.cells[0].contains("Paper Cup") }
+    val napkinRow = productDoc.rows.first { it.cells[0].contains("Napkin") }
+    assertTrue(cupRow.cells[3].contains("Deliv Sell: ৳0"))
+    assertTrue(cupRow.cells[3].contains("Ord: ৳1,100"))
+    assertTrue(cupRow.cells[3].contains("Coll: ৳1,000"))
+    assertTrue(napkinRow.cells[3].contains("Deliv Sell: ৳0"))
+    assertTrue(napkinRow.cells[3].contains("Coll: ৳0"))
+    assertTrue(napkinRow.cells[3].contains("Cost: ৳50"))
+
+    val deliveredDispatch = DeliveryRecord(
+      id = "deliv_rep_gift",
+      dateKey = "2026-12-27",
+      orderId = "ord_rep_gift",
+      customerName = "Cafe Noor",
+      deliveryAmount = 1_100.0,
+      paymentTerm = DeliveryPaymentTerm.PARTIAL.name,
+      paidAmount = 1_000.0,
+      dueAmount = 100.0,
+      status = DeliveryStatus.DELIVERED.name,
+      items = listOf(
+        DeliveryLineItem(itemName = "Paper Cup", qty = 10.0, unit = "pcs", unitPrice = 100.0, gift = false),
+        DeliveryLineItem(itemName = "Napkin", qty = 5.0, unit = "pcs", unitPrice = 0.0, gift = true)
+      )
+    )
+    val deliveredProductDoc = ReportDataBuilder.build(
+      mode = ReportMode.PRODUCT_WISE,
+      selectedDateKey = "2026-12-27",
+      startDateKey = "2026-12-27",
+      endDateKey = "2026-12-27",
+      filterQuery = "",
+      allOrders = listOf(order),
+      allProductions = emptyList(),
+      allDeliveries = listOf(deliveredDispatch)
+    )
+    val deliveredCupRow = deliveredProductDoc.rows.first { it.cells[0].contains("Paper Cup") }
+    val deliveredNapkinRow = deliveredProductDoc.rows.first { it.cells[0].contains("Napkin") }
+    assertTrue(deliveredCupRow.cells[3].contains("Deliv Sell: ৳1,100"))
+    assertTrue(deliveredNapkinRow.cells[3].contains("Deliv Sell: ৳0"))
+
+    val customerDoc = ReportDataBuilder.build(
+      mode = ReportMode.CUSTOMER_WISE,
+      selectedDateKey = "2026-12-27",
+      startDateKey = "2026-12-27",
+      endDateKey = "2026-12-27",
+      filterQuery = "",
+      allOrders = listOf(order),
+      allProductions = emptyList(),
+      allDeliveries = emptyList()
+    )
+    assertEquals(1, customerDoc.rows.size)
+    assertTrue(customerDoc.rows[0].cells[1].contains("GIFT • Free"))
+    assertTrue(customerDoc.rows[0].cells[1].contains("Free Gift (৳0)"))
+  }
+
+  @Test
+  fun deliveryOnlySalesAndDue_ignoresUndeliveredOrdersAndCountsDeliveredDispatches() {
+    val undeliveredOrder = CustomerOrder(
+      id = "ord_only",
+      dateKey = "2026-12-27",
+      customerName = "Pending Client",
+      totalAmount = 12_000.0,
+      paidAmount = 2_000.0,
+      status = OrderStatus.IN_PRODUCTION.name,
+      paymentStatus = PaymentStatus.PARTIAL.name,
+      lastPaidDate = "2026-12-27",
+      lastPaymentMethod = "Cash"
+    )
+
+    val noDeliveryMetrics = DashboardCollectionCalculator.compute(
+      allOrders = listOf(undeliveredOrder),
+      selectedDateKey = "2026-12-27",
+      todayDateKey = "2026-12-27",
+      allDeliveries = emptyList()
+    )
+    assertEquals(0.0, noDeliveryMetrics.totalBilled, 0.001)
+    assertEquals(0.0, noDeliveryMetrics.totalDue, 0.001)
+    assertEquals(0, noDeliveryMetrics.dueDeliveriesCount)
+    assertEquals(2_000.0, noDeliveryMetrics.totalCollected, 0.001)
+
+    val deliveredDispatch = DeliveryRecord(
+      id = "deliv_1",
+      dateKey = "2026-12-27",
+      orderId = "ord_only",
+      customerName = "Pending Client",
+      deliveryAmount = 7_500.0,
+      paymentTerm = DeliveryPaymentTerm.PARTIAL.name,
+      paidAmount = 4_500.0,
+      dueAmount = 3_000.0,
+      status = DeliveryStatus.DELIVERED.name
+    )
+
+    val withDeliveryMetrics = DashboardCollectionCalculator.compute(
+      allOrders = listOf(undeliveredOrder),
+      selectedDateKey = "2026-12-27",
+      todayDateKey = "2026-12-27",
+      allDeliveries = listOf(deliveredDispatch)
+    )
+    assertEquals(7_500.0, withDeliveryMetrics.totalBilled, 0.001)
+    assertEquals(3_000.0, withDeliveryMetrics.totalDue, 0.001)
+    assertEquals(1, withDeliveryMetrics.dueDeliveriesCount)
+
+    val dashboardUi = DailyOpsDashboardUi(
+      selectedDateKey = "2026-12-27",
+      allOrders = listOf(undeliveredOrder),
+      allDeliveries = listOf(deliveredDispatch),
+      deliveries = listOf(deliveredDispatch)
+    )
+    val erp = ErpEnterpriseMetrics.fromDashboard(dashboardUi)
+    assertEquals(7_500.0, erp.allDeliverySalesValue, 0.001)
+    assertEquals(12_000.0, erp.allOrderValue, 0.001)
+    assertEquals(3_000.0, erp.allDueValue, 0.001)
+  }
+
+  @Test
+  fun extraProductionProducts_flowIntoDeliveryTotalCalculation() {
+    val batch = ProductionBatch(
+      id = "prod_extra",
+      orderId = "ord_extra",
+      productName = "Burger Box",
+      targetQty = 100.0,
+      producedQty = 100.0,
+      unit = "pcs",
+      orderTotalAmount = 2_000.0,
+      orderPaidAmount = 500.0,
+      items = listOf(
+        ProductionLineItem(
+          itemName = "Burger Box",
+          targetQty = 100.0,
+          producedQty = 100.0,
+          unit = "pcs",
+          unitPrice = 20.0
+        )
+      )
+    )
+
+    val dispatchWithExtra = listOf(
+      DeliveryLineItem(itemName = "Burger Box", qty = 100.0, unit = "pcs", unitPrice = 20.0, gift = false),
+      DeliveryLineItem(itemName = "Wooden Fork", qty = 50.0, unit = "pcs", unitPrice = 10.0, gift = false),
+      DeliveryLineItem(itemName = "Tissue", qty = 20.0, unit = "pcs", unitPrice = 5.0, gift = true)
+    )
+
+    val breakdown = ProductionPriceCalculator.calculateDispatch(
+      batch = batch,
+      dispatchQty = 170.0,
+      dispatchItems = dispatchWithExtra
+    )
+    // 100 * 20 (2000) + 50 * 10 (500) + 0 (gift) = 2500
+    assertEquals(2_500.0, breakdown.producedValue, 0.001)
+  }
+
+  @Test
+  fun backupSnapshotCodec_roundTripsCollectionsSettingsAndTimestamps() {
+    val ts = Timestamp(1735300000L, 123456000)
+    val snapshot = DailyOpsBackupSnapshot(
+      userId = "user_abc",
+      userEmail = "owner@eurobangla.com",
+      createdAtIso = "2026-12-27T12:00:00Z",
+      createdAtEpochMs = 1735300000000L,
+      collections = mapOf(
+        "orders" to listOf(
+          BackupDocRecord(
+            id = "ord_1",
+            fields = mapOf(
+              "customerName" to "Euro Cafe",
+              "totalAmount" to 5500.0,
+              "urgentDelivery" to true,
+              "deliveryWithinDays" to 3L,
+              "createdAt" to ts,
+              "tags" to listOf("branded", "urgent")
+            )
+          )
+        ),
+        "rawMaterialEntries" to emptyList()
+      ),
+      profitSettings = BackupDocRecord(
+        id = "profitConfig",
+        fields = mapOf(
+          "defaultSellProfitPercent" to 22.5,
+          "updatedAt" to ts
+        )
+      )
+    )
+
+    val encoded = BackupSnapshotCodec.encode(snapshot)
+    val decoded = BackupSnapshotCodec.decode(encoded)
+
+    assertEquals("user_abc", decoded.userId)
+    assertEquals("owner@eurobangla.com", decoded.userEmail)
+    assertEquals(2, decoded.totalDocumentsCount)
+    val ord = decoded.collections["orders"]?.first()
+    assertNotNull(ord)
+    assertEquals("Euro Cafe", ord?.fields?.get("customerName"))
+    assertEquals(5500.0, ord?.fields?.get("totalAmount") as Double, 0.001)
+    assertEquals(true, ord.fields["urgentDelivery"])
+    assertEquals(3L, ord.fields["deliveryWithinDays"])
+    assertEquals(ts, ord.fields["createdAt"])
+    assertNotNull(decoded.profitSettings)
+    assertEquals(22.5, decoded.profitSettings!!.fields["defaultSellProfitPercent"] as Double, 0.001)
+    assertEquals(ts, decoded.profitSettings!!.fields["updatedAt"])
   }
 }
