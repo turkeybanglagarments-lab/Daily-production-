@@ -628,13 +628,18 @@ class DailyOpsViewModel(
                 customerItemPresets = mergedCustomerItemPresets,
                 profitSettings = profitSettings
             )
-            val resolvedPeriodOrders = nonCancelledOrders.map { order ->
-                OrderProfitResolver.resolveOrderWithIndex(order, profitLookupIndex)
+            val activeOrdersById = allNonCancelledOrders.associateBy { it.id }
+            val resolvedPeriodDeliveries = activePeriodDelivs.map { delivery ->
+                OrderProfitResolver.resolveDeliveryWithIndex(
+                    delivery = delivery,
+                    linkedOrder = activeOrdersById[delivery.orderId],
+                    index = profitLookupIndex
+                )
             }
-            val totalRevenueExclTax = resolvedPeriodOrders.sumOf { it.revenueExclTax }
-            val totalCostAmount = resolvedPeriodOrders.sumOf { it.explicitCostAmount }
-            val grossProfitAmount = resolvedPeriodOrders.sumOf { it.grossProfitAmount }
-            val ordersWithCostOrPercentCount = resolvedPeriodOrders.count { it.hasProfitBasis }
+            val totalRevenueExclTax = resolvedPeriodDeliveries.sumOf { it.revenueExclTax }
+            val totalCostAmount = resolvedPeriodDeliveries.sumOf { it.explicitCostAmount }
+            val grossProfitAmount = resolvedPeriodDeliveries.sumOf { it.grossProfitAmount }
+            val ordersWithCostOrPercentCount = resolvedPeriodDeliveries.count { it.hasProfitBasis }
             val dailyExpensesAmount = dateExpenses.sumOf { it.amount.coerceAtLeast(0.0) }
             val netProfitAmount = grossProfitAmount - profitCompanyCourierCost - dailyExpensesAmount
             val summary = DailySummary(

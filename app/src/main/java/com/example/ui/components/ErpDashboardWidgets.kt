@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.DateRange
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Factory
 import androidx.compose.material.icons.outlined.Fingerprint
@@ -46,6 +47,9 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -59,10 +63,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -82,6 +88,8 @@ import com.example.data.model.DailyExpense
 import com.example.data.model.DailyProductionLedgerCalculator
 import com.example.data.model.DailyProductionLedgerSummary
 import com.example.data.model.DashboardCollectionCalculator
+import com.example.data.model.DashboardOrderRange
+import com.example.data.model.DashboardOrderSummaryCalculator
 import com.example.data.model.DashboardProfitCalculator
 import com.example.data.model.DateKeyUtils
 import com.example.data.model.DeliveryMedia
@@ -256,6 +264,709 @@ data class ErpEnterpriseMetrics(
                 profitMetrics = profitMetrics,
                 dailyProductionSummary = dailyProductionSummary
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@Composable
+fun ErpOrderSummaryCard(
+    dashboard: DailyOpsDashboardUi,
+    onAddOrderClick: () -> Unit,
+    onNavigateOrders: () -> Unit
+) {
+    val todayKey = DateKeyUtils.todayKey()
+    var selectedRange by rememberSaveable { mutableStateOf(DashboardOrderRange.TODAY) }
+    var customStartDateKey by rememberSaveable {
+        mutableStateOf(todayKey.take(8) + "01")
+    }
+    var customEndDateKey by rememberSaveable {
+        mutableStateOf(todayKey)
+    }
+    var pickingStartDate by remember { mutableStateOf(false) }
+    var pickingEndDate by remember { mutableStateOf(false) }
+
+    val orderSummary = remember(
+        dashboard.allOrders,
+        selectedRange,
+        todayKey,
+        customStartDateKey,
+        customEndDateKey
+    ) {
+        DashboardOrderSummaryCalculator.compute(
+            allOrders = dashboard.allOrders,
+            range = selectedRange,
+            todayDateKey = todayKey,
+            customStartDateKey = customStartDateKey,
+            customEndDateKey = customEndDateKey
+        )
+    }
+
+    if (pickingStartDate) {
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = DateKeyUtils.toUtcMillis(customStartDateKey)
+        )
+        DatePickerDialog(
+            onDismissRequest = { pickingStartDate = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pickerState.selectedDateMillis?.let { millis ->
+                            customStartDateKey = DateKeyUtils.fromUtcMillis(millis)
+                        }
+                        pickingStartDate = false
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Set From")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pickingStartDate = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cancel")
+                }
+            }
+        ) {
+            DatePicker(state = pickerState)
+        }
+    }
+
+    if (pickingEndDate) {
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = DateKeyUtils.toUtcMillis(customEndDateKey)
+        )
+        DatePickerDialog(
+            onDismissRequest = { pickingEndDate = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pickerState.selectedDateMillis?.let { millis ->
+                            customEndDateKey = DateKeyUtils.fromUtcMillis(millis)
+                        }
+                        pickingEndDate = false
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Set To")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pickingEndDate = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cancel")
+                }
+            }
+        ) {
+            DatePicker(state = pickerState)
+        }
+    }
+
+    GlassNeonCard(
+        cornerRadius = 20.dp,
+        borderStart = NeonCyan.copy(alpha = 0.8f),
+        borderEnd = NeonBlue.copy(alpha = 0.65f),
+        onClick = onNavigateOrders,
+        contentPadding = PaddingValues(15.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("erp_order_summary_card")
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ReceiptLong,
+                        contentDescription = null,
+                        tint = NeonCyan,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "Total Orders & Amount",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = TextIcePrimary
+                        )
+                        Text(
+                            text = orderSummary.rangeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextNebulaMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                FilledTonalButton(
+                    onClick = onAddOrderClick,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = NeonCyan.copy(alpha = 0.2f),
+                        contentColor = NeonCyan
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("dashboard_add_order_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = "Create new order",
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Order", fontWeight = FontWeight.Bold)
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                DashboardOrderRange.entries.forEach { range ->
+                    val isSelected = selectedRange == range
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = { selectedRange = range },
+                        label = {
+                            Text(
+                                text = range.label,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = NeonCyan.copy(alpha = 0.22f),
+                            selectedLabelColor = NeonCyan,
+                            containerColor = DeepNavyBg.copy(alpha = 0.68f),
+                            labelColor = TextNebulaMuted
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = isSelected,
+                            borderColor = GlassNavyElevated,
+                            selectedBorderColor = NeonCyan.copy(alpha = 0.65f)
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("order_range_chip_${range.name}")
+                    )
+                }
+            }
+
+            if (selectedRange == DashboardOrderRange.DATE_TO_DATE) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { pickingStartDate = true },
+                        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.55f)),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("order_range_from_date_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.DateRange,
+                            contentDescription = "Select start date",
+                            tint = NeonCyan,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "From: $customStartDateKey",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFamily,
+                            color = TextIcePrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { pickingEndDate = true },
+                        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.55f)),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("order_range_to_date_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.DateRange,
+                            contentDescription = "Select end date",
+                            tint = NeonCyan,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "To: $customEndDateKey",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFamily,
+                            color = TextIcePrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = DeepNavyBg.copy(alpha = 0.7f),
+                    border = BorderStroke(0.9.dp, NeonCyan.copy(alpha = 0.45f)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = "Total Orders",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextNebulaMuted
+                        )
+                        Text(
+                            text = "${orderSummary.ordersCount}",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                            color = NeonCyan,
+                            modifier = Modifier.testTag("dashboard_order_summary_count")
+                        )
+                        Text(
+                            text = "Pend ${orderSummary.pendingOrdersCount} • Prod ${orderSummary.inProdOrdersCount} • Ready ${orderSummary.readyOrdersCount}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextNebulaMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = DeepNavyBg.copy(alpha = 0.7f),
+                    border = BorderStroke(0.9.dp, PrestigeGold.copy(alpha = 0.45f)),
+                    modifier = Modifier.weight(1.25f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = "Total Order Amount",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextNebulaMuted
+                        )
+                        Text(
+                            text = DateKeyUtils.formatCurrency(orderSummary.totalOrderAmount),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                            color = PrestigeGold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("dashboard_order_summary_amount")
+                        )
+                        Text(
+                            text = if (kotlin.math.abs(orderSummary.totalOrderAmount - orderSummary.subtotalExclVatAmount) > 0.5) {
+                                "Excl. VAT ${DateKeyUtils.formatCurrency(orderSummary.subtotalExclVatAmount)} • ${DateKeyUtils.formatQty(orderSummary.totalQuantity)} qty"
+                            } else {
+                                "Qty ${DateKeyUtils.formatQty(orderSummary.totalQuantity)} • Orders Value"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFamily,
+                            color = TextNebulaMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (orderSummary.cancelledOrdersCount > 0) {
+                        "${orderSummary.cancelledOrdersCount} cancelled excluded • Order amount ≠ Sell"
+                    } else {
+                        "Order amount only • Sell counts after Delivery"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextNebulaMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = "Orders",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = NeonCyan
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
+                        contentDescription = "Open Orders tab",
+                        tint = NeonCyan,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ErpCompactModulePulseGrid(
+    metrics: ErpEnterpriseMetrics,
+    dashboard: DailyOpsDashboardUi,
+    onAddDailyProductionClick: () -> Unit,
+    onNavigateDailyProduction: () -> Unit,
+    onAddQcClick: () -> Unit,
+    onNavigateQc: () -> Unit,
+    onAddRawMaterialInClick: () -> Unit,
+    onAddRawMaterialOutClick: () -> Unit,
+    onNavigateRawMaterial: () -> Unit,
+    onNavigateItems: () -> Unit,
+    onNavigateCustomers: () -> Unit
+) {
+    val dp = metrics.dailyProductionSummary
+    val qc = dashboard.qcSummary
+    val rm = dashboard.rawMaterialSummary
+    val rmHasWarning = rm.warningBalances.isNotEmpty()
+    val rmAccent = when {
+        rm.warningBalances.any { it.isOutOfStock } -> NeonRose
+        rmHasWarning || rm.allTimeSupplierDue > 0.01 -> PrestigeGold
+        else -> NeonEmerald
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("erp_compact_pulse_grid"),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            GlassNeonCard(
+                cornerRadius = 18.dp,
+                borderStart = NeonCyan.copy(alpha = 0.68f),
+                borderEnd = CyberPurple.copy(alpha = 0.55f),
+                onClick = onNavigateDailyProduction,
+                contentPadding = PaddingValues(13.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("erp_daily_production_dashboard_card")
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Factory,
+                                contentDescription = null,
+                                tint = NeonCyan,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Text(
+                                text = "Daily Prod",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = TextIcePrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = onAddDailyProductionClick,
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = NeonCyan.copy(alpha = 0.18f),
+                                contentColor = NeonCyan
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("dashboard_add_daily_prod_btn")
+                        ) {
+                            Text("+ Add", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Text(
+                        text = DateKeyUtils.formatQty(dp.periodProducedQty),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.Bold,
+                        color = NeonCyan,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = "Due Stock ${DateKeyUtils.formatQty(dp.allTimeRemainingQty)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextNebulaMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            GlassNeonCard(
+                cornerRadius = 18.dp,
+                borderStart = NeonEmerald.copy(alpha = 0.68f),
+                borderEnd = NeonCyan.copy(alpha = 0.55f),
+                onClick = onNavigateQc,
+                contentPadding = PaddingValues(13.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("erp_qc_dashboard_card")
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Verified,
+                                contentDescription = null,
+                                tint = NeonEmerald,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Text(
+                                text = "QC & Pack",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = TextIcePrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = onAddQcClick,
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = NeonEmerald.copy(alpha = 0.18f),
+                                contentColor = NeonEmerald
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("dashboard_add_qc_btn")
+                        ) {
+                            Text("+ QC", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Text(
+                        text = "${DateKeyUtils.formatQty(qc.allTimeReadyAvailableQty)} Ready",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.Bold,
+                        color = NeonEmerald,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = "Packed ${DateKeyUtils.formatQty(qc.periodPackedQty)} • ${qc.readyItemsCount} items",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextNebulaMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            GlassNeonCard(
+                cornerRadius = 18.dp,
+                borderStart = rmAccent.copy(alpha = 0.68f),
+                borderEnd = GlassNavyElevated,
+                onClick = onNavigateRawMaterial,
+                contentPadding = PaddingValues(13.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("erp_raw_material_dashboard_card")
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (rmHasWarning) Icons.Outlined.WarningAmber else Icons.Outlined.Inventory2,
+                            contentDescription = null,
+                            tint = rmAccent,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Text(
+                            text = "Raw Material",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = TextIcePrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = DateKeyUtils.formatQty(rm.allTimeBalanceQty),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.Bold,
+                        color = rmAccent,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = if (rmHasWarning) {
+                            "${rm.warningBalances.size} low/out alert"
+                        } else {
+                            "Due ${DateKeyUtils.formatCurrency(rm.allTimeSupplierDue)}"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (rmHasWarning) rmAccent else TextNebulaMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = onAddRawMaterialInClick,
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = NeonEmerald.copy(alpha = 0.18f),
+                                contentColor = NeonEmerald
+                            ),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("dashboard_add_raw_in_btn")
+                        ) {
+                            Text("IN", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        }
+                        FilledTonalButton(
+                            onClick = onAddRawMaterialOutClick,
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = NeonRose.copy(alpha = 0.18f),
+                                contentColor = NeonRose
+                            ),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("dashboard_add_raw_out_btn")
+                        ) {
+                            Text("OUT", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            GlassNeonCard(
+                cornerRadius = 18.dp,
+                borderStart = CyberPurple.copy(alpha = 0.68f),
+                borderEnd = PrestigeGold.copy(alpha = 0.55f),
+                onClick = onNavigateItems,
+                contentPadding = PaddingValues(13.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("erp_total_items_card")
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.People,
+                            contentDescription = null,
+                            tint = PrestigeGold,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Text(
+                            text = "Items & Clients",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = TextIcePrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = "${metrics.trackedItemsCount} Items",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.Bold,
+                        color = CyberPurple,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = "Deliv ${DateKeyUtils.formatQty(metrics.totalItemsDeliveredQty)} • ${metrics.customersCount} Clients",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextNebulaMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    FilledTonalButton(
+                        onClick = onNavigateCustomers,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = PrestigeGold.copy(alpha = 0.18f),
+                            contentColor = PrestigeGold
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("dashboard_open_customers_btn")
+                    ) {
+                        Text(
+                            text = "Clients (${metrics.customersCount})",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -566,7 +1277,7 @@ fun ErpProfitSummaryCard(
                             color = TextIcePrimary
                         )
                         Text(
-                            text = "Cost ${pm.ordersWithCostCount} • % ${pm.ordersWithPercentProfitCount} / ${pm.ordersCount} ord • ${pm.grossMarginPercent}% margin",
+                            text = "Cost ${pm.ordersWithCostCount} • % ${pm.ordersWithPercentProfitCount} / ${pm.ordersCount} deliv • ${pm.grossMarginPercent}% margin",
                             style = MaterialTheme.typography.labelSmall,
                             color = TextNebulaMuted,
                             maxLines = 1,
@@ -608,9 +1319,9 @@ fun ErpProfitSummaryCard(
                     ) {
                         Text(
                             text = if (allTime.itemCost > 0.0) {
-                                "Sales (Excl. VAT/Tax) − Cost"
+                                "Delivered Sales (Excl. VAT/Tax) − Cost"
                             } else {
-                                "Total Sales (Excl. VAT/Tax)"
+                                "Delivered Sales (Excl. VAT/Tax)"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = TextNebulaMuted
@@ -2327,7 +3038,7 @@ fun GlobalProfitPercentDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Set a default profit % on Total Sell (Excl. VAT/Tax). Any item cost price, item %, customer %, or order % automatically takes priority when set.",
+                    text = "Set a default profit % on Delivered Sell (Excl. VAT/Tax). Any item cost price, item %, customer %, or order % automatically takes priority when set.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextNebulaMuted
                 )
@@ -2338,7 +3049,7 @@ fun GlobalProfitPercentDialog(
                         percentText = raw.take(8)
                         validationError = null
                     },
-                    label = { Text("Default Profit % on Total Sell") },
+                    label = { Text("Default Profit % on Delivered Sell") },
                     placeholder = { Text("0 to 100 (leave blank for 0%)") },
                     suffix = { Text("%") },
                     singleLine = true,
@@ -2393,7 +3104,7 @@ fun GlobalProfitPercentDialog(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "Total Sell (Excl. VAT/Tax)",
+                                text = "Delivered Sell (Excl. VAT/Tax)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextNebulaMuted
                             )

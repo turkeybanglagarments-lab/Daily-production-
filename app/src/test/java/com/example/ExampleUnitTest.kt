@@ -16,6 +16,8 @@ import com.example.data.model.DailyProductionLedgerCalculator
 import com.example.data.model.DailyProductionLog
 import com.example.data.model.DailyProductionPoolCalculator
 import com.example.data.model.DashboardCollectionCalculator
+import com.example.data.model.DashboardOrderRange
+import com.example.data.model.DashboardOrderSummaryCalculator
 import com.example.data.model.DashboardProfitCalculator
 import com.example.data.model.DeliveryLineItem
 import com.example.data.model.DeliveryMedia
@@ -564,6 +566,7 @@ class ExampleUnitTest {
         id = "del_1",
         dateKey = "2026-12-24",
         orderId = "ord_today",
+        deliveryAmount = 2300.0,
         deliveryFee = 150.0,
         courierChargePayer = CourierChargePayer.COMPANY.name
       ),
@@ -571,13 +574,30 @@ class ExampleUnitTest {
         id = "del_cust",
         dateKey = "2026-12-24",
         orderId = "ord_today",
+        deliveryAmount = 0.0,
         deliveryFee = 100.0,
         courierChargePayer = CourierChargePayer.CUSTOMER.name
+      ),
+      DeliveryRecord(
+        id = "del_sel",
+        dateKey = "2026-12-20",
+        orderId = "ord_sel",
+        deliveryAmount = 1000.0,
+        items = listOf(
+          DeliveryLineItem(itemName = "Kraft Bag", qty = 50.0, unit = "pcs", unitPrice = 20.0)
+        )
+      ),
+      DeliveryRecord(
+        id = "del_nov",
+        dateKey = "2026-11-10",
+        orderId = "ord_nov",
+        deliveryAmount = 500.0
       ),
       DeliveryRecord(
         id = "del_cancel",
         dateKey = "2026-12-24",
         orderId = "ord_cancel",
+        deliveryAmount = 5000.0,
         deliveryFee = 500.0,
         courierChargePayer = CourierChargePayer.COMPANY.name
       )
@@ -643,7 +663,7 @@ class ExampleUnitTest {
     assertEquals(150.0, profit.allTime.ownCourierExpense, 0.001)
     assertEquals(600.0, profit.allTime.dailyExpenses, 0.001)
     assertEquals(650.0, profit.allTime.netProfit, 0.001)
-    assertEquals(3, profit.ordersCount)
+    assertEquals(4, profit.ordersCount)
     assertEquals(3, profit.ordersWithCostCount)
     assertEquals(3, profit.expensesCount)
     assertEquals(40, profit.grossMarginPercent)
@@ -895,8 +915,30 @@ class ExampleUnitTest {
       id = "d_mix",
       dateKey = "2026-12-25",
       orderId = "o1",
+      deliveryAmount = 2000.0,
       deliveryFee = 60.0,
-      courierChargePayer = CourierChargePayer.COMPANY.name
+      courierChargePayer = CourierChargePayer.COMPANY.name,
+      items = listOf(DeliveryLineItem(itemName = "Poly Bag", qty = 100.0, unit = "pcs", unitPrice = 20.0))
+    )
+    val deliv2 = DeliveryRecord(
+      id = "d_mix_2",
+      dateKey = "2026-12-25",
+      orderId = "o2",
+      customerName = "Star Fashion",
+      customerPhone = "01800000000",
+      deliveryAmount = 1150.0,
+      items = listOf(DeliveryLineItem(itemName = "Hang Tag", qty = 100.0, unit = "pcs", unitPrice = 10.0))
+    )
+    val deliv3 = DeliveryRecord(
+      id = "d_mix_3",
+      dateKey = "2026-12-25",
+      orderId = "o3",
+      customerName = "Walk In",
+      deliveryAmount = 1000.0,
+      items = listOf(
+        DeliveryLineItem(itemName = "Woven Label", qty = 40.0, unit = "pcs", unitPrice = 10.0),
+        DeliveryLineItem(itemName = "Carton Box", qty = 10.0, unit = "pcs", unitPrice = 60.0)
+      )
     )
     val exp = DailyExpense(
       id = "e_mix",
@@ -908,7 +950,7 @@ class ExampleUnitTest {
 
     val summary = DashboardProfitCalculator.compute(
       allOrders = listOf(o1, o2, o3),
-      allDeliveries = listOf(deliv),
+      allDeliveries = listOf(deliv, deliv2, deliv3),
       allExpenses = listOf(exp),
       selectedDateKey = "2026-12-25",
       todayDateKey = "2026-12-25",
@@ -969,6 +1011,70 @@ class ExampleUnitTest {
       val expectedNet = if (mode == ReportMode.DAILY_WISE || mode == ReportMode.DATE_WISE) "৳1,000" else "৳1,100"
       assertEquals("Mode $mode Net Profit mismatch", expectedNet, doc.kpis.first { it.label == "Net Profit" }.value)
     }
+  }
+
+  @Test
+  fun dashboardProfitCalculator_ignoresUndeliveredOrdersAndComputesExtraDeliveryProfit() {
+    val largeOrder = CustomerOrder(
+      id = "ord_undelivered_big",
+      dateKey = "2026-12-27",
+      customerName = "Pending Enterprise",
+      subtotalAmount = 50000.0,
+      vatAmount = 7500.0,
+      totalAmount = 57500.0,
+      status = OrderStatus.IN_PRODUCTION.name,
+      items = listOf(
+        OrderLineItem(itemName = "Printed Box", quantity = 1000.0, unit = "pcs", unitPrice = 50.0, lineTotal = 50000.0)
+      )
+    )
+    val settings = ProfitSettings(defaultSellProfitPercent = 20.0)
+
+    // 1. No deliveries yet -> Net Profit & Expenses Total Sell & Sell Profit MUST be 0
+    val zeroSummary = DashboardProfitCalculator.compute(
+      allOrders = listOf(largeOrder),
+      allDeliveries = emptyList(),
+      allExpenses = emptyList(),
+      selectedDateKey = "2026-12-27",
+      todayDateKey = "2026-12-27",
+      profitSettings = settings
+    )
+    assertEquals(0.0, zeroSummary.allTime.revenueExclTax, 0.001)
+    assertEquals(0.0, zeroSummary.allTime.percentBasedGrossProfit, 0.001)
+    assertEquals(0.0, zeroSummary.allTime.grossProfit, 0.001)
+    assertEquals(0.0, zeroSummary.allTime.netProfit, 0.001)
+    assertEquals(0, zeroSummary.ordersCount)
+
+    // 2. Partial delivery (100 pcs @ 50 = 5000) + Extra item from Production (20 pcs @ 40 = 800) + Gift (10 pcs)
+    // Production dispatch sets deliveryAmount = 5800 (already Excl. VAT/Tax!)
+    val partialWithExtraDelivery = DeliveryRecord(
+      id = "del_partial_extra",
+      dateKey = "2026-12-27",
+      orderId = "ord_undelivered_big",
+      customerName = "Pending Enterprise",
+      deliveryAmount = 5800.0,
+      items = listOf(
+        DeliveryLineItem(itemName = "Printed Box", qty = 100.0, unit = "pcs", unitPrice = 50.0),
+        DeliveryLineItem(itemName = "Extra Tape Roll", qty = 20.0, unit = "pcs", unitPrice = 40.0),
+        DeliveryLineItem(itemName = "Sample Bag", qty = 10.0, unit = "pcs", unitPrice = 0.0, gift = true)
+      )
+    )
+    val afterDelivSummary = DashboardProfitCalculator.compute(
+      allOrders = listOf(largeOrder),
+      allDeliveries = listOf(partialWithExtraDelivery),
+      allExpenses = listOf(
+        DailyExpense(id = "e1", dateKey = "2026-12-27", category = "Fuel", title = "Fuel", amount = 160.0)
+      ),
+      selectedDateKey = "2026-12-27",
+      todayDateKey = "2026-12-27",
+      profitSettings = settings
+    )
+    // Excl-VAT Delivered Sales = 5800, 20% Sell Profit = 1160, Expense = 160 -> Net Profit = 1000
+    assertEquals(5800.0, afterDelivSummary.allTime.revenueExclTax, 0.001)
+    assertEquals(1160.0, afterDelivSummary.allTime.percentBasedGrossProfit, 0.001)
+    assertEquals(1160.0, afterDelivSummary.allTime.grossProfit, 0.001)
+    assertEquals(1000.0, afterDelivSummary.allTime.netProfit, 0.001)
+    assertEquals(1, afterDelivSummary.ordersCount)
+    assertEquals(1, afterDelivSummary.ordersWithPercentProfitCount)
   }
 
   @Test
@@ -2070,5 +2176,90 @@ class ExampleUnitTest {
     assertNotNull(decoded.profitSettings)
     assertEquals(22.5, decoded.profitSettings!!.fields["defaultSellProfitPercent"] as Double, 0.001)
     assertEquals(ts, decoded.profitSettings!!.fields["updatedAt"])
+  }
+
+  @Test
+  fun dashboardOrderSummaryCalculator_computesTodayMonthDateToDateAndStartToTill() {
+    val orders = listOf(
+      CustomerOrder(
+        id = "o_nov",
+        dateKey = "2026-11-15",
+        customerName = "Early Client",
+        subtotalAmount = 1000.0,
+        totalAmount = 1000.0,
+        quantity = 100.0,
+        status = OrderStatus.READY.name
+      ),
+      CustomerOrder(
+        id = "o_dec_10",
+        dateKey = "2026-12-10",
+        customerName = "Mid Month Client",
+        subtotalAmount = 2000.0,
+        vatAmount = 300.0,
+        totalAmount = 2300.0,
+        quantity = 200.0,
+        status = OrderStatus.IN_PRODUCTION.name
+      ),
+      CustomerOrder(
+        id = "o_today",
+        dateKey = "2026-12-28",
+        customerName = "Today Client",
+        subtotalAmount = 4000.0,
+        totalAmount = 4000.0,
+        quantity = 50.0,
+        status = OrderStatus.PENDING.name
+      ),
+      CustomerOrder(
+        id = "o_cancelled",
+        dateKey = "2026-12-28",
+        customerName = "Cancelled Client",
+        subtotalAmount = 9000.0,
+        totalAmount = 9000.0,
+        quantity = 90.0,
+        status = OrderStatus.CANCELLED.name
+      )
+    )
+
+    val todaySum = DashboardOrderSummaryCalculator.compute(
+      allOrders = orders,
+      range = DashboardOrderRange.TODAY,
+      todayDateKey = "2026-12-28"
+    )
+    assertEquals(1, todaySum.ordersCount)
+    assertEquals(4000.0, todaySum.totalOrderAmount, 0.001)
+    assertEquals(1, todaySum.pendingOrdersCount)
+    assertEquals(1, todaySum.cancelledOrdersCount)
+
+    val monthSum = DashboardOrderSummaryCalculator.compute(
+      allOrders = orders,
+      range = DashboardOrderRange.MONTH,
+      todayDateKey = "2026-12-28"
+    )
+    assertEquals(2, monthSum.ordersCount)
+    assertEquals(6300.0, monthSum.totalOrderAmount, 0.001)
+    assertEquals(6000.0, monthSum.subtotalExclVatAmount, 0.001)
+    assertEquals(250.0, monthSum.totalQuantity, 0.001)
+
+    // Date to Date also normalizes swapped start/end inputs
+    val customRangeSum = DashboardOrderSummaryCalculator.compute(
+      allOrders = orders,
+      range = DashboardOrderRange.DATE_TO_DATE,
+      todayDateKey = "2026-12-28",
+      customStartDateKey = "2026-12-15",
+      customEndDateKey = "2026-11-01"
+    )
+    assertEquals(2, customRangeSum.ordersCount)
+    assertEquals(3300.0, customRangeSum.totalOrderAmount, 0.001)
+    assertEquals("2026-11-01 to 2026-12-15", customRangeSum.rangeLabel)
+
+    val startToTillSum = DashboardOrderSummaryCalculator.compute(
+      allOrders = orders,
+      range = DashboardOrderRange.START_TO_TILL,
+      todayDateKey = "2026-12-28"
+    )
+    assertEquals(3, startToTillSum.ordersCount)
+    assertEquals(7300.0, startToTillSum.totalOrderAmount, 0.001)
+    assertEquals(350.0, startToTillSum.totalQuantity, 0.001)
+    assertEquals("2026-11-15 to 2026-12-28", startToTillSum.rangeLabel)
   }
 }
