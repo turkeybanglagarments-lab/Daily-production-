@@ -55,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.DateKeyUtils
 import com.example.data.model.QcItemReadySummary
+import com.example.data.model.QcLedgerCalculator
 import com.example.data.model.QcLedgerSummary
 import com.example.data.model.QcRecord
 import com.example.ui.components.EmptyLedgerCard
@@ -84,6 +85,7 @@ private enum class QcFilter(val label: String) {
 @Composable
 fun QcScreen(
     records: List<QcRecord>,
+    allRecords: List<QcRecord> = records,
     summary: QcLedgerSummary,
     searchQuery: String = "",
     showDateBadge: Boolean,
@@ -91,11 +93,13 @@ fun QcScreen(
     onEditRecord: (QcRecord) -> Unit,
     onDispatchFromRecord: (QcRecord) -> Unit,
     onDeleteRecord: (String) -> Unit,
+    onShowAllDates: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var activeFilter by remember { mutableStateOf(QcFilter.ALL) }
     var expandItemTotals by remember { mutableStateOf(true) }
     var recordPendingDelete by remember { mutableStateOf<QcRecord?>(null) }
+    var itemPendingEditSelection by remember { mutableStateOf<Pair<QcItemReadySummary, List<QcRecord>>?>(null) }
 
     val filteredItemSummaries = remember(summary.itemSummaries, searchQuery) {
         val q = searchQuery.trim().lowercase()
@@ -263,7 +267,18 @@ fun QcScreen(
                             itemSummaries = filteredItemSummaries,
                             expanded = expandItemTotals,
                             onToggleExpand = { expandItemTotals = !expandItemTotals },
-                            onAddMore = onAddQc
+                            onAddMore = onAddQc,
+                            onEditSummary = { itemSummary ->
+                                val matching = QcLedgerCalculator.matchingRecordsForSummary(
+                                    summary = itemSummary,
+                                    allRecords = allRecords
+                                )
+                                when (matching.size) {
+                                    0 -> onAddQc(itemSummary)
+                                    1 -> onEditRecord(matching.first())
+                                    else -> itemPendingEditSelection = itemSummary to matching
+                                }
+                            }
                         )
                     }
                 }
@@ -271,10 +286,28 @@ fun QcScreen(
                 if (filteredRecords.isEmpty()) {
                     item(key = "empty_filtered_qc_records") {
                         EmptyLedgerCard(
-                            title = "No entries on this date/filter",
-                            subtitle = "Total QC ready quantities per item remain summarized above. Log new daily QC & Pack items anytime.",
-                            actionLabel = "Log Daily QC & Pack",
-                            onActionClick = { onAddQc(null) }
+                            title = if (records.isEmpty() && allRecords.isNotEmpty()) {
+                                "No QC entries on selected date"
+                            } else {
+                                "No entries on this date/filter"
+                            },
+                            subtitle = if (records.isEmpty() && allRecords.isNotEmpty()) {
+                                "Total QC ready quantities are summarized above, or tap below to view and edit all ${allRecords.size} QC entries."
+                            } else {
+                                "Total QC ready quantities per item remain summarized above. Log new daily QC & Pack items anytime."
+                            },
+                            actionLabel = if (records.isEmpty() && allRecords.isNotEmpty()) {
+                                "Show All QC Entries (${allRecords.size})"
+                            } else {
+                                "Log Daily QC & Pack"
+                            },
+                            onActionClick = {
+                                if (records.isEmpty() && allRecords.isNotEmpty()) {
+                                    onShowAllDates()
+                                } else {
+                                    onAddQc(null)
+                                }
+                            }
                         )
                     }
                 } else {
@@ -290,6 +323,107 @@ fun QcScreen(
                 }
             }
         }
+    }
+
+    itemPendingEditSelection?.let { (itemSummary, matchingList) ->
+        AlertDialog(
+            onDismissRequest = { itemPendingEditSelection = null },
+            containerColor = CosmicNavySurface,
+            title = {
+                Text(
+                    text = "Select QC Entry to Edit",
+                    color = TextIcePrimary,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "${itemSummary.itemName} • ${if (itemSummary.isNonBranded) "Non Branded" else itemSummary.customerName}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NeonCyan
+                    )
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp)
+                    ) {
+                        items(matchingList, key = { "pick_qc_${it.id}" }) { rec ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = GlassNavySurface,
+                                border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.45f)),
+                                onClick = {
+                                    itemPendingEditSelection = null
+                                    onEditRecord(rec)
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("pick_edit_qc_${rec.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = "${DateKeyUtils.formatDisplay(rec.dateKey)} (${rec.dateKey})",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = TextIcePrimary
+                                        )
+                                        Text(
+                                            text = "QC ${DateKeyUtils.formatQty(rec.qcPassedQty)} • Pack ${DateKeyUtils.formatQty(rec.packedQty)} • Out ${DateKeyUtils.formatQty(rec.dispatchedQty)} ${rec.unit}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            color = NeonEmerald
+                                        )
+                                        if (rec.packBatchNo.isNotBlank() || rec.notes.isNotBlank()) {
+                                            Text(
+                                                text = listOfNotNull(
+                                                    rec.packBatchNo.takeIf { it.isNotBlank() }?.let { "Lot: $it" },
+                                                    rec.notes.takeIf { it.isNotBlank() }
+                                                ).joinToString(" • "),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = TextNebulaMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Outlined.Edit,
+                                        contentDescription = "Edit entry",
+                                        tint = NeonCyan,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { itemPendingEditSelection = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Close")
+                }
+            }
+        )
     }
 
     recordPendingDelete?.let { target ->
@@ -333,7 +467,8 @@ private fun QcItemReadyTotalsCard(
     itemSummaries: List<QcItemReadySummary>,
     expanded: Boolean,
     onToggleExpand: () -> Unit,
-    onAddMore: (QcItemReadySummary) -> Unit
+    onAddMore: (QcItemReadySummary) -> Unit,
+    onEditSummary: (QcItemReadySummary) -> Unit
 ) {
     GlassNeonCard(
         cornerRadius = 20.dp,
@@ -368,7 +503,7 @@ private fun QcItemReadyTotalsCard(
                         color = TextIcePrimary
                     )
                     Text(
-                        text = "Exact ready stock per item across all QC logs",
+                        text = "Tap Edit or Log on any item to update stock",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextNebulaMuted
                     )
@@ -400,6 +535,7 @@ private fun QcItemReadyTotalsCard(
                         shape = RoundedCornerShape(14.dp),
                         color = GlassNavySurface.copy(alpha = 0.85f),
                         border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+                        onClick = { onEditSummary(item) },
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -423,7 +559,7 @@ private fun QcItemReadyTotalsCard(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = if (item.isNonBranded) "Non Branded" else "${item.customerName} • Branded",
+                                        text = if (item.isNonBranded) "Non Branded • ${item.entriesCount} log(s)" else "${item.customerName} • ${item.entriesCount} log(s)",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = accent,
                                         maxLines = 1,
@@ -460,20 +596,40 @@ private fun QcItemReadyTotalsCard(
                                     color = TextNebulaMuted,
                                     modifier = Modifier.weight(1f)
                                 )
-                                OutlinedButton(
-                                    onClick = { onAddMore(item) },
-                                    border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.55f)),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                    modifier = Modifier.heightIn(min = 48.dp)
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Add,
-                                        contentDescription = null,
-                                        tint = NeonCyan,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Log", color = NeonCyan, style = MaterialTheme.typography.labelSmall)
+                                    OutlinedButton(
+                                        onClick = { onEditSummary(item) },
+                                        border = BorderStroke(1.dp, NeonEmerald.copy(alpha = 0.55f)),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Edit,
+                                            contentDescription = null,
+                                            tint = NeonEmerald,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Edit", color = NeonEmerald, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onAddMore(item) },
+                                        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.55f)),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Add,
+                                            contentDescription = null,
+                                            tint = NeonCyan,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Log", color = NeonCyan, style = MaterialTheme.typography.labelSmall)
+                                    }
                                 }
                             }
                         }
@@ -656,24 +812,37 @@ private fun QcRecordCard(
                         tint = PrestigeGold,
                         modifier = Modifier.size(16.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = if (record.readyAvailableQty > 0.001) "Issue / Dispatch Ready" else "Adjust Out",
+                        text = if (record.readyAvailableQty > 0.001) "Dispatch" else "Adjust Out",
                         style = MaterialTheme.typography.labelMedium,
                         color = PrestigeGold
                     )
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
                         onClick = onEdit,
-                        modifier = Modifier.testTag("edit_qc_${record.id}")
+                        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.55f)),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("edit_qc_${record.id}")
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Edit,
                             contentDescription = "Edit QC record",
                             tint = NeonCyan,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Edit",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = NeonCyan
                         )
                     }
                     IconButton(

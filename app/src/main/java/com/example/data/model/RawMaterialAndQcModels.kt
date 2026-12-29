@@ -596,20 +596,38 @@ data class QcLedgerSummary(
 )
 
 object QcLedgerCalculator {
+    fun recordReadyKey(rec: QcRecord): String {
+        val cleanItem = ItemCatalogUtils.normalizeItemName(rec.itemName)
+        if (cleanItem.isBlank()) return ""
+        val itemLower = cleanItem.lowercase()
+        val unitLower = rec.unit.trim().ifBlank { "pcs" }.lowercase()
+        return if (rec.isNonBranded) {
+            "nb::$itemLower::$unitLower"
+        } else {
+            val custLower = DailyProductionPoolCalculator.normalizeCustomerKey(rec.customerName)
+            "br::$custLower::$itemLower::$unitLower"
+        }
+    }
+
+    fun matchingRecordsForSummary(
+        summary: QcItemReadySummary,
+        allRecords: List<QcRecord>
+    ): List<QcRecord> {
+        if (allRecords.isEmpty() || summary.readyKey.isBlank()) return emptyList()
+        return allRecords
+            .filter { recordReadyKey(it) == summary.readyKey }
+            .sortedWith(
+                compareByDescending<QcRecord> { it.dateKey }
+                    .thenByDescending { it.updatedAt?.seconds ?: it.createdAt?.seconds ?: 0L }
+            )
+    }
+
     fun buildItemSummaries(allRecords: List<QcRecord>): List<QcItemReadySummary> {
         if (allRecords.isEmpty()) return emptyList()
         val grouped = linkedMapOf<String, MutableList<QcRecord>>()
         allRecords.forEach { rec ->
-            val cleanItem = ItemCatalogUtils.normalizeItemName(rec.itemName)
-            if (cleanItem.isBlank()) return@forEach
-            val itemLower = cleanItem.lowercase()
-            val unitLower = rec.unit.trim().ifBlank { "pcs" }.lowercase()
-            val key = if (rec.isNonBranded) {
-                "nb::$itemLower::$unitLower"
-            } else {
-                val custLower = DailyProductionPoolCalculator.normalizeCustomerKey(rec.customerName)
-                "br::$custLower::$itemLower::$unitLower"
-            }
+            val key = recordReadyKey(rec)
+            if (key.isBlank()) return@forEach
             grouped.getOrPut(key) { mutableListOf() }.add(rec)
         }
 

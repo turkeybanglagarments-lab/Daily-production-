@@ -56,6 +56,8 @@ import com.example.reports.ReportCustomerOption
 import com.example.reports.ReportDataBuilder
 import com.example.reports.ReportMode
 import com.example.ui.components.ErpEnterpriseMetrics
+import com.example.ui.sheets.DraftMaterialLinkRow
+import com.example.ui.sheets.draftLinksToSpecs
 import com.example.ui.viewmodel.DailyOpsDashboardUi
 import com.google.firebase.Timestamp
 import org.junit.Assert.*
@@ -2261,5 +2263,67 @@ class ExampleUnitTest {
     assertEquals(7300.0, startToTillSum.totalOrderAmount, 0.001)
     assertEquals(350.0, startToTillSum.totalQuantity, 0.001)
     assertEquals("2026-11-15 to 2026-12-28", startToTillSum.rangeLabel)
+  }
+
+  @Test
+  fun qcLedgerCalculator_matchingRecordsForSummary_andDraftLinksPreserveOutEntryId() {
+    val rec1 = QcRecord(
+      id = "qc_1",
+      dateKey = "2026-12-20",
+      customerName = "Alpha Cafe",
+      customerNameLower = "alpha cafe",
+      itemName = "Paper Cup",
+      itemNameLower = "paper cup",
+      brandType = ItemCatalogUtils.BRANDED,
+      qcPassedQty = 500.0,
+      packedQty = 500.0,
+      unit = "pcs"
+    )
+    val rec2 = QcRecord(
+      id = "qc_2",
+      dateKey = "2026-12-27",
+      customerName = "alpha cafe",
+      customerNameLower = "alpha cafe",
+      itemName = "Paper Cup",
+      itemNameLower = "paper cup",
+      brandType = ItemCatalogUtils.BRANDED,
+      qcPassedQty = 300.0,
+      packedQty = 300.0,
+      unit = "pcs"
+    )
+    val recNonBranded = QcRecord(
+      id = "qc_3",
+      dateKey = "2026-12-26",
+      itemName = "Paper Cup",
+      itemNameLower = "paper cup",
+      brandType = ItemCatalogUtils.NON_BRANDED,
+      qcPassedQty = 200.0,
+      packedQty = 200.0,
+      unit = "pcs"
+    )
+    val all = listOf(rec1, rec2, recNonBranded)
+    val summaries = QcLedgerCalculator.buildItemSummaries(all)
+    val brandedSummary = summaries.first { !it.isNonBranded }
+    val matching = QcLedgerCalculator.matchingRecordsForSummary(brandedSummary, all)
+    assertEquals(listOf("qc_2", "qc_1"), matching.map { it.id })
+
+    val specs = draftLinksToSpecs(
+      links = listOf(
+        DraftMaterialLinkRow(
+          linkId = 1L,
+          materialName = "Paper Straw",
+          materialUnit = "pcs",
+          materialNature = RawMaterialNature.COUNTABLE,
+          qtyPerPieceText = "2",
+          inputUnit = "pcs",
+          outEntryId = "out_existing_99"
+        )
+      ),
+      baseQty = 400.0,
+      expectedNature = RawMaterialNature.COUNTABLE
+    )
+    assertEquals(1, specs.size)
+    assertEquals("out_existing_99", specs.first().outEntryId)
+    assertEquals(800.0, specs.first().deductedQty, 0.001)
   }
 }

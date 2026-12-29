@@ -4749,10 +4749,11 @@ class DailyOpsRepository(
             require(rejectedQty >= 0.0 && rejectedQty <= 1_000_000.0) {
                 "Rejected quantity must be between 0 and 1,000,000."
             }
-            if (existingRecord != null && existingRecord.id.isNotBlank()) {
-                require(packedQty >= existingRecord.dispatchedQty - 0.001) {
-                    "Packed qty cannot be less than already dispatched qty (${DateKeyUtils.formatQty(existingRecord.dispatchedQty)})."
-                }
+            require(dispatchedQty >= 0.0 && dispatchedQty <= 1_000_000.0) {
+                "Dispatched quantity must be between 0 and 1,000,000."
+            }
+            require(packedQty >= dispatchedQty - 0.001) {
+                "Packed qty cannot be less than dispatched qty (${DateKeyUtils.formatQty(dispatchedQty)})."
             }
             val safeDispatchedQty = dispatchedQty.coerceIn(0.0, packedQty)
 

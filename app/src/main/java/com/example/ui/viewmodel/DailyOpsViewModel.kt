@@ -799,6 +799,10 @@ class DailyOpsViewModel(
         _showAllDates.value = !_showAllDates.value
     }
 
+    fun showAllDatesMode() {
+        _showAllDates.value = true
+    }
+
     fun updateSearchQuery(query: String) {
         _searchQuery.value = query
     }
@@ -1557,6 +1561,7 @@ class DailyOpsViewModel(
         qcPassedQty: Double,
         packedQty: Double,
         rejectedQty: Double,
+        dispatchedQty: Double = existingRecord?.dispatchedQty ?: 0.0,
         unit: String,
         inspectorName: String,
         packBatchNo: String,
@@ -1585,7 +1590,7 @@ class DailyOpsViewModel(
                 qcPassedQty = qcPassedQty,
                 packedQty = packedQty,
                 rejectedQty = rejectedQty,
-                dispatchedQty = existingRecord?.dispatchedQty ?: 0.0,
+                dispatchedQty = dispatchedQty,
                 unit = unit,
                 inspectorName = inspectorName,
                 packBatchNo = packBatchNo,

@@ -1162,6 +1162,7 @@ private fun DailyOpsMainFeature(
 
                                                 DailyOpsTab.QC -> QcScreen(
                                                     records = data.qcRecords,
+                                                    allRecords = data.allQcRecords,
                                                     summary = data.qcSummary,
                                                     searchQuery = data.searchQuery,
                                                     showDateBadge = data.showAllDates,
@@ -1175,6 +1176,7 @@ private fun DailyOpsMainFeature(
                                                         activeEditor = ActiveEditor.QcDispatch(rec)
                                                     },
                                                     onDeleteRecord = { recId -> viewModel.deleteQcRecord(recId) },
+                                                    onShowAllDates = { viewModel.showAllDatesMode() },
                                                     modifier = Modifier.weight(1f)
                                                 )
 
@@ -1606,7 +1608,7 @@ private fun DailyOpsMainFeature(
                     activeEditor = null
                 },
                 onSaveSingle = { dateKey, customerName, itemName, itemSize, brandType,
-                                 qcPassedQty, packedQty, rejectedQty, unit,
+                                 qcPassedQty, packedQty, rejectedQty, dispatchedQty, unit,
                                  inspectorName, packBatchNo, notes, rawMaterialLinks ->
                     viewModel.saveQcRecord(
                         existingRecord = editor.existing,
@@ -1618,6 +1620,7 @@ private fun DailyOpsMainFeature(
                         qcPassedQty = qcPassedQty,
                         packedQty = packedQty,
                         rejectedQty = rejectedQty,
+                        dispatchedQty = dispatchedQty,
                         unit = unit,
                         inspectorName = inspectorName,
                         packBatchNo = packBatchNo,

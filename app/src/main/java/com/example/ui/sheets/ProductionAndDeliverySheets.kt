@@ -6150,7 +6150,8 @@ fun DailyProductionEditorSheet(
                         materialUnit = l.materialUnit,
                         materialNature = RawMaterialNature.UNCOUNTABLE,
                         qtyPerPieceText = if (l.qtyPerPiece > 0.0) DateKeyUtils.formatQty(l.qtyPerPiece) else "",
-                        inputUnit = l.inputUnit.ifBlank { l.materialUnit }
+                        inputUnit = l.inputUnit.ifBlank { l.materialUnit },
+                        outEntryId = l.outEntryId
                     )
                 )
             }

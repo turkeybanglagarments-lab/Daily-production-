@@ -843,7 +843,8 @@ data class DraftMaterialLinkRow(
     val materialUnit: String = "kg",
     val materialNature: RawMaterialNature = RawMaterialNature.UNCOUNTABLE,
     val qtyPerPieceText: String = "",
-    val inputUnit: String = "g"
+    val inputUnit: String = "g",
+    val outEntryId: String = ""
 )
 
 fun draftLinksToSpecs(
@@ -870,7 +871,8 @@ fun draftLinksToSpecs(
             materialNature = expectedNature.name,
             qtyPerPiece = perPc,
             inputUnit = inUnit,
-            deductedQty = deducted
+            deductedQty = deducted,
+            outEntryId = row.outEntryId
         )
     }
 }
@@ -1182,6 +1184,7 @@ fun QcEditorSheet(
         qcPassedQty: Double,
         packedQty: Double,
         rejectedQty: Double,
+        dispatchedQty: Double,
         unit: String,
         inspectorName: String,
         packBatchNo: String,
@@ -1220,6 +1223,7 @@ fun QcEditorSheet(
     var singleCustomer by remember(existingRecord, prefillSummary) {
         mutableStateOf(existingRecord?.customerName ?: prefillSummary?.customerName.orEmpty())
     }
+    var showSingleCustMenu by remember { mutableStateOf(false) }
     var singleItem by remember(existingRecord, prefillSummary) {
         mutableStateOf(existingRecord?.itemName ?: prefillSummary?.itemName.orEmpty())
     }
@@ -1236,6 +1240,9 @@ fun QcEditorSheet(
     var singleRejectedText by remember(existingRecord) {
         mutableStateOf(existingRecord?.rejectedQty?.takeIf { it > 0.0 }?.let { DateKeyUtils.formatQty(it) } ?: "")
     }
+    var singleDispatchedText by remember(existingRecord) {
+        mutableStateOf(existingRecord?.dispatchedQty?.takeIf { it > 0.0 }?.let { DateKeyUtils.formatQty(it) } ?: "")
+    }
     var singleUnit by remember(existingRecord, prefillSummary) {
         mutableStateOf(existingRecord?.unit?.ifBlank { "pcs" } ?: prefillSummary?.unit?.ifBlank { "pcs" } ?: "pcs")
     }
@@ -1250,7 +1257,8 @@ fun QcEditorSheet(
                         materialUnit = link.materialUnit,
                         materialNature = RawMaterialNature.COUNTABLE,
                         qtyPerPieceText = if (link.qtyPerPiece > 0.0) DateKeyUtils.formatQty(link.qtyPerPiece) else "",
-                        inputUnit = link.inputUnit.ifBlank { link.materialUnit }
+                        inputUnit = link.inputUnit.ifBlank { link.materialUnit },
+                        outEntryId = link.outEntryId
                     )
                 )
             }
@@ -1722,7 +1730,7 @@ fun QcEditorSheet(
                 ) {
                     FilterChip(
                         selected = !isNonBranded,
-                        onClick = { singleBrand = ItemCatalogUtils.BRANDED },
+                        onClick = { singleBrand = ItemCatalogUtils.BRANDED; validationError = null },
                         label = { Text("Branded") },
                         modifier = Modifier
                             .weight(1f)
@@ -1730,20 +1738,73 @@ fun QcEditorSheet(
                     )
                     FilterChip(
                         selected = isNonBranded,
-                        onClick = { singleBrand = ItemCatalogUtils.NON_BRANDED },
+                        onClick = { singleBrand = ItemCatalogUtils.NON_BRANDED; validationError = null },
                         label = { Text("Non Branded") },
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
                     )
                 }
-                OutlinedTextField(
-                    value = singleCustomer,
-                    onValueChange = { singleCustomer = it.take(80); validationError = null },
-                    label = { Text(if (isNonBranded) "Customer Name (Optional)" else "Customer Name *") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = singleCustomer,
+                        onValueChange = { singleCustomer = it.take(80); validationError = null },
+                        label = { Text(if (isNonBranded) "Customer Name (Optional)" else "Customer Name *") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("qc_edit_customer_input")
+                    )
+                    if (customerOptions.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = { showSingleCustMenu = true },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text("Pick")
+                        }
+                        DropdownMenu(
+                            expanded = showSingleCustMenu,
+                            onDismissRequest = { showSingleCustMenu = false }
+                        ) {
+                            customerOptions.forEach { name ->
+                                DropdownMenuItem(
+                                    text = { Text(name) },
+                                    onClick = {
+                                        singleCustomer = name
+                                        showSingleCustMenu = false
+                                        validationError = null
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+                if (itemSuggestions.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        itemSuggestions.forEach { (name, sz, u) ->
+                            FilterChip(
+                                selected = singleItem.equals(name, ignoreCase = true),
+                                onClick = {
+                                    singleItem = name
+                                    if (sz.isNotBlank()) singleSize = sz
+                                    if (u.isNotBlank()) singleUnit = u
+                                    validationError = null
+                                },
+                                label = { Text(if (sz.isNotBlank()) "$name ($sz)" else name) },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
+                        }
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1753,7 +1814,9 @@ fun QcEditorSheet(
                         onValueChange = { singleItem = it.take(100); validationError = null },
                         label = { Text("Item Name *") },
                         singleLine = true,
-                        modifier = Modifier.weight(1.4f)
+                        modifier = Modifier
+                            .weight(1.4f)
+                            .testTag("qc_edit_item_input")
                     )
                     OutlinedTextField(
                         value = singleSize,
@@ -1777,7 +1840,9 @@ fun QcEditorSheet(
                         label = { Text("QC Qty *") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("qc_edit_passed_input")
                     )
                     OutlinedTextField(
                         value = singlePackedText,
@@ -1789,17 +1854,74 @@ fun QcEditorSheet(
                         label = { Text("Packed Qty") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("qc_edit_packed_input")
                     )
                     OutlinedTextField(
                         value = singleRejectedText,
-                        onValueChange = { singleRejectedText = it.take(10) },
+                        onValueChange = { singleRejectedText = it.take(10); validationError = null },
                         label = { Text("Rej.") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
-                        modifier = Modifier.weight(0.75f)
+                        modifier = Modifier
+                            .weight(0.75f)
+                            .testTag("qc_edit_rejected_input")
                     )
                 }
+                val parsedQcPreview = DateKeyUtils.parseNumber(singleQcText) ?: 0.0
+                val parsedPackPreview = if (singlePackedText.isBlank()) parsedQcPreview else (DateKeyUtils.parseNumber(singlePackedText) ?: 0.0)
+                val parsedDispPreview = if (singleDispatchedText.isBlank()) 0.0 else (DateKeyUtils.parseNumber(singleDispatchedText) ?: 0.0)
+                val previewReadyLeft = (parsedPackPreview - parsedDispPreview).coerceAtLeast(0.0)
+                val previewUnpackedLeft = (parsedQcPreview - parsedPackPreview).coerceAtLeast(0.0)
+                val unitLabelPreview = singleUnit.ifBlank { "pcs" }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = singleDispatchedText,
+                        onValueChange = { singleDispatchedText = it.take(10); validationError = null },
+                        label = { Text("Dispatched / Issued Qty") },
+                        placeholder = { Text("0") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("qc_edit_dispatched_input")
+                    )
+                    if (parsedDispPreview > parsedPackPreview + 0.001) {
+                        OutlinedButton(
+                            onClick = {
+                                singleDispatchedText = DateKeyUtils.formatQty(parsedPackPreview)
+                                validationError = null
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text("Match Pack")
+                        }
+                    } else if (parsedDispPreview > 0.001) {
+                        OutlinedButton(
+                            onClick = {
+                                singleDispatchedText = ""
+                                validationError = null
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text("Reset 0")
+                        }
+                    }
+                }
+                Text(
+                    text = "Ready Stock Left: ${DateKeyUtils.formatQty(previewReadyLeft)} $unitLabelPreview" +
+                        if (previewUnpackedLeft > 0.001) " • Unpacked: ${DateKeyUtils.formatQty(previewUnpackedLeft)} $unitLabelPreview" else "",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = JetBrainsMonoFamily,
+                    color = if (parsedDispPreview > parsedPackPreview + 0.001) NeonRose else NeonEmerald
+                )
+
                 OutlinedTextField(
                     value = singleUnit,
                     onValueChange = { singleUnit = it.take(20) },
@@ -1807,6 +1929,23 @@ fun QcEditorSheet(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Unit:", style = MaterialTheme.typography.labelSmall, color = TextNebulaMuted)
+                    listOf("pcs", "box", "pack", "kg", "dozen").forEach { presetUnit ->
+                        FilterChip(
+                            selected = singleUnit.equals(presetUnit, ignoreCase = true),
+                            onClick = { singleUnit = presetUnit },
+                            label = { Text(presetUnit) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
+                    }
+                }
                 RawMaterialLinksEditorSection(
                     expectedNature = RawMaterialNature.COUNTABLE,
                     links = singleLinks,
@@ -1934,6 +2073,7 @@ fun QcEditorSheet(
                         val qcVal = DateKeyUtils.parseNumber(singleQcText)
                         val packVal = if (singlePackedText.isBlank()) (qcVal ?: 0.0) else DateKeyUtils.parseNumber(singlePackedText)
                         val rejVal = if (singleRejectedText.isBlank()) 0.0 else DateKeyUtils.parseNumber(singleRejectedText)
+                        val dispVal = if (singleDispatchedText.isBlank()) 0.0 else DateKeyUtils.parseNumber(singleDispatchedText)
                         val cleanItem = ItemCatalogUtils.normalizeItemName(singleItem)
                         when {
                             singleBrand == ItemCatalogUtils.BRANDED && singleCustomer.isBlank() ->
@@ -1946,8 +2086,10 @@ fun QcEditorSheet(
                                 validationError = "Enter a valid Packed Qty >= 0."
                             rejVal == null || rejVal < 0.0 ->
                                 validationError = "Enter a valid Rejected Qty >= 0."
-                            existingRecord != null && packVal < existingRecord.dispatchedQty - 0.001 ->
-                                validationError = "Packed qty cannot be less than dispatched qty (${DateKeyUtils.formatQty(existingRecord.dispatchedQty)})."
+                            dispVal == null || dispVal < 0.0 ->
+                                validationError = "Enter a valid Dispatched Qty >= 0."
+                            dispVal > packVal + 0.001 ->
+                                validationError = "Dispatched qty (${DateKeyUtils.formatQty(dispVal)}) cannot exceed packed qty (${DateKeyUtils.formatQty(packVal)}). Adjust Dispatched Qty or increase Packed Qty."
                             else -> {
                                 validationError = null
                                 val specs = draftLinksToSpecs(
@@ -1964,6 +2106,7 @@ fun QcEditorSheet(
                                     qcVal,
                                     packVal,
                                     rejVal,
+                                    dispVal.coerceIn(0.0, packVal),
                                     singleUnit.trim().ifBlank { "pcs" },
                                     inspectorName,
                                     packBatchNo,
