@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.LocalShipping
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -69,6 +70,8 @@ import com.example.data.model.DailyProductionConsumption
 import com.example.data.model.DailyProductionPoolCalculator
 import com.example.data.model.DailyProductionPoolSummary
 import com.example.data.model.DateKeyUtils
+import com.example.data.model.Dec2026ProductionRawMaterialSync
+import com.example.data.model.Dec2026SyncOverview
 import com.example.data.model.DeliveryRecord
 import com.example.data.model.ProductionBatch
 import com.example.data.model.ProductionPriceCalculator
@@ -101,10 +104,14 @@ fun ProductionScreen(
     batches: List<ProductionBatch>,
     customerPrevDueMap: Map<String, CustomerProductionDueSummary>,
     deliveriesByBatchId: Map<String, List<DeliveryRecord>> = emptyMap(),
+    qcQtyByBatchId: Map<String, Double> = emptyMap(),
     dailyProductionPools: List<DailyProductionPoolSummary> = emptyList(),
     activeDateKey: String = DateKeyUtils.todayKey(),
     showDateBadge: Boolean,
+    dec2026SyncOverview: Dec2026SyncOverview = Dec2026SyncOverview(),
+    onOpenDec2026Sync: () -> Unit = {},
     onAddBatch: () -> Unit,
+    onAddMultiCustomerBatch: (() -> Unit)? = null,
     onEditBatch: (ProductionBatch) -> Unit,
     onLogProductionRun: (ProductionBatch) -> Unit,
     onStepBatch: (ProductionBatch, Double) -> Unit,
@@ -131,6 +138,14 @@ fun ProductionScreen(
         dailyProductionPools.filter { it.totalAvailableQty > 0.001 }
     }
     var expandDailyPoolsBanner by remember { mutableStateOf(false) }
+    val showDec2026SyncBanner = remember(dec2026SyncOverview, activeDateKey, showDateBadge) {
+        dec2026SyncOverview.hasAnyDec26Activity && (
+            Dec2026ProductionRawMaterialSync.isDecember2026DateKey(activeDateKey) ||
+                showDateBadge ||
+                dec2026SyncOverview.pendingSyncBatchesCount > 0 ||
+                dec2026SyncOverview.missingRecipeBatchesCount > 0
+            )
+    }
 
     val filtered = remember(batches, statusFilter, onlyWithPrevDue, onlyUrgent, customerPrevDueMap) {
         batches.filter { batch ->
@@ -207,6 +222,38 @@ fun ProductionScreen(
             }
         }
 
+        if (onAddMultiCustomerBatch != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onAddMultiCustomerBatch,
+                    border = BorderStroke(1.dp, CyberPurple.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("open_multi_customer_prod_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = null,
+                        tint = CyberPurple,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Multi-Customer (Same Date)",
+                        color = NeonCyan,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -270,6 +317,12 @@ fun ProductionScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (showDec2026SyncBanner) {
+                    Dec2026SyncBannerCard(
+                        overview = dec2026SyncOverview,
+                        onOpenSync = onOpenDec2026Sync
+                    )
+                }
                 if (availableDailyPools.isNotEmpty()) {
                     DailyProdAvailableBannerCard(
                         pools = availableDailyPools,
@@ -291,6 +344,14 @@ fun ProductionScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 104.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (showDec2026SyncBanner) {
+                    item(key = "dec2026_sync_banner") {
+                        Dec2026SyncBannerCard(
+                            overview = dec2026SyncOverview,
+                            onOpenSync = onOpenDec2026Sync
+                        )
+                    }
+                }
                 if (availableDailyPools.isNotEmpty()) {
                     item(key = "daily_prod_available_banner") {
                         DailyProdAvailableBannerCard(
@@ -305,6 +366,7 @@ fun ProductionScreen(
                     ProductionBatchCard(
                         batch = batch,
                         linkedDeliveries = deliveriesByBatchId[batch.id].orEmpty(),
+                        qcPassedQty = qcQtyByBatchId[batch.id] ?: 0.0,
                         dailyProductionPools = availableDailyPools,
                         activeDateKey = activeDateKey,
                         prevDue = customerPrevDueMap[batch.id],
@@ -381,6 +443,7 @@ private val DeepSwitchThumb = Color(0xFF060B1E)
 private fun ProductionBatchCard(
     batch: ProductionBatch,
     linkedDeliveries: List<DeliveryRecord>,
+    qcPassedQty: Double = 0.0,
     dailyProductionPools: List<DailyProductionPoolSummary>,
     activeDateKey: String,
     prevDue: CustomerProductionDueSummary?,
@@ -408,8 +471,17 @@ private fun ProductionBatchCard(
     }
     var expandPrevDue by remember(batch.id) { mutableStateOf(false) }
     var expandRunDispatchHistory by remember(batch.id) { mutableStateOf(false) }
-    val dailyProdMatch = remember(batch, dailyProductionPools) {
-        computeBatchDailyProdMatch(batch, dailyProductionPools)
+    val effectiveRunDate = remember(batch.dateKey, activeDateKey, showDateBadge) {
+        if (showDateBadge) {
+            DateKeyUtils.normalizeDateKey(batch.dateKey) ?: activeDateKey
+        } else {
+            DateKeyUtils.normalizeDateKey(activeDateKey)
+                ?: DateKeyUtils.normalizeDateKey(batch.dateKey)
+                ?: DateKeyUtils.todayKey()
+        }
+    }
+    val dailyProdMatch = remember(batch, dailyProductionPools, effectiveRunDate) {
+        computeBatchDailyProdMatch(batch, dailyProductionPools, effectiveRunDate)
     }
 
     GlassNeonCard(
@@ -471,6 +543,13 @@ private fun ProductionBatchCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (qcPassedQty > 0.0) {
+                        StatusBadge(
+                            "QC ${DateKeyUtils.formatQty(qcPassedQty)}",
+                            StatusSuccessBg,
+                            StatusSuccessFg
+                        )
+                    }
                     if (batch.urgentDelivery) {
                         StatusBadge("URGENT", StatusDangerBg, StatusDangerFg)
                     }
@@ -1368,12 +1447,15 @@ private data class BatchDailyProdMatch(
 
 private fun computeBatchDailyProdMatch(
     batch: ProductionBatch,
-    pools: List<DailyProductionPoolSummary>
+    pools: List<DailyProductionPoolSummary>,
+    runDateKey: String = DateKeyUtils.todayKey()
 ): BatchDailyProdMatch {
     if (pools.isEmpty()) {
         return BatchDailyProdMatch(false, 0.0, emptyList(), emptyList(), emptyList())
     }
-    val today = DateKeyUtils.todayKey()
+    val today = DateKeyUtils.normalizeDateKey(runDateKey)
+        ?: DateKeyUtils.normalizeDateKey(batch.dateKey)
+        ?: DateKeyUtils.todayKey()
     val remainingPoolMap = mutableMapOf<String, Double>()
     val runLines = mutableListOf<ProductionRunEntry>()
     val consumptions = mutableListOf<DailyProductionConsumption>()
@@ -1617,4 +1699,61 @@ private fun DailyProdAvailableBannerCard(
         }
     }
 }
+
+@Composable
+private fun Dec2026SyncBannerCard(
+    overview: Dec2026SyncOverview,
+    onOpenSync: () -> Unit
+) {
+    val needsAttention = overview.pendingSyncBatchesCount > 0 || overview.missingRecipeBatchesCount > 0
+    val accent = when {
+        overview.missingRecipeBatchesCount > 0 -> PrestigeGold
+        overview.pendingSyncBatchesCount > 0 -> NeonCyan
+        else -> NeonEmerald
+    }
+    GlassNeonCard(
+        borderStart = accent.copy(alpha = 0.65f),
+        borderEnd = accent.copy(alpha = 0.35f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("prod_dec26_sync_banner")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Dec 2026 Production ↔ Raw Material",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = accent
+                )
+                Text(
+                    text = "Synced: ${overview.syncedBatchesCount}/${overview.producedBatchesCount} • Pending: ${overview.pendingSyncBatchesCount} • Needs Recipe: ${overview.missingRecipeBatchesCount}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = JetBrainsMonoFamily,
+                    color = TextIcePrimary
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            FilledTonalButton(
+                onClick = onOpenSync,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("open_dec26_sync_from_prod_btn")
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Sync,
+                    contentDescription = "Open Dec 2026 Raw Material Balance",
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(if (needsAttention) "Balance" else "Review")
+            }
+        }
+    }
+}
+
 

@@ -96,6 +96,7 @@ fun CollectPaymentSheet(
     order: CustomerOrder,
     pendingConditionDeliveries: List<DeliveryRecord> = emptyList(),
     collectorSuggestions: List<String> = emptyList(),
+    defaultDateKey: String = DateKeyUtils.todayKey(),
     isSaving: Boolean,
     saveError: String? = null,
     onDismiss: () -> Unit,
@@ -105,7 +106,9 @@ fun CollectPaymentSheet(
         paymentMethod: String,
         collectedBy: String,
         referenceNote: String,
-        markConditionDeliveryIds: List<String>
+        markConditionDeliveryIds: List<String>,
+        chequeNumber: String,
+        chequePersonName: String
     ) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(
@@ -117,8 +120,8 @@ fun CollectPaymentSheet(
     var amountText by remember(order.id, remainingDue) {
         mutableStateOf(DateKeyUtils.formatQty(remainingDue))
     }
-    var paidDateKey by remember(order.id) {
-        mutableStateOf(DateKeyUtils.todayKey())
+    var paidDateKey by remember(order.id, defaultDateKey) {
+        mutableStateOf(DateKeyUtils.normalizeDateKey(defaultDateKey) ?: DateKeyUtils.todayKey())
     }
     var selectedMethod by remember(order.id, pendingConditionDeliveries) {
         mutableStateOf(
@@ -137,6 +140,8 @@ fun CollectPaymentSheet(
         }
     }
     var customMethodText by remember(order.id) { mutableStateOf("") }
+    var chequeNumber by remember(order.id) { mutableStateOf("") }
+    var chequePersonName by remember(order.id) { mutableStateOf("") }
     var collectedBy by remember(order.id) {
         mutableStateOf(order.lastCollectedBy.trim().take(80))
     }
@@ -405,6 +410,49 @@ fun CollectPaymentSheet(
                 )
             }
 
+            val activeOrderMethod = if (selectedMethod == "Other") customMethodText.trim() else selectedMethod
+            if (PaymentChannels.isChequeMethod(activeOrderMethod)) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = NeonCyan.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("order_collect_cheque_section")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Cheque Details (জমা / Deposit)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = NeonCyan
+                        )
+                        OutlinedTextField(
+                            value = chequeNumber,
+                            onValueChange = { chequeNumber = it.take(60) },
+                            label = { Text("Cheque Number (চেক নম্বর)") },
+                            placeholder = { Text("e.g., CHQ-458921") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("collect_order_cheque_number_input")
+                        )
+                        OutlinedTextField(
+                            value = chequePersonName,
+                            onValueChange = { chequePersonName = it.take(80) },
+                            label = { Text("Deposited / Submitted By (জমাকারীর নাম)") },
+                            placeholder = { Text("Name of person depositing/handing over cheque") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("collect_order_cheque_person_input")
+                        )
+                    }
+                }
+            }
+
             // Collected By (Who collected the money)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedTextField(
@@ -583,9 +631,13 @@ fun CollectPaymentSheet(
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     order.paymentHistory.asReversed().forEach { entry ->
                         val bySuffix = if (entry.collectedBy.isNotBlank()) " • by ${entry.collectedBy}" else ""
+                        val chequeSuffix = buildString {
+                            if (entry.chequeNumber.isNotBlank()) append(" • Cheque #${entry.chequeNumber}")
+                            if (entry.chequePersonName.isNotBlank()) append(" (Depositor: ${entry.chequePersonName})")
+                        }
                         val noteSuffix = if (entry.referenceNote.isNotBlank()) " (${entry.referenceNote})" else ""
                         Text(
-                            text = "• ${entry.paidDate} — ${DateKeyUtils.formatCurrency(entry.amount)} via ${entry.paymentMethod}$bySuffix$noteSuffix",
+                            text = "• ${entry.paidDate} — ${DateKeyUtils.formatCurrency(entry.amount)} via ${entry.paymentMethod}$chequeSuffix$bySuffix$noteSuffix",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextNebulaMuted
                         )
@@ -634,13 +686,16 @@ fun CollectPaymentSheet(
                             }
                             else -> {
                                 validationError = null
+                                val isCheque = PaymentChannels.isChequeMethod(resolvedMethod)
                                 onConfirmPayment(
                                     amt.coerceAtMost(remainingDue),
                                     paidDateKey,
                                     resolvedMethod,
                                     collectedBy.trim(),
                                     referenceNote.trim(),
-                                    selectedConditionIds.toList()
+                                    selectedConditionIds.toList(),
+                                    if (isCheque) chequeNumber.trim().take(60) else "",
+                                    if (isCheque) chequePersonName.trim().take(80) else ""
                                 )
                             }
                         }
@@ -703,6 +758,7 @@ fun CollectPaymentSheet(
 fun CollectDeliveryPaymentSheet(
     delivery: DeliveryRecord,
     collectorSuggestions: List<String> = emptyList(),
+    defaultDateKey: String = DateKeyUtils.todayKey(),
     isSaving: Boolean,
     saveError: String? = null,
     onDismiss: () -> Unit,
@@ -712,7 +768,9 @@ fun CollectDeliveryPaymentSheet(
         paymentMethod: String,
         collectedBy: String,
         referenceNote: String,
-        alsoSyncLinkedOrder: Boolean
+        alsoSyncLinkedOrder: Boolean,
+        chequeNumber: String,
+        chequePersonName: String
     ) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(
@@ -725,8 +783,8 @@ fun CollectDeliveryPaymentSheet(
     var amountText by remember(delivery.id, collectibleDue) {
         mutableStateOf(DateKeyUtils.formatQty(collectibleDue))
     }
-    var paidDateKey by remember(delivery.id) {
-        mutableStateOf(DateKeyUtils.todayKey())
+    var paidDateKey by remember(delivery.id, defaultDateKey) {
+        mutableStateOf(DateKeyUtils.normalizeDateKey(defaultDateKey) ?: DateKeyUtils.todayKey())
     }
     var selectedMethod by remember(delivery.id) {
         val last = delivery.lastPaymentMethod
@@ -738,6 +796,8 @@ fun CollectDeliveryPaymentSheet(
         )
     }
     var customMethodText by remember(delivery.id) { mutableStateOf("") }
+    var chequeNumber by remember(delivery.id) { mutableStateOf("") }
+    var chequePersonName by remember(delivery.id) { mutableStateOf("") }
     var collectedBy by remember(delivery.id) {
         mutableStateOf(delivery.lastCollectedBy.ifBlank { delivery.driverName }.trim().take(80))
     }
@@ -989,6 +1049,49 @@ fun CollectDeliveryPaymentSheet(
                 )
             }
 
+            val activeDelivMethod = if (selectedMethod == "Other") customMethodText.trim() else selectedMethod
+            if (PaymentChannels.isChequeMethod(activeDelivMethod)) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = NeonCyan.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("deliv_collect_cheque_section")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Cheque Details (জমা / Deposit)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = NeonCyan
+                        )
+                        OutlinedTextField(
+                            value = chequeNumber,
+                            onValueChange = { chequeNumber = it.take(60) },
+                            label = { Text("Cheque Number (চেক নম্বর)") },
+                            placeholder = { Text("e.g., CHQ-458921") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("collect_deliv_cheque_number_input")
+                        )
+                        OutlinedTextField(
+                            value = chequePersonName,
+                            onValueChange = { chequePersonName = it.take(80) },
+                            label = { Text("Deposited / Submitted By (জমাকারীর নাম)") },
+                            placeholder = { Text("Name of person depositing/handing over cheque") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("collect_deliv_cheque_person_input")
+                        )
+                    }
+                }
+            }
+
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedTextField(
                     value = collectedBy,
@@ -1095,9 +1198,13 @@ fun CollectDeliveryPaymentSheet(
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     delivery.paymentHistory.asReversed().forEach { entry ->
                         val bySuffix = if (entry.collectedBy.isNotBlank()) " • ${entry.collectedBy}" else ""
+                        val chequeSuffix = buildString {
+                            if (entry.chequeNumber.isNotBlank()) append(" • Cheque #${entry.chequeNumber}")
+                            if (entry.chequePersonName.isNotBlank()) append(" (Depositor: ${entry.chequePersonName})")
+                        }
                         val refSuffix = if (entry.referenceNote.isNotBlank()) " (${entry.referenceNote})" else ""
                         Text(
-                            text = "• ${entry.paidDate} — ${DateKeyUtils.formatCurrency(entry.amount)} via ${entry.paymentMethod}$bySuffix$refSuffix",
+                            text = "• ${entry.paidDate} — ${DateKeyUtils.formatCurrency(entry.amount)} via ${entry.paymentMethod}$chequeSuffix$bySuffix$refSuffix",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextNebulaMuted
                         )
@@ -1142,13 +1249,16 @@ fun CollectDeliveryPaymentSheet(
                             }
                             else -> {
                                 validationError = null
+                                val isCheque = PaymentChannels.isChequeMethod(resolvedMethod)
                                 onConfirmPayment(
                                     amt.coerceAtMost(collectibleDue),
                                     paidDateKey,
                                     resolvedMethod,
                                     collectedBy.trim(),
                                     referenceNote.trim(),
-                                    syncOrderChecked
+                                    syncOrderChecked,
+                                    if (isCheque) chequeNumber.trim().take(60) else "",
+                                    if (isCheque) chequePersonName.trim().take(80) else ""
                                 )
                             }
                         }

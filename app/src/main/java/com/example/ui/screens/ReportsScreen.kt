@@ -157,6 +157,7 @@ fun ReportsScreen(
     var selectedMode by rememberSaveable { mutableStateOf(initialMode ?: ReportMode.DAILY_WISE) }
     var shareFormat by rememberSaveable { mutableStateOf(ReportExportFormat.PDF) }
     var dailyDateKey by rememberSaveable(dashboard.selectedDateKey) { mutableStateOf(dashboard.selectedDateKey) }
+    var dailyAllDates by rememberSaveable(dashboard.showAllDates) { mutableStateOf(dashboard.showAllDates) }
     var rangeStartKey by rememberSaveable { mutableStateOf(DateKeyUtils.shiftDays(DateKeyUtils.todayKey(), -6)) }
     var rangeEndKey by rememberSaveable { mutableStateOf(DateKeyUtils.todayKey()) }
     var filterQuery by rememberSaveable { mutableStateOf("") }
@@ -234,6 +235,7 @@ fun ReportsScreen(
     val reportDoc = remember(
         selectedMode,
         dailyDateKey,
+        dailyAllDates,
         rangeStartKey,
         rangeEndKey,
         filterQuery,
@@ -262,6 +264,7 @@ fun ReportsScreen(
             allOrders = dashboard.allOrders,
             allProductions = dashboard.allProductions,
             allDeliveries = dashboard.allDeliveries,
+            showAllDates = dailyAllDates,
             selectedCustomerKey = selectedCustomerKey,
             selectedCustomerOption = selectedCustomerOption,
             customerUseDateRange = customerUseDateRange,
@@ -772,52 +775,113 @@ fun ReportsScreen(
                         ReportMode.DAILY_WISE -> {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                IconButton(onClick = { dailyDateKey = DateKeyUtils.shiftDays(dailyDateKey, -1) }) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                                        contentDescription = "Previous day",
-                                        tint = NeonCyan
-                                    )
-                                }
+                                QuickSelectableChip(
+                                    label = "All Dates",
+                                    selected = dailyAllDates,
+                                    onClick = { dailyAllDates = true },
+                                    modifier = Modifier.testTag("report_daily_all_dates_chip")
+                                )
+                                QuickSelectableChip(
+                                    label = "Pick Date",
+                                    selected = !dailyAllDates,
+                                    onClick = { dailyAllDates = false },
+                                    modifier = Modifier.testTag("report_daily_single_date_chip")
+                                )
+                            }
+                            if (dailyAllDates) {
                                 Surface(
                                     onClick = { activeDateField = DateTargetField.DAILY },
                                     shape = RoundedCornerShape(12.dp),
-                                    color = CosmicNavySurface.copy(alpha = 0.85f),
-                                    border = BorderStroke(1.dp, NeonCyan.copy(0.5f)),
+                                    color = PrestigeGold.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, PrestigeGold.copy(0.6f)),
                                     modifier = Modifier
-                                        .weight(1f)
+                                        .fillMaxWidth()
                                         .heightIn(min = 48.dp)
+                                        .testTag("report_daily_all_dates_banner")
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.Center
+                                        horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.CalendarMonth,
-                                            contentDescription = null,
-                                            tint = NeonCyan,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.CalendarMonth,
+                                                contentDescription = null,
+                                                tint = PrestigeGold,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = "All Dates (Complete Ledger)",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = TextIcePrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                         Text(
-                                            text = DateKeyUtils.formatDisplay(dailyDateKey),
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = TextIcePrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            text = "Pick date",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = PrestigeGold
                                         )
                                     }
                                 }
-                                IconButton(onClick = { dailyDateKey = DateKeyUtils.shiftDays(dailyDateKey, 1) }) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                        contentDescription = "Next day",
-                                        tint = NeonCyan
-                                    )
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    IconButton(onClick = { dailyDateKey = DateKeyUtils.shiftDays(dailyDateKey, -1) }) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                            contentDescription = "Previous day",
+                                            tint = NeonCyan
+                                        )
+                                    }
+                                    Surface(
+                                        onClick = { activeDateField = DateTargetField.DAILY },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = CosmicNavySurface.copy(alpha = 0.85f),
+                                        border = BorderStroke(1.dp, NeonCyan.copy(0.5f)),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.CalendarMonth,
+                                                contentDescription = null,
+                                                tint = NeonCyan,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = DateKeyUtils.formatDisplay(dailyDateKey),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = TextIcePrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    IconButton(onClick = { dailyDateKey = DateKeyUtils.shiftDays(dailyDateKey, 1) }) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                            contentDescription = "Next day",
+                                            tint = NeonCyan
+                                        )
+                                    }
                                 }
                             }
                             ReportFilterBox(
@@ -852,6 +916,20 @@ fun ReportsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 val today = DateKeyUtils.todayKey()
+                                QuickRangeChip(
+                                    label = "All Dates",
+                                    modifier = Modifier.testTag("report_datewise_all_dates_chip")
+                                ) {
+                                    val earliestEntry = (
+                                        dashboard.allOrders.mapNotNull { DateKeyUtils.normalizeDateKey(it.dateKey) } +
+                                            dashboard.allProductions.mapNotNull { DateKeyUtils.normalizeDateKey(it.dateKey) } +
+                                            dashboard.allDeliveries.mapNotNull { DateKeyUtils.normalizeDateKey(it.dateKey) } +
+                                            dashboard.allExpenses.mapNotNull { DateKeyUtils.normalizeDateKey(it.dateKey) } +
+                                            listOf("2020-01-01")
+                                        ).minOrNull() ?: "2020-01-01"
+                                    rangeStartKey = earliestEntry
+                                    rangeEndKey = DateKeyUtils.shiftDays(today, 30)
+                                }
                                 QuickRangeChip("Today") {
                                     rangeStartKey = today
                                     rangeEndKey = today
@@ -864,10 +942,6 @@ fun ReportsScreen(
                                     rangeStartKey = DateKeyUtils.shiftDays(today, -29)
                                     rangeEndKey = today
                                 }
-                                QuickRangeChip("All Time") {
-                                    rangeStartKey = "2020-01-01"
-                                    rangeEndKey = DateKeyUtils.shiftDays(today, 30)
-                                }
                             }
                         }
 
@@ -878,9 +952,10 @@ fun ReportsScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     QuickSelectableChip(
-                                        label = "All Time",
+                                        label = "All Dates",
                                         selected = !customerUseDateRange,
-                                        onClick = { customerUseDateRange = false }
+                                        onClick = { customerUseDateRange = false },
+                                        modifier = Modifier.testTag("report_customer_all_dates_chip")
                                     )
                                     QuickSelectableChip(
                                         label = "Date Range",
@@ -913,6 +988,9 @@ fun ReportsScreen(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         val today = DateKeyUtils.todayKey()
+                                        QuickRangeChip("All Dates") {
+                                            customerUseDateRange = false
+                                        }
                                         QuickRangeChip("Today") {
                                             rangeStartKey = today
                                             rangeEndKey = today
@@ -948,9 +1026,10 @@ fun ReportsScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     QuickSelectableChip(
-                                        label = "All Time",
+                                        label = "All Dates",
                                         selected = !itemUseDateRange,
-                                        onClick = { itemUseDateRange = false }
+                                        onClick = { itemUseDateRange = false },
+                                        modifier = Modifier.testTag("report_product_all_dates_chip")
                                     )
                                     QuickSelectableChip(
                                         label = "Date Range",
@@ -983,6 +1062,9 @@ fun ReportsScreen(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         val today = DateKeyUtils.todayKey()
+                                        QuickRangeChip("All Dates") {
+                                            itemUseDateRange = false
+                                        }
                                         QuickRangeChip("Today") {
                                             rangeStartKey = today
                                             rangeEndKey = today
@@ -1316,7 +1398,10 @@ fun ReportsScreen(
                         pickerState.selectedDateMillis?.let { millis ->
                             val picked = DateKeyUtils.fromMillis(millis)
                             when (field) {
-                                DateTargetField.DAILY -> dailyDateKey = picked
+                                DateTargetField.DAILY -> {
+                                    dailyDateKey = picked
+                                    dailyAllDates = false
+                                }
                                 DateTargetField.RANGE_START -> rangeStartKey = picked
                                 DateTargetField.RANGE_END -> rangeEndKey = picked
                             }
@@ -2738,6 +2823,7 @@ private fun DateRangeChipButton(
 @Composable
 private fun QuickRangeChip(
     label: String,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Surface(
@@ -2745,7 +2831,7 @@ private fun QuickRangeChip(
         shape = RoundedCornerShape(100.dp),
         color = GlassNavySurface.copy(alpha = 0.8f),
         border = BorderStroke(1.dp, CyberPurple.copy(0.5f)),
-        modifier = Modifier.heightIn(min = 48.dp)
+        modifier = modifier.heightIn(min = 48.dp)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -2765,6 +2851,7 @@ private fun QuickRangeChip(
 private fun QuickSelectableChip(
     label: String,
     selected: Boolean,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Surface(
@@ -2775,7 +2862,7 @@ private fun QuickSelectableChip(
             1.dp,
             if (selected) PrestigeGold else CyberPurple.copy(0.5f)
         ),
-        modifier = Modifier.heightIn(min = 48.dp)
+        modifier = modifier.heightIn(min = 48.dp)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),

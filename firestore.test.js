@@ -1773,7 +1773,7 @@ test("deliveries support non-COD DUE/PARTIAL/PAID payment terms and multi-channe
 
 test("Orders, productions, and deliveries validate gift boolean cleanly", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const orderRef = aliceDb.collection("orders").doc("order_gift_valid");
+  const orderRef = aliceDb.doc(`users/${ALICE_UID}/orders/order_gift_valid`);
   await assertSucceeds(
     orderRef.set(
       validOrderPayload(ALICE_UID, {
@@ -1791,11 +1791,17 @@ test("Orders, productions, and deliveries validate gift boolean cleanly", async 
         ],
         subtotalAmount: 0,
         totalAmount: 0,
+        paidAmount: 0,
+        paymentStatus: "UNPAID",
+        lastPaidDate: "",
+        lastPaymentMethod: "",
+        lastCollectedBy: "",
+        paymentHistory: [],
       })
     )
   );
   await assertFails(
-    aliceDb.collection("orders").doc("order_gift_invalid").set(
+    aliceDb.doc(`users/${ALICE_UID}/orders/order_gift_invalid`).set(
       validOrderPayload(ALICE_UID, {
         items: [
           {
@@ -1814,51 +1820,406 @@ test("Orders, productions, and deliveries validate gift boolean cleanly", async 
   );
 
   await assertSucceeds(
-    aliceDb.collection("productions").doc("prod_gift_valid").set({
-      userId: ALICE_UID,
-      dateKey: "2026-12-27",
-      productName: "Gift Spoon",
-      items: [
-        {
-          itemName: "Gift Spoon",
-          targetQty: 10,
-          producedQty: 10,
-          deliveredQty: 0,
-          unit: "pcs",
-          unitPrice: 0,
-          gift: true,
-        },
-      ],
-      targetQty: 10,
-      producedQty: 10,
-      deliveredQty: 0,
-      unit: "pcs",
-      status: "COMPLETED",
-      createdAt: new Date(Date.now() - 1000),
-      updatedAt: new Date(Date.now() - 1000),
-    })
+    aliceDb.doc(`users/${ALICE_UID}/productions/prod_gift_valid`).set(
+      validProductionPayload(ALICE_UID, {
+        dateKey: "2026-12-27",
+        productName: "Gift Spoon",
+        items: [
+          {
+            itemName: "Gift Spoon",
+            targetQty: 10,
+            producedQty: 10,
+            deliveredQty: 0,
+            unit: "pcs",
+            unitPrice: 0,
+            gift: true,
+          },
+        ],
+        targetQty: 10,
+        producedQty: 10,
+        deliveredQty: 0,
+        unit: "pcs",
+        status: "COMPLETED",
+      })
+    )
   );
 
   await assertSucceeds(
-    aliceDb.collection("deliveries").doc("deliv_gift_valid").set({
-      userId: ALICE_UID,
-      dateKey: "2026-12-27",
-      customerName: "Rahim Traders",
-      itemsSummary: "Gift Spoon (10 pcs • Gift)",
-      items: [
+    aliceDb.doc(`users/${ALICE_UID}/deliveries/deliv_gift_valid`).set(
+      validDeliveryPayload(ALICE_UID, {
+        dateKey: "2026-12-27",
+        customerName: "Rahim Traders",
+        itemsSummary: "Gift Spoon (10 pcs • Gift)",
+        items: [
+          {
+            itemName: "Gift Spoon",
+            qty: 10,
+            unit: "pcs",
+            unitPrice: 0,
+            gift: true,
+          },
+        ],
+        codAmount: 0,
+        deliveryFee: 0,
+        status: "OUT_FOR_DELIVERY",
+      })
+    )
+  );
+});
+
+test("Cheque number and person name fields validate cleanly on expenses, orders, and deliveries", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+
+  // 1. Cheque Expense create & update succeed; oversized chequeNumber (> 60) or chequePersonName (> 80) fail
+  const expChequeRef = aliceDb.doc(`users/${ALICE_UID}/expenses/exp_cheque_1`);
+  await assertSucceeds(
+    expChequeRef.set(
+      validExpensePayload(ALICE_UID, {
+        paymentMethod: "Cheque",
+        chequeNumber: "CHQ-884120",
+        chequePersonName: "Tariqul Islam",
+        notes: "Paper mill supplier cheque",
+      })
+    )
+  );
+  await assertSucceeds(
+    expChequeRef.update({
+      dateKey: "2026-12-28",
+      category: "Raw Material",
+      title: "Kraft Paper Purchase",
+      amount: 5500,
+      paymentMethod: "Cheque",
+      chequeNumber: "CHQ-884121",
+      chequePersonName: "Kamrul Hasan",
+      notes: "Corrected cheque",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/expenses/exp_cheque_bad_num`).set(
+      validExpensePayload(ALICE_UID, {
+        paymentMethod: "Cheque",
+        chequeNumber: "C".repeat(65),
+        chequePersonName: "Tariqul Islam",
+      })
+    )
+  );
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/expenses/exp_cheque_bad_person`).set(
+      validExpensePayload(ALICE_UID, {
+        paymentMethod: "Cheque",
+        chequeNumber: "CHQ-101",
+        chequePersonName: "P".repeat(85),
+      })
+    )
+  );
+
+  // 2. Cheque Order create & due collection update succeed; oversized fields fail
+  const orderChequeRef = aliceDb.doc(`users/${ALICE_UID}/orders/order_cheque_1`);
+  await assertSucceeds(
+    orderChequeRef.set(
+      validOrderPayload(ALICE_UID, {
+        lastPaymentMethod: "Cheque",
+        lastCollectedBy: "Owner",
+        lastChequeNumber: "CHQ-5001",
+        lastChequePersonName: "Naimur Rahman",
+        paymentHistory: [
+          {
+            amount: 1000,
+            paidDate: "2026-12-18",
+            paymentMethod: "Cheque",
+            collectedBy: "Owner",
+            referenceNote: "Cheque #CHQ-5001 • Advance payment",
+            chequeNumber: "CHQ-5001",
+            chequePersonName: "Naimur Rahman",
+          },
+        ],
+      })
+    )
+  );
+  await assertSucceeds(
+    orderChequeRef.update({
+      paymentStatus: "PAID",
+      paidAmount: 3000,
+      lastPaidDate: "2026-12-28",
+      lastPaymentMethod: "Cheque",
+      lastCollectedBy: "Accounts",
+      lastChequeNumber: "CHQ-5002",
+      lastChequePersonName: "Sajid Ahmed",
+      paymentHistory: [
         {
-          itemName: "Gift Spoon",
-          qty: 10,
-          unit: "pcs",
-          unitPrice: 0,
-          gift: true,
+          amount: 1000,
+          paidDate: "2026-12-18",
+          paymentMethod: "Cheque",
+          collectedBy: "Owner",
+          referenceNote: "Cheque #CHQ-5001 • Advance payment",
+          chequeNumber: "CHQ-5001",
+          chequePersonName: "Naimur Rahman",
+        },
+        {
+          amount: 2000,
+          paidDate: "2026-12-28",
+          paymentMethod: "Cheque",
+          collectedBy: "Accounts",
+          referenceNote: "Cheque #CHQ-5002 • Final balance",
+          chequeNumber: "CHQ-5002",
+          chequePersonName: "Sajid Ahmed",
         },
       ],
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+  await assertFails(
+    orderChequeRef.update({
+      paymentStatus: "PAID",
+      paidAmount: 3000,
+      lastPaidDate: "2026-12-28",
+      lastPaymentMethod: "Cheque",
+      lastCollectedBy: "Accounts",
+      lastChequeNumber: "C".repeat(65),
+      lastChequePersonName: "Sajid Ahmed",
+      paymentHistory: [
+        {
+          amount: 3000,
+          paidDate: "2026-12-28",
+          paymentMethod: "Cheque",
+          collectedBy: "Accounts",
+          referenceNote: "Cheque",
+          chequeNumber: "C".repeat(65),
+          chequePersonName: "Sajid Ahmed",
+        },
+      ],
+      updatedAt: new Date(Date.now() - 250),
+    })
+  );
+
+  // 3. Cheque Delivery create & due collection update succeed; oversized lastChequePersonName fails
+  const delivChequeRef = aliceDb.doc(`users/${ALICE_UID}/deliveries/deliv_cheque_1`);
+  await assertSucceeds(
+    delivChequeRef.set(
+      validDeliveryPayload(ALICE_UID, {
+        orderId: "",
+        paymentTerm: "PARTIAL",
+        paidAmount: 1000,
+        dueAmount: 1400,
+        codAmount: 0,
+        lastPaidDate: "2026-12-27",
+        lastPaymentMethod: "Cheque",
+        lastCollectedBy: "Rafiq",
+        lastChequeNumber: "CHQ-9001",
+        lastChequePersonName: "Jamal Uddin",
+        paymentHistory: [
+          {
+            amount: 1000,
+            paidDate: "2026-12-27",
+            paymentMethod: "Cheque",
+            collectedBy: "Rafiq",
+            referenceNote: "Cheque #CHQ-9001 • Paid at dispatch",
+            chequeNumber: "CHQ-9001",
+            chequePersonName: "Jamal Uddin",
+          },
+        ],
+      })
+    )
+  );
+  await assertSucceeds(
+    delivChequeRef.update({
+      paymentTerm: "PAID",
+      paidAmount: 2400,
+      dueAmount: 0,
       codAmount: 0,
-      deliveryFee: 0,
-      status: "OUT_FOR_DELIVERY",
-      createdAt: new Date(Date.now() - 1000),
-      updatedAt: new Date(Date.now() - 1000),
+      lastPaidDate: "2026-12-28",
+      lastPaymentMethod: "Cheque",
+      lastCollectedBy: "Mehedi",
+      lastChequeNumber: "CHQ-9002",
+      lastChequePersonName: "Faruk Hossain",
+      paymentHistory: [
+        {
+          amount: 1000,
+          paidDate: "2026-12-27",
+          paymentMethod: "Cheque",
+          collectedBy: "Rafiq",
+          referenceNote: "Cheque #CHQ-9001 • Paid at dispatch",
+          chequeNumber: "CHQ-9001",
+          chequePersonName: "Jamal Uddin",
+        },
+        {
+          amount: 1400,
+          paidDate: "2026-12-28",
+          paymentMethod: "Cheque",
+          collectedBy: "Mehedi",
+          referenceNote: "Cheque #CHQ-9002 • Final due",
+          chequeNumber: "CHQ-9002",
+          chequePersonName: "Faruk Hossain",
+        },
+      ],
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  await assertFails(
+    delivChequeRef.update({
+      paymentTerm: "PAID",
+      paidAmount: 2400,
+      dueAmount: 0,
+      codAmount: 0,
+      lastPaidDate: "2026-12-28",
+      lastPaymentMethod: "Cheque",
+      lastCollectedBy: "Mehedi",
+      lastChequeNumber: "CHQ-9003",
+      lastChequePersonName: "F".repeat(85),
+      paymentHistory: [
+        {
+          amount: 2400,
+          paidDate: "2026-12-28",
+          paymentMethod: "Cheque",
+          collectedBy: "Mehedi",
+          referenceNote: "Cheque #CHQ-9003",
+          chequeNumber: "CHQ-9003",
+          chequePersonName: "F".repeat(85),
+        },
+      ],
+      updatedAt: new Date(Date.now() - 100),
     })
   );
 });
+
+test("Dec 2026 rawMaterialLinks and linkedRawMaterialIds validate cleanly across items, orders, productions, and AUTO-DEC26 OUT entries", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+  const sampleLinks = [
+    {
+      materialName: "White Sugar",
+      materialUnit: "kg",
+      materialNature: "UNCOUNTABLE",
+      qtyPerPiece: 5,
+      inputUnit: "g",
+    },
+    {
+      materialName: "Paper Cup",
+      materialUnit: "pcs",
+      materialNature: "COUNTABLE",
+      qtyPerPiece: 1,
+      inputUnit: "pcs",
+    },
+  ];
+
+  // 1. SavedItem accepts optional rawMaterialLinks on create & update
+  const itemRef = aliceDb.doc(`users/${ALICE_UID}/items/item_dec26_1`);
+  await assertSucceeds(
+    itemRef.set(validSavedItemPayload(ALICE_UID, { rawMaterialLinks: sampleLinks }))
+  );
+  await assertSucceeds(
+    itemRef.update({
+      rawMaterialLinks: sampleLinks.slice(0, 1),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Reject invalid materialNature in SavedItem rawMaterialLinks
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/items/item_dec26_bad`).set(
+      validSavedItemPayload(ALICE_UID, {
+        rawMaterialLinks: [
+          {
+            materialName: "White Sugar",
+            materialUnit: "kg",
+            materialNature: "INVALID_NATURE",
+            qtyPerPiece: 5,
+            inputUnit: "g",
+          },
+        ],
+      })
+    )
+  );
+
+  // 2. Order & Production accept mixed UNCOUNTABLE + COUNTABLE rawMaterialLinks + linkedRawMaterialIds
+  const orderRef = aliceDb.doc(`users/${ALICE_UID}/orders/order_dec26_1`);
+  await assertSucceeds(
+    orderRef.set(
+      validOrderPayload(ALICE_UID, {
+        dateKey: "2026-12-15",
+        items: [
+          {
+            itemName: "Sugar Cup",
+            itemSize: "Standard",
+            brandType: "Non Branded",
+            quantity: 100,
+            unit: "pcs",
+            unitPrice: 10,
+            lineTotal: 1000,
+            rawMaterialLinks: sampleLinks,
+          },
+        ],
+      })
+    )
+  );
+
+  const prodRef = aliceDb.doc(`users/${ALICE_UID}/productions/prod_dec26_1`);
+  await assertSucceeds(
+    prodRef.set(
+      validProductionPayload(ALICE_UID, {
+        dateKey: "2026-12-15",
+        orderId: "order_dec26_1",
+        productName: "Sugar Cup",
+        targetQty: 100,
+        producedQty: 50,
+        unit: "pcs",
+        rawMaterialLinks: sampleLinks,
+        linkedRawMaterialIds: [
+          "auto_dec26_prod_dec26_1_1111aaaa",
+          "auto_dec26_prod_dec26_1_2222bbbb",
+        ],
+        items: [
+          {
+            itemName: "Sugar Cup",
+            itemSize: "Standard",
+            brandType: "Non Branded",
+            targetQty: 100,
+            producedQty: 50,
+            deliveredQty: 0,
+            unit: "pcs",
+            unitPrice: 10,
+            rawMaterialLinks: sampleLinks,
+          },
+        ],
+      })
+    )
+  );
+
+  // Update linkedRawMaterialIds and rawMaterialEntries AUTO-DEC26 OUT batch together
+  const batch = aliceDb.batch();
+  batch.set(
+    aliceDb.doc(`users/${ALICE_UID}/rawMaterialEntries/auto_dec26_prod_dec26_1_1111aaaa`),
+    {
+      userId: ALICE_UID,
+      dateKey: "2026-12-15",
+      entryType: "OUT",
+      materialName: "White Sugar",
+      materialNameLower: "white sugar",
+      materialCategory: "",
+      materialSize: "",
+      materialNature: "UNCOUNTABLE",
+      sourceType: "DAILY_PRODUCTION",
+      sourceId: "prod_dec26_1",
+      quantity: 0.25,
+      unit: "kg",
+      unitCost: 120,
+      totalCost: 30,
+      paidAmount: 0,
+      supplierName: "",
+      referenceNo: "AUTO-DEC26",
+      usedFor: "Dec26 Prod: Sugar Cup (50 pcs)",
+      notes: "Sugar Cup: 5 g/pcs × 50",
+      createdAt: now,
+      updatedAt: now,
+    }
+  );
+  batch.update(prodRef, {
+    producedQty: 80,
+    linkedRawMaterialIds: ["auto_dec26_prod_dec26_1_1111aaaa"],
+    updatedAt: new Date(Date.now() - 300),
+  });
+  await assertSucceeds(batch.commit());
+});
+

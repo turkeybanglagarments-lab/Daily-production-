@@ -125,6 +125,25 @@ object PaymentChannels {
         val grp = channelGroup(method)
         return grp == "Bank" || grp == "Mobile Banking"
     }
+
+    fun isChequeMethod(method: String): Boolean =
+        method.trim().contains("cheque", ignoreCase = true)
+
+    fun formatChequeReference(
+        chequeNumber: String,
+        baseNote: String = ""
+    ): String {
+        val cleanCheque = chequeNumber.trim().take(60)
+        val cleanNote = baseNote.trim()
+        return when {
+            cleanCheque.isNotEmpty() && cleanNote.isNotEmpty() -> {
+                if (cleanNote.contains(cleanCheque, ignoreCase = true)) cleanNote
+                else "Cheque #$cleanCheque • $cleanNote"
+            }
+            cleanCheque.isNotEmpty() -> "Cheque #$cleanCheque"
+            else -> cleanNote
+        }.take(150)
+    }
 }
 
 @Keep
@@ -155,6 +174,7 @@ data class SavedItem(
     val unitPrice: Double = 0.0,
     val defaultCostPrice: Double = 0.0,
     val defaultProfitPercent: Double = 0.0,
+    val rawMaterialLinks: List<RawMaterialLinkSpec> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -221,7 +241,8 @@ data class OrderLineItem(
     val lineTotal: Double = 0.0,
     val costPrice: Double = 0.0,
     val profitPercent: Double = 0.0,
-    val gift: Boolean = false
+    val gift: Boolean = false,
+    val rawMaterialLinks: List<RawMaterialLinkSpec> = emptyList()
 ) {
     @get:Exclude
     val costTotal: Double
@@ -239,7 +260,8 @@ data class ProductionLineItem(
     val deliveredQty: Double = 0.0,
     val unit: String = "pcs",
     val unitPrice: Double = 0.0,
-    val gift: Boolean = false
+    val gift: Boolean = false,
+    val rawMaterialLinks: List<RawMaterialLinkSpec> = emptyList()
 ) {
     val readyToDeliverQty: Double get() = (producedQty - deliveredQty).coerceAtLeast(0.0)
     val remainingToProduceQty: Double get() = (targetQty - producedQty).coerceAtLeast(0.0)
@@ -286,7 +308,9 @@ data class PaymentEntry(
     val paidDate: String = DateKeyUtils.todayKey(),
     val paymentMethod: String = "Cash",
     val collectedBy: String = "",
-    val referenceNote: String = ""
+    val referenceNote: String = "",
+    val chequeNumber: String = "",
+    val chequePersonName: String = ""
 )
 
 @Keep
@@ -322,6 +346,8 @@ data class CustomerOrder(
     val lastPaidDate: String = "",
     val lastPaymentMethod: String = "",
     val lastCollectedBy: String = "",
+    val lastChequeNumber: String = "",
+    val lastChequePersonName: String = "",
     val paymentHistory: List<PaymentEntry> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -463,6 +489,8 @@ data class ProductionBatch(
     val shiftOrLine: String = "",
     val supervisor: String = "",
     val rawMaterialNotes: String = "",
+    val rawMaterialLinks: List<RawMaterialLinkSpec> = emptyList(),
+    val linkedRawMaterialIds: List<String> = emptyList(),
     val status: String = ProductionStatus.PLANNED.name,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -683,6 +711,8 @@ data class DeliveryRecord(
     val lastPaidDate: String = "",
     val lastPaymentMethod: String = "",
     val lastCollectedBy: String = "",
+    val lastChequeNumber: String = "",
+    val lastChequePersonName: String = "",
     val paymentHistory: List<PaymentEntry> = emptyList(),
     val codAmount: Double = 0.0,
     val deliveryFee: Double = 0.0,
@@ -1712,7 +1742,9 @@ data class CollectionActivityEntry(
     val paidDate: String,
     val amount: Double,
     val paymentMethod: String,
-    val collectedBy: String
+    val collectedBy: String,
+    val chequeNumber: String = "",
+    val chequePersonName: String = ""
 )
 
 data class CollectionMetricsSummary(
@@ -1803,14 +1835,21 @@ object DashboardCollectionCalculator {
             if (order.paymentHistory.isEmpty()) {
                 val rawDate = order.lastPaidDate.ifBlank { order.dateKey }
                 val pDate = DateKeyUtils.normalizeDateKey(rawDate) ?: rawDate
+                val method = order.lastPaymentMethod.ifBlank { "Cash" }
+                val chequeNum = if (PaymentChannels.isChequeMethod(method)) order.lastChequeNumber.trim() else ""
+                val chequePerson = if (PaymentChannels.isChequeMethod(method)) {
+                    order.lastChequePersonName.trim().ifBlank { order.lastCollectedBy.trim() }
+                } else ""
                 entries.add(
                     CollectionActivityEntry(
                         orderId = order.id,
                         customerName = order.customerName,
                         paidDate = pDate,
                         amount = effectivePaid,
-                        paymentMethod = order.lastPaymentMethod.ifBlank { "Cash" },
-                        collectedBy = order.lastCollectedBy.trim()
+                        paymentMethod = method,
+                        collectedBy = order.lastCollectedBy.trim().ifBlank { chequePerson },
+                        chequeNumber = chequeNum,
+                        chequePersonName = chequePerson
                     )
                 )
             } else {
@@ -1820,14 +1859,25 @@ object DashboardCollectionCalculator {
                     if (amt > 0.009) {
                         historySum += amt
                         val pDate = DateKeyUtils.normalizeDateKey(hist.paidDate) ?: hist.paidDate
+                        val method = hist.paymentMethod.ifBlank { "Cash" }
+                        val chequeNum = hist.chequeNumber.trim().ifBlank {
+                            if (PaymentChannels.isChequeMethod(method) && order.paymentHistory.size == 1) order.lastChequeNumber.trim() else ""
+                        }
+                        val chequePerson = hist.chequePersonName.trim().ifBlank {
+                            if (PaymentChannels.isChequeMethod(method)) {
+                                hist.collectedBy.trim().ifBlank { order.lastChequePersonName.trim() }
+                            } else ""
+                        }
                         entries.add(
                             CollectionActivityEntry(
                                 orderId = order.id,
                                 customerName = order.customerName,
                                 paidDate = pDate,
                                 amount = amt,
-                                paymentMethod = hist.paymentMethod.ifBlank { "Cash" },
-                                collectedBy = hist.collectedBy.trim()
+                                paymentMethod = method,
+                                collectedBy = hist.collectedBy.trim().ifBlank { chequePerson },
+                                chequeNumber = chequeNum,
+                                chequePersonName = chequePerson
                             )
                         )
                     }
@@ -1836,14 +1886,21 @@ object DashboardCollectionCalculator {
                 if (unrecordedDelta > 0.009) {
                     val rawDate = order.lastPaidDate.ifBlank { order.dateKey }
                     val pDate = DateKeyUtils.normalizeDateKey(rawDate) ?: rawDate
+                    val method = order.lastPaymentMethod.ifBlank { "Cash" }
+                    val chequeNum = if (PaymentChannels.isChequeMethod(method)) order.lastChequeNumber.trim() else ""
+                    val chequePerson = if (PaymentChannels.isChequeMethod(method)) {
+                        order.lastChequePersonName.trim().ifBlank { order.lastCollectedBy.trim() }
+                    } else ""
                     entries.add(
                         CollectionActivityEntry(
                             orderId = order.id,
                             customerName = order.customerName,
                             paidDate = pDate,
                             amount = unrecordedDelta,
-                            paymentMethod = order.lastPaymentMethod.ifBlank { "Cash" },
-                            collectedBy = order.lastCollectedBy.trim()
+                            paymentMethod = method,
+                            collectedBy = order.lastCollectedBy.trim().ifBlank { chequePerson },
+                            chequeNumber = chequeNum,
+                            chequePersonName = chequePerson
                         )
                     )
                 }
@@ -1855,14 +1912,21 @@ object DashboardCollectionCalculator {
             if (deliv.paymentHistory.isEmpty()) {
                 val rawDate = deliv.lastPaidDate.ifBlank { deliv.dateKey }
                 val pDate = DateKeyUtils.normalizeDateKey(rawDate) ?: rawDate
+                val method = deliv.lastPaymentMethod.ifBlank { "Cash" }
+                val chequeNum = if (PaymentChannels.isChequeMethod(method)) deliv.lastChequeNumber.trim() else ""
+                val chequePerson = if (PaymentChannels.isChequeMethod(method)) {
+                    deliv.lastChequePersonName.trim().ifBlank { deliv.lastCollectedBy.trim() }
+                } else ""
                 entries.add(
                     CollectionActivityEntry(
                         orderId = "",
                         customerName = deliv.customerName,
                         paidDate = pDate,
                         amount = effectivePaid,
-                        paymentMethod = deliv.lastPaymentMethod.ifBlank { "Cash" },
-                        collectedBy = deliv.lastCollectedBy.trim()
+                        paymentMethod = method,
+                        collectedBy = deliv.lastCollectedBy.trim().ifBlank { chequePerson },
+                        chequeNumber = chequeNum,
+                        chequePersonName = chequePerson
                     )
                 )
             } else {
@@ -1872,14 +1936,25 @@ object DashboardCollectionCalculator {
                     if (amt > 0.009) {
                         historySum += amt
                         val pDate = DateKeyUtils.normalizeDateKey(hist.paidDate) ?: hist.paidDate
+                        val method = hist.paymentMethod.ifBlank { "Cash" }
+                        val chequeNum = hist.chequeNumber.trim().ifBlank {
+                            if (PaymentChannels.isChequeMethod(method) && deliv.paymentHistory.size == 1) deliv.lastChequeNumber.trim() else ""
+                        }
+                        val chequePerson = hist.chequePersonName.trim().ifBlank {
+                            if (PaymentChannels.isChequeMethod(method)) {
+                                hist.collectedBy.trim().ifBlank { deliv.lastChequePersonName.trim() }
+                            } else ""
+                        }
                         entries.add(
                             CollectionActivityEntry(
                                 orderId = "",
                                 customerName = deliv.customerName,
                                 paidDate = pDate,
                                 amount = amt,
-                                paymentMethod = hist.paymentMethod.ifBlank { "Cash" },
-                                collectedBy = hist.collectedBy.trim()
+                                paymentMethod = method,
+                                collectedBy = hist.collectedBy.trim().ifBlank { chequePerson },
+                                chequeNumber = chequeNum,
+                                chequePersonName = chequePerson
                             )
                         )
                     }
@@ -1888,14 +1963,21 @@ object DashboardCollectionCalculator {
                 if (unrecordedDelta > 0.009) {
                     val rawDate = deliv.lastPaidDate.ifBlank { deliv.dateKey }
                     val pDate = DateKeyUtils.normalizeDateKey(rawDate) ?: rawDate
+                    val method = deliv.lastPaymentMethod.ifBlank { "Cash" }
+                    val chequeNum = if (PaymentChannels.isChequeMethod(method)) deliv.lastChequeNumber.trim() else ""
+                    val chequePerson = if (PaymentChannels.isChequeMethod(method)) {
+                        deliv.lastChequePersonName.trim().ifBlank { deliv.lastCollectedBy.trim() }
+                    } else ""
                     entries.add(
                         CollectionActivityEntry(
                             orderId = "",
                             customerName = deliv.customerName,
                             paidDate = pDate,
                             amount = unrecordedDelta,
-                            paymentMethod = deliv.lastPaymentMethod.ifBlank { "Cash" },
-                            collectedBy = deliv.lastCollectedBy.trim()
+                            paymentMethod = method,
+                            collectedBy = deliv.lastCollectedBy.trim().ifBlank { chequePerson },
+                            chequeNumber = chequeNum,
+                            chequePersonName = chequePerson
                         )
                     )
                 }
@@ -1925,7 +2007,7 @@ object DashboardCollectionCalculator {
         )
     }
 
-    private fun deliveryCollectedOnDate(delivery: DeliveryRecord, targetDateKey: String): Double {
+    fun deliveryCollectedOnDate(delivery: DeliveryRecord, targetDateKey: String): Double {
         val normalizedTarget = DateKeyUtils.normalizeDateKey(targetDateKey) ?: targetDateKey
         val effectivePaid = delivery.effectivePaidAmount
         if (effectivePaid <= 0.0) return 0.0
@@ -2023,6 +2105,8 @@ data class DailyExpense(
     val title: String = "",
     val amount: Double = 0.0,
     val paymentMethod: String = "Cash",
+    val chequeNumber: String = "",
+    val chequePersonName: String = "",
     val notes: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -3107,5 +3191,443 @@ object DateKeyUtils {
         if (normalized.isEmpty()) return null
         val value = normalized.toDoubleOrNull() ?: return null
         return if (value.isFinite()) value else null
+    }
+}
+
+data class Dec2026MaterialDeduction(
+    val docId: String,
+    val materialKey: String,
+    val materialName: String,
+    val materialUnit: String,
+    val materialNature: RawMaterialNature,
+    val deductedQty: Double,
+    val dateKey: String,
+    val usedForLabel: String,
+    val notes: String
+)
+
+data class Dec2026ItemRequirementStatus(
+    val itemName: String,
+    val unit: String,
+    val totalOrderedQty: Double,
+    val totalProducedQty: Double,
+    val resolvedLinks: List<RawMaterialLinkSpec>,
+    val batchesCount: Int,
+    val producedBatchesCount: Int,
+    val syncedBatchesCount: Int
+) {
+    val hasRecipe: Boolean get() = resolvedLinks.isNotEmpty()
+    val needsRecipe: Boolean get() = totalProducedQty > 0.001 && resolvedLinks.isEmpty()
+    val needsSync: Boolean get() = hasRecipe && producedBatchesCount > syncedBatchesCount
+}
+
+data class Dec2026SyncOverview(
+    val dec26OrdersCount: Int = 0,
+    val dec26BatchesCount: Int = 0,
+    val producedBatchesCount: Int = 0,
+    val syncedBatchesCount: Int = 0,
+    val pendingSyncBatchesCount: Int = 0,
+    val missingRecipeBatchesCount: Int = 0,
+    val itemStatuses: List<Dec2026ItemRequirementStatus> = emptyList()
+) {
+    val hasAnyDec26Activity: Boolean get() = dec26OrdersCount > 0 || dec26BatchesCount > 0
+}
+
+object Dec2026ProductionRawMaterialSync {
+    const val DEC_2026_PREFIX = "2026-12-"
+    const val AUTO_DEC26_REF = "AUTO-DEC26"
+
+    fun isDecember2026DateKey(rawDateKey: String?): Boolean {
+        if (rawDateKey.isNullOrBlank()) return false
+        val norm = DateKeyUtils.normalizeDateKey(rawDateKey) ?: rawDateKey.trim()
+        return norm.startsWith(DEC_2026_PREFIX)
+    }
+
+    fun resolveEffectiveDec26DateKey(batch: ProductionBatch): String {
+        val decRuns = batch.productionRuns
+            .mapNotNull { DateKeyUtils.normalizeDateKey(it.runDate) ?: it.runDate.trim().takeIf(String::isNotBlank) }
+            .filter { isDecember2026DateKey(it) }
+        if (decRuns.isNotEmpty()) return decRuns.maxOrNull()!!
+        val normBatch = DateKeyUtils.normalizeDateKey(batch.dateKey) ?: batch.dateKey.trim()
+        return if (isDecember2026DateKey(normBatch)) normBatch else "2026-12-31"
+    }
+
+    fun buildDeterministicOutDocId(batchId: String, materialKey: String): String {
+        val cleanBatch = batchId.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "").take(48)
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(materialKey.toByteArray(Charsets.UTF_8))
+            .take(8)
+            .joinToString("") { "%02x".format(it) }
+        return "auto_dec26_${cleanBatch}_$digest"
+    }
+
+    fun sanitizeLinks(links: List<RawMaterialLinkSpec>): List<RawMaterialLinkSpec> {
+        val seen = linkedSetOf<String>()
+        val result = mutableListOf<RawMaterialLinkSpec>()
+        links.forEach { link ->
+            val cleanName = RawMaterialLedgerCalculator.normalizeMaterialName(link.materialName)
+            if (cleanName.isNotEmpty() && link.qtyPerPiece > 0.0 && link.qtyPerPiece.isFinite()) {
+                val cleanUnit = link.materialUnit.trim().ifBlank {
+                    if (link.nature == RawMaterialNature.COUNTABLE) "pcs" else "kg"
+                }.take(20)
+                val key = RawMaterialLedgerCalculator.normalizeMaterialKey(cleanName, cleanUnit)
+                if (seen.add(key)) {
+                    result.add(
+                        link.copy(
+                            materialName = cleanName,
+                            materialUnit = cleanUnit,
+                            materialNature = link.nature.name,
+                            qtyPerPiece = link.qtyPerPiece.coerceIn(0.000001, 1_000_000.0),
+                            inputUnit = link.inputUnit.trim().ifBlank { cleanUnit }.take(20),
+                            outEntryId = ""
+                        )
+                    )
+                }
+            }
+        }
+        return result.take(20)
+    }
+
+    fun buildHistoricalRecipeIndex(
+        dailyProductions: List<DailyProductionLog>,
+        qcRecords: List<QcRecord>
+    ): Map<String, List<RawMaterialLinkSpec>> {
+        val prodByItem = dailyProductions
+            .filter { it.rawMaterialLinks.isNotEmpty() && it.itemName.isNotBlank() }
+            .sortedByDescending { it.dateKey }
+            .groupBy { ItemCatalogUtils.normalizeItemName(it.itemName).lowercase() }
+            .mapValues { (_, list) -> list.first().rawMaterialLinks }
+        val qcByItem = qcRecords
+            .filter { it.rawMaterialLinks.isNotEmpty() && it.itemName.isNotBlank() }
+            .sortedByDescending { it.dateKey }
+            .groupBy { ItemCatalogUtils.normalizeItemName(it.itemName).lowercase() }
+            .mapValues { (_, list) -> list.first().rawMaterialLinks }
+
+        val allKeys = (prodByItem.keys + qcByItem.keys).distinct()
+        return allKeys.associateWith { key ->
+            sanitizeLinks(prodByItem[key].orEmpty() + qcByItem[key].orEmpty())
+        }.filterValues { it.isNotEmpty() }
+    }
+
+    fun resolveLinksForItem(
+        itemName: String,
+        explicitLinks: List<RawMaterialLinkSpec> = emptyList(),
+        linkedOrder: CustomerOrder? = null,
+        savedItemsByLower: Map<String, SavedItem> = emptyMap(),
+        historicalRecipesByLower: Map<String, List<RawMaterialLinkSpec>> = emptyMap()
+    ): List<RawMaterialLinkSpec> {
+        val cleanExplicit = sanitizeLinks(explicitLinks)
+        if (cleanExplicit.isNotEmpty()) return cleanExplicit
+
+        val normLower = ItemCatalogUtils.normalizeItemName(itemName).lowercase()
+        if (normLower.isEmpty()) return emptyList()
+
+        val orderLineLinks = linkedOrder?.effectiveItems
+            ?.firstOrNull { ItemCatalogUtils.normalizeItemName(it.itemName).lowercase() == normLower }
+            ?.rawMaterialLinks
+            .orEmpty()
+            .let(::sanitizeLinks)
+        if (orderLineLinks.isNotEmpty()) return orderLineLinks
+
+        val catalogLinks = savedItemsByLower[normLower]?.rawMaterialLinks.orEmpty().let(::sanitizeLinks)
+        if (catalogLinks.isNotEmpty()) return catalogLinks
+
+        return historicalRecipesByLower[normLower].orEmpty().let(::sanitizeLinks)
+    }
+
+    fun computeBatchDeductions(
+        batch: ProductionBatch,
+        linkedOrder: CustomerOrder? = null,
+        savedItemsByLower: Map<String, SavedItem> = emptyMap(),
+        historicalRecipesByLower: Map<String, List<RawMaterialLinkSpec>> = emptyMap(),
+        qcHandledCountableItemsLower: Set<String> = emptySet()
+    ): List<Dec2026MaterialDeduction> {
+        if (!isDecember2026DateKey(batch.dateKey)) return emptyList()
+        if (batch.id.isBlank()) return emptyList()
+        if (linkedOrder?.orderStatus == OrderStatus.CANCELLED) return emptyList()
+
+        val effectiveDateKey = resolveEffectiveDec26DateKey(batch)
+        val appliedFromDailyProdByItem = mutableMapOf<String, Double>()
+        batch.productionRuns.forEach { run ->
+            if (run.notes.contains("Applied from Daily Production", ignoreCase = true) && run.qty > 0.0) {
+                val k = ItemCatalogUtils.normalizeItemName(run.itemName).lowercase()
+                if (k.isNotEmpty()) {
+                    appliedFromDailyProdByItem[k] = (appliedFromDailyProdByItem[k] ?: 0.0) + run.qty
+                }
+            }
+        }
+
+        data class LineTarget(
+            val name: String,
+            val producedQty: Double,
+            val unit: String,
+            val links: List<RawMaterialLinkSpec>
+        )
+
+        val lineTargets = if (batch.items.isNotEmpty()) {
+            batch.items.map { line ->
+                val links = resolveLinksForItem(
+                    itemName = line.itemName,
+                    explicitLinks = line.rawMaterialLinks.ifEmpty {
+                        if (batch.items.size == 1) batch.rawMaterialLinks else emptyList()
+                    },
+                    linkedOrder = linkedOrder,
+                    savedItemsByLower = savedItemsByLower,
+                    historicalRecipesByLower = historicalRecipesByLower
+                )
+                LineTarget(
+                    name = ItemCatalogUtils.normalizeItemName(line.itemName),
+                    producedQty = line.producedQty.coerceAtLeast(0.0),
+                    unit = line.unit.trim().ifBlank { batch.unit.ifBlank { "pcs" } },
+                    links = links
+                )
+            }
+        } else {
+            val cleanProdName = ItemCatalogUtils.normalizeItemName(batch.productName)
+            val links = resolveLinksForItem(
+                itemName = cleanProdName,
+                explicitLinks = batch.rawMaterialLinks,
+                linkedOrder = linkedOrder,
+                savedItemsByLower = savedItemsByLower,
+                historicalRecipesByLower = historicalRecipesByLower
+            )
+            listOf(
+                LineTarget(
+                    name = cleanProdName,
+                    producedQty = batch.producedQty.coerceAtLeast(0.0),
+                    unit = batch.unit.trim().ifBlank { "pcs" },
+                    links = links
+                )
+            )
+        }
+
+        data class AccMaterial(
+            val materialKey: String,
+            val materialName: String,
+            val materialUnit: String,
+            val materialNature: RawMaterialNature,
+            var totalQty: Double = 0.0,
+            val itemParts: MutableList<String> = mutableListOf()
+        )
+
+        val accByKey = linkedMapOf<String, AccMaterial>()
+        lineTargets.forEach { target ->
+            if (target.name.isBlank() || target.producedQty <= 0.0001 || target.links.isEmpty()) {
+                return@forEach
+            }
+            val itemLower = target.name.lowercase()
+            val appliedDailyQty = appliedFromDailyProdByItem[itemLower] ?: 0.0
+            target.links.forEach { link ->
+                if (link.nature == RawMaterialNature.COUNTABLE && itemLower in qcHandledCountableItemsLower) {
+                    return@forEach
+                }
+                // Guard against double deduction when user explicitly consumed from Daily Production
+                val effectiveProducedForMaterial = if (link.nature == RawMaterialNature.UNCOUNTABLE) {
+                    (target.producedQty - appliedDailyQty).coerceAtLeast(0.0)
+                } else {
+                    target.producedQty
+                }
+                if (effectiveProducedForMaterial <= 0.0001) return@forEach
+
+                val deducted = RawMaterialUnitConverter.calculateDeductedQty(
+                    producedOrPassedQty = effectiveProducedForMaterial,
+                    qtyPerPiece = link.qtyPerPiece,
+                    inputUnit = link.inputUnit,
+                    materialUnit = link.materialUnit
+                ).coerceIn(0.0, 1_000_000.0)
+                if (deducted <= 0.000001) return@forEach
+
+                val matKey = RawMaterialLedgerCalculator.normalizeMaterialKey(link.materialName, link.materialUnit)
+                val acc = accByKey.getOrPut(matKey) {
+                    AccMaterial(
+                        materialKey = matKey,
+                        materialName = link.materialName,
+                        materialUnit = link.materialUnit,
+                        materialNature = link.nature
+                    )
+                }
+                acc.totalQty = (acc.totalQty + deducted).coerceIn(0.0, 1_000_000.0)
+                acc.itemParts.add(
+                    "${target.name}: ${DateKeyUtils.formatQty(link.qtyPerPiece)} ${link.inputUnit}/${target.unit} × ${DateKeyUtils.formatQty(effectiveProducedForMaterial)}"
+                )
+            }
+        }
+
+        val batchLabel = batch.batchCode.trim().takeIf { it.isNotBlank() }?.let { "[$it] " } ?: ""
+        val usedForLabel = "Dec26 Prod: $batchLabel${batch.productName} (${DateKeyUtils.formatQty(batch.producedQty)} ${batch.unit})"
+            .take(100)
+
+        return accByKey.values.mapNotNull { acc ->
+            val roundedQty = kotlin.math.round(acc.totalQty * 1_000_000.0) / 1_000_000.0
+            if (roundedQty <= 0.000001) return@mapNotNull null
+            Dec2026MaterialDeduction(
+                docId = buildDeterministicOutDocId(batch.id, acc.materialKey),
+                materialKey = acc.materialKey,
+                materialName = acc.materialName,
+                materialUnit = acc.materialUnit,
+                materialNature = acc.materialNature,
+                deductedQty = roundedQty,
+                dateKey = effectiveDateKey,
+                usedForLabel = usedForLabel,
+                notes = acc.itemParts.joinToString(" | ").take(300)
+            )
+        }
+    }
+
+    fun buildOverview(
+        orders: List<CustomerOrder>,
+        productions: List<ProductionBatch>,
+        savedItems: List<SavedItem>,
+        dailyProductions: List<DailyProductionLog>,
+        qcRecords: List<QcRecord>,
+        rawMaterialEntries: List<RawMaterialEntry>
+    ): Dec2026SyncOverview {
+        val decOrders = orders.filter { it.orderStatus != OrderStatus.CANCELLED && isDecember2026DateKey(it.dateKey) }
+        val decOrdersById = decOrders.associateBy { it.id }
+        val cancelledIds = orders.filter { it.orderStatus == OrderStatus.CANCELLED }.map { it.id }.toSet()
+        val decBatches = productions.filter { it.orderId !in cancelledIds && isDecember2026DateKey(it.dateKey) }
+        val savedByLower = savedItems.associateBy { ItemCatalogUtils.normalizeItemName(it.name).lowercase() }
+        val histRecipes = buildHistoricalRecipeIndex(dailyProductions, qcRecords)
+        val outEntriesById = rawMaterialEntries.filter { it.isStockOut }.associateBy { it.id }
+
+        data class ItemAcc(
+            val itemName: String,
+            var unit: String,
+            var orderedQty: Double = 0.0,
+            var producedQty: Double = 0.0,
+            var explicitLinks: List<RawMaterialLinkSpec> = emptyList(),
+            val batchIds: MutableSet<String> = mutableSetOf(),
+            val producedBatchIds: MutableSet<String> = mutableSetOf(),
+            val syncedBatchIds: MutableSet<String> = mutableSetOf()
+        )
+
+        val itemsAcc = linkedMapOf<String, ItemAcc>()
+        var producedBatchesCount = 0
+        var syncedBatchesCount = 0
+        var pendingSyncBatchesCount = 0
+        var missingRecipeBatchesCount = 0
+
+        decBatches.forEach { batch ->
+            val linkedOrder = batch.orderId.takeIf { it.isNotBlank() }?.let { decOrdersById[it] }
+            val expectedDeductions = computeBatchDeductions(
+                batch = batch,
+                linkedOrder = linkedOrder,
+                savedItemsByLower = savedByLower,
+                historicalRecipesByLower = histRecipes
+            )
+            val batchIsSynced = expectedDeductions.isNotEmpty() && expectedDeductions.all { ded ->
+                val existing = outEntriesById[ded.docId]
+                existing != null &&
+                    kotlin.math.abs(existing.quantity - ded.deductedQty) <= 0.001 &&
+                    existing.dateKey == ded.dateKey
+            }
+            val lines = if (batch.items.isNotEmpty()) {
+                batch.items
+            } else {
+                listOf(
+                    ProductionLineItem(
+                        itemName = batch.productName,
+                        targetQty = batch.targetQty,
+                        producedQty = batch.producedQty,
+                        unit = batch.unit,
+                        rawMaterialLinks = batch.rawMaterialLinks
+                    )
+                )
+            }
+
+            var batchHasAnyLinks = false
+            lines.forEach { line ->
+                val normName = ItemCatalogUtils.normalizeItemName(line.itemName)
+                if (normName.isBlank()) return@forEach
+                val lower = normName.lowercase()
+                val resolved = resolveLinksForItem(
+                    itemName = normName,
+                    explicitLinks = line.rawMaterialLinks,
+                    linkedOrder = linkedOrder,
+                    savedItemsByLower = savedByLower,
+                    historicalRecipesByLower = histRecipes
+                )
+                if (resolved.isNotEmpty()) batchHasAnyLinks = true
+                val acc = itemsAcc.getOrPut(lower) {
+                    ItemAcc(itemName = normName, unit = line.unit.ifBlank { "pcs" })
+                }
+                if (acc.explicitLinks.isEmpty() && resolved.isNotEmpty()) {
+                    acc.explicitLinks = resolved
+                }
+                acc.orderedQty += line.targetQty.coerceAtLeast(0.0)
+                acc.producedQty += line.producedQty.coerceAtLeast(0.0)
+                acc.batchIds.add(batch.id)
+                if (line.producedQty > 0.001) {
+                    acc.producedBatchIds.add(batch.id)
+                    if (batchIsSynced) {
+                        acc.syncedBatchIds.add(batch.id)
+                    }
+                }
+            }
+
+            if (batch.producedQty > 0.001) {
+                producedBatchesCount++
+                when {
+                    !batchHasAnyLinks -> missingRecipeBatchesCount++
+                    batchIsSynced -> syncedBatchesCount++
+                    else -> pendingSyncBatchesCount++
+                }
+            }
+        }
+
+        // Also include Dec 2026 order items whose batches haven't produced yet if missing from itemsAcc
+        decOrders.forEach { order ->
+            order.effectiveItems.forEach { line ->
+                val normName = ItemCatalogUtils.normalizeItemName(line.itemName)
+                if (normName.isBlank()) return@forEach
+                val lower = normName.lowercase()
+                val resolved = resolveLinksForItem(
+                    itemName = normName,
+                    explicitLinks = line.rawMaterialLinks,
+                    linkedOrder = order,
+                    savedItemsByLower = savedByLower,
+                    historicalRecipesByLower = histRecipes
+                )
+                val existing = itemsAcc[lower]
+                if (existing == null) {
+                    itemsAcc[lower] = ItemAcc(
+                        itemName = normName,
+                        unit = line.unit.ifBlank { "pcs" },
+                        orderedQty = line.quantity.coerceAtLeast(0.0),
+                        explicitLinks = resolved
+                    )
+                } else if (existing.explicitLinks.isEmpty() && resolved.isNotEmpty()) {
+                    existing.explicitLinks = resolved
+                }
+            }
+        }
+
+        val itemStatuses = itemsAcc.values.map { acc ->
+            Dec2026ItemRequirementStatus(
+                itemName = acc.itemName,
+                unit = acc.unit,
+                totalOrderedQty = acc.orderedQty,
+                totalProducedQty = acc.producedQty,
+                resolvedLinks = acc.explicitLinks,
+                batchesCount = acc.batchIds.size,
+                producedBatchesCount = acc.producedBatchIds.size,
+                syncedBatchesCount = acc.syncedBatchIds.size
+            )
+        }.sortedWith(
+            compareByDescending<Dec2026ItemRequirementStatus> { it.needsRecipe }
+                .thenByDescending { it.needsSync }
+                .thenByDescending { it.totalProducedQty }
+                .thenBy { it.itemName.lowercase() }
+        )
+
+        return Dec2026SyncOverview(
+            dec26OrdersCount = decOrders.size,
+            dec26BatchesCount = decBatches.size,
+            producedBatchesCount = producedBatchesCount,
+            syncedBatchesCount = syncedBatchesCount,
+            pendingSyncBatchesCount = pendingSyncBatchesCount,
+            missingRecipeBatchesCount = missingRecipeBatchesCount,
+            itemStatuses = itemStatuses
+        )
     }
 }

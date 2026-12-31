@@ -322,6 +322,14 @@
           "type": "string",
           "description": "Notes on raw materials or quality checks."
         },
+        "rawMaterialLinks": {
+          "type": "array",
+          "description": "Optional per-unit raw material requirement specs (UNCOUNTABLE and COUNTABLE) for December 2026 production-to-raw-material balancing."
+        },
+        "linkedRawMaterialIds": {
+          "type": "array",
+          "description": "Document IDs of auto-created RawMaterialEntry OUT records linked to this production batch for December 2026."
+        },
         "status": {
           "type": "string",
           "enum": ["PLANNED", "IN_PROGRESS", "COMPLETED"],
@@ -580,6 +588,10 @@
         "defaultProfitPercent": {
           "type": "number",
           "description": "Optional default profit percentage (0 to 100) on sell price for this item."
+        },
+        "rawMaterialLinks": {
+          "type": "array",
+          "description": "Optional default per-unit raw material requirement specs (UNCOUNTABLE and COUNTABLE) for this item."
         },
         "createdAt": {
           "type": "string",

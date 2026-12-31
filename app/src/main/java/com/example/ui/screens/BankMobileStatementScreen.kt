@@ -137,6 +137,8 @@ fun BankMobileStatementScreen(
                 entry.particulars.lowercase().contains(q) ||
                 entry.referenceNote.lowercase().contains(q) ||
                 entry.collectedBy.lowercase().contains(q) ||
+                entry.chequeNumber.lowercase().contains(q) ||
+                entry.chequePersonName.lowercase().contains(q) ||
                 entry.dateKey.lowercase().contains(q)
             dateOk && channelOk && flowOk && methodOk && queryOk
         }
@@ -706,7 +708,27 @@ private fun BankMobileStatementRowCard(
                     bgColor = CyberPurple.copy(alpha = 0.18f),
                     fgColor = CyberPurple
                 )
-                if (entry.collectedBy.isNotBlank()) {
+                if (entry.chequeNumber.isNotBlank()) {
+                    StatusBadge(
+                        label = "Cheque #${entry.chequeNumber}",
+                        bgColor = PrestigeGold.copy(alpha = 0.2f),
+                        fgColor = PrestigeGold
+                    )
+                }
+                if (entry.chequePersonName.isNotBlank()) {
+                    StatusBadge(
+                        label = if (isCredit) {
+                            "Deposited by ${entry.chequePersonName}"
+                        } else {
+                            "Withdrawn by ${entry.chequePersonName}"
+                        },
+                        bgColor = NeonBlue.copy(alpha = 0.16f),
+                        fgColor = TextIcePrimary
+                    )
+                }
+                if (entry.collectedBy.isNotBlank() &&
+                    !entry.collectedBy.equals(entry.chequePersonName, ignoreCase = true)
+                ) {
                     StatusBadge(
                         label = "By ${entry.collectedBy}",
                         bgColor = NeonBlue.copy(alpha = 0.16f),

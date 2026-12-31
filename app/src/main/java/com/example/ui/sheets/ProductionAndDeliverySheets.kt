@@ -29,11 +29,14 @@ import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.LocalShipping
 import androidx.compose.material.icons.outlined.PersonSearch
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Receipt
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -86,6 +89,8 @@ import com.example.data.model.DailyProductionLog
 import com.example.data.model.DailyProductionPoolCalculator
 import com.example.data.model.DailyProductionPoolSummary
 import com.example.data.model.DateKeyUtils
+import com.example.data.model.Dec2026ProductionRawMaterialSync
+import com.example.data.model.Dec2026SyncOverview
 import com.example.data.model.DeliveryLineItem
 import com.example.data.model.DeliveryMedia
 import com.example.data.model.DeliveryPaymentTerm
@@ -95,11 +100,15 @@ import com.example.data.model.ExcessProductionCarryoverCalculator
 import com.example.data.model.ItemCatalogSuggestionBuilder
 import com.example.data.model.ItemCatalogUtils
 import com.example.data.model.PaymentChannels
+import com.example.data.model.MultiCustomerProductionGroupInput
 import com.example.data.model.ProductionBatch
 import com.example.data.model.ProductionLineItem
 import com.example.data.model.ProductionPriceCalculator
+import com.example.data.model.ProductionQcLineInput
+import com.example.data.model.ProductionQcSyncHelper
 import com.example.data.model.ProductionRunEntry
 import com.example.data.model.ProductionStatus
+import com.example.data.model.QcRecord
 import com.example.data.model.RawMaterialBalanceSummary
 import com.example.data.model.RawMaterialLinkSpec
 import com.example.data.model.RawMaterialNature
@@ -108,11 +117,16 @@ import com.example.data.model.RegularPriceItem
 import com.example.data.model.SavedItem
 import com.example.ui.components.BarcodeQrScannerDialog
 import com.example.ui.theme.CyberPurple
+import com.example.ui.theme.DeepNavyBg
+import com.example.ui.theme.GlassNavyElevated
+import com.example.ui.theme.GlassNavySurface
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonEmerald
 import com.example.ui.theme.NeonRose
 import com.example.ui.theme.PrestigeGold
+import com.example.ui.theme.TextIcePrimary
+import com.example.ui.theme.TextNebulaMuted
 
 private val COURIER_PRESETS = listOf(
     "Sundarban",
@@ -151,6 +165,8 @@ data class ProductionDeliveryDraft(
     val dueAmount: Double = 0.0,
     val paymentMethod: String = "",
     val collectedBy: String = "",
+    val chequeNumber: String = "",
+    val chequePersonName: String = "",
     val notes: String
 )
 
@@ -406,17 +422,26 @@ fun ProductionEditorSheet(
     existingDeliveries: List<DeliveryRecord> = emptyList(),
     orderRemainingDue: Double? = null,
     savedCustomers: List<CustomerProfile> = emptyList(),
+    allCustomerProfiles: List<CustomerProfile> = savedCustomers,
     activeDateKey: String = DateKeyUtils.todayKey(),
     prevDueSummary: CustomerProductionDueSummary? = null,
     savedItems: List<SavedItem> = emptyList(),
     customerItemPresets: List<CustomerItemPreset> = emptyList(),
     allRegularPrices: List<RegularPriceItem> = emptyList(),
     dailyProductionPools: List<DailyProductionPoolSummary> = emptyList(),
+    rawMaterialBalances: List<RawMaterialBalanceSummary> = emptyList(),
+    historicalDailyProductions: List<DailyProductionLog> = emptyList(),
+    historicalQcRecords: List<QcRecord> = emptyList(),
     defaultDateKey: String,
+    initialMultiCustomerMode: Boolean = false,
     isSaving: Boolean,
     saveError: String? = null,
     onDismiss: () -> Unit,
     onOpenLogRun: (() -> Unit)? = null,
+    onSaveMultiCustomer: (
+        dateKey: String,
+        groups: List<MultiCustomerProductionGroupInput>
+    ) -> Unit = { _, _ -> },
     onSave: (
         dateKey: String,
         productName: String,
@@ -431,7 +456,9 @@ fun ProductionEditorSheet(
         status: ProductionStatus,
         items: List<ProductionLineItem>,
         customerName: String,
-        dailyProdConsumptions: List<DailyProductionConsumption>
+        dailyProdConsumptions: List<DailyProductionConsumption>,
+        rawMaterialLinks: List<RawMaterialLinkSpec>,
+        qcLines: List<ProductionQcLineInput>
     ) -> Unit,
     onSubmitToDelivery: (
         dateKey: String,
@@ -447,20 +474,199 @@ fun ProductionEditorSheet(
         items: List<ProductionLineItem>,
         customerName: String,
         dailyProdConsumptions: List<DailyProductionConsumption>,
-        deliveryDraft: ProductionDeliveryDraft?
+        deliveryDraft: ProductionDeliveryDraft?,
+        rawMaterialLinks: List<RawMaterialLinkSpec>,
+        qcLines: List<ProductionQcLineInput>
     ) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
         confirmValueChange = { it != SheetValue.Hidden }
     )
+    var isMultiCustomerMode by remember(existingBatch?.id, initialMultiCustomerMode) {
+        mutableStateOf(existingBatch == null && initialMultiCustomerMode)
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        sheetGesturesEnabled = false,
+        dragHandle = null
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 20.dp, end = 20.dp, top = 16.dp)
+                .navigationBarsPadding()
+                .imePadding(),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = when {
+                        existingBatch == null && isMultiCustomerMode -> "Multi-Customer Production & QC"
+                        existingBatch == null -> "New Production & QC Batch"
+                        existingBatch.isLinkedToOrder -> "Order Production & QC"
+                        else -> "Edit Production & QC Batch"
+                    },
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("close_production_sheet_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Close production editor"
+                    )
+                }
+            }
+
+            if (existingBatch == null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = !isMultiCustomerMode,
+                        onClick = { isMultiCustomerMode = false },
+                        label = { Text("Single Customer Batch") },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("prod_mode_single_chip")
+                    )
+                    FilterChip(
+                        selected = isMultiCustomerMode,
+                        onClick = { isMultiCustomerMode = true },
+                        label = { Text("Multi-Customer (Same Date)") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = CyberPurple.copy(alpha = 0.24f),
+                            selectedLabelColor = CyberPurple
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("prod_mode_multi_cust_chip")
+                    )
+                }
+            }
+
+            if (existingBatch == null && isMultiCustomerMode) {
+                MultiCustomerProductionSection(
+                    defaultDateKey = defaultDateKey,
+                    allCustomerProfiles = allCustomerProfiles,
+                    savedItems = savedItems,
+                    customerItemPresets = customerItemPresets,
+                    allRegularPrices = allRegularPrices,
+                    dailyProductionPools = dailyProductionPools,
+                    rawMaterialBalances = rawMaterialBalances,
+                    historicalQcRecords = historicalQcRecords,
+                    isSaving = isSaving,
+                    externalError = saveError,
+                    onCancel = onDismiss,
+                    onSaveAll = onSaveMultiCustomer
+                )
+            } else {
+                SingleProductionBatchEditorBody(
+                    existingBatch = existingBatch,
+                    existingDeliveries = existingDeliveries,
+                    orderRemainingDue = orderRemainingDue,
+                    savedCustomers = savedCustomers,
+                    allCustomerProfiles = allCustomerProfiles,
+                    activeDateKey = activeDateKey,
+                    prevDueSummary = prevDueSummary,
+                    savedItems = savedItems,
+                    customerItemPresets = customerItemPresets,
+                    allRegularPrices = allRegularPrices,
+                    dailyProductionPools = dailyProductionPools,
+                    rawMaterialBalances = rawMaterialBalances,
+                    historicalDailyProductions = historicalDailyProductions,
+                    historicalQcRecords = historicalQcRecords,
+                    defaultDateKey = defaultDateKey,
+                    isSaving = isSaving,
+                    saveError = saveError,
+                    onDismiss = onDismiss,
+                    onOpenLogRun = onOpenLogRun,
+                    onSave = onSave,
+                    onSubmitToDelivery = onSubmitToDelivery
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SingleProductionBatchEditorBody(
+    existingBatch: ProductionBatch?,
+    existingDeliveries: List<DeliveryRecord>,
+    orderRemainingDue: Double?,
+    savedCustomers: List<CustomerProfile>,
+    allCustomerProfiles: List<CustomerProfile>,
+    activeDateKey: String,
+    prevDueSummary: CustomerProductionDueSummary?,
+    savedItems: List<SavedItem>,
+    customerItemPresets: List<CustomerItemPreset>,
+    allRegularPrices: List<RegularPriceItem>,
+    dailyProductionPools: List<DailyProductionPoolSummary>,
+    rawMaterialBalances: List<RawMaterialBalanceSummary>,
+    historicalDailyProductions: List<DailyProductionLog>,
+    historicalQcRecords: List<QcRecord>,
+    defaultDateKey: String,
+    isSaving: Boolean,
+    saveError: String?,
+    onDismiss: () -> Unit,
+    onOpenLogRun: (() -> Unit)?,
+    onSave: (
+        dateKey: String,
+        productName: String,
+        batchCode: String,
+        targetQty: Double,
+        producedQty: Double,
+        unit: String,
+        unitPrice: Double,
+        shiftOrLine: String,
+        supervisor: String,
+        rawMaterialNotes: String,
+        status: ProductionStatus,
+        items: List<ProductionLineItem>,
+        customerName: String,
+        dailyProdConsumptions: List<DailyProductionConsumption>,
+        rawMaterialLinks: List<RawMaterialLinkSpec>,
+        qcLines: List<ProductionQcLineInput>
+    ) -> Unit,
+    onSubmitToDelivery: (
+        dateKey: String,
+        productName: String,
+        batchCode: String,
+        targetQty: Double,
+        producedQty: Double,
+        unit: String,
+        unitPrice: Double,
+        shiftOrLine: String,
+        supervisor: String,
+        rawMaterialNotes: String,
+        items: List<ProductionLineItem>,
+        customerName: String,
+        dailyProdConsumptions: List<DailyProductionConsumption>,
+        deliveryDraft: ProductionDeliveryDraft?,
+        rawMaterialLinks: List<RawMaterialLinkSpec>,
+        qcLines: List<ProductionQcLineInput>
+    ) -> Unit
+) {
     var dateKey by remember(existingBatch, defaultDateKey) {
         mutableStateOf(existingBatch?.dateKey ?: defaultDateKey)
     }
     var batchCustomerName by remember(existingBatch) {
         mutableStateOf(existingBatch?.customerName ?: "")
     }
-    var showBatchCustomerMenu by remember { mutableStateOf(false) }
     var productName by remember(existingBatch) { mutableStateOf(existingBatch?.productName ?: "") }
     var batchCode by remember(existingBatch) { mutableStateOf(existingBatch?.batchCode ?: "") }
     var targetQtyText by remember(existingBatch) {
@@ -502,11 +708,148 @@ fun ProductionEditorSheet(
             }
         }
     }
+    // Linked QC state (side-by-side QC Qty + Countable QC raw materials)
+    val linkedQcRecords = remember(existingBatch?.id, historicalQcRecords) {
+        if (existingBatch != null) {
+            ProductionQcSyncHelper.findLinkedQcRecordsForBatch(existingBatch, historicalQcRecords)
+        } else emptyList()
+    }
+    val linkedQcByIndex = remember(existingBatch?.id, linkedQcRecords) {
+        val bId = existingBatch?.id.orEmpty()
+        linkedQcRecords.mapNotNull { rec ->
+            ProductionQcSyncHelper.extractLineIndex(rec.id, bId)?.let { idx -> idx to rec }
+        }.toMap()
+    }
+    var singleQcQtyText by remember(existingBatch?.id, linkedQcRecords) {
+        val initQty = if (existingBatch != null && existingBatch.items.isEmpty()) {
+            (linkedQcByIndex[0] ?: linkedQcRecords.firstOrNull())?.qcPassedQty
+        } else null
+        mutableStateOf(initQty?.takeIf { it > 0.0 }?.let { DateKeyUtils.formatQty(it) } ?: "")
+    }
+    var nextQcMatLinkId by remember(existingBatch?.id) { mutableStateOf(5000L) }
+    val singleQcMaterialLinks = remember(existingBatch?.id, linkedQcRecords) {
+        mutableStateListOf<DraftMaterialLinkRow>().apply {
+            if (existingBatch != null && existingBatch.items.isEmpty()) {
+                val initSpecs = (linkedQcByIndex[0] ?: linkedQcRecords.firstOrNull())?.rawMaterialLinks.orEmpty()
+                if (initSpecs.isNotEmpty()) {
+                    val (rows, nextId) = specsToDraftLinks(initSpecs, 5000L)
+                    addAll(rows)
+                    nextQcMatLinkId = nextId
+                }
+            }
+        }
+    }
+    var singleQcLinksManuallyEdited by remember(existingBatch?.id, linkedQcRecords) {
+        val hasSaved = (linkedQcByIndex[0] ?: linkedQcRecords.firstOrNull())?.rawMaterialLinks?.isNotEmpty() == true
+        mutableStateOf(hasSaved)
+    }
+    var expandSingleQcLinks by remember(existingBatch?.id) { mutableStateOf(false) }
+
+    val itemQcTexts = remember(existingBatch?.id, linkedQcRecords) {
+        mutableStateListOf<String>().apply {
+            existingBatch?.items?.forEachIndexed { idx, line ->
+                val matched = linkedQcByIndex[idx] ?: linkedQcRecords.firstOrNull {
+                    ItemCatalogUtils.normalizeItemName(it.itemName).equals(
+                        ItemCatalogUtils.normalizeItemName(line.itemName),
+                        ignoreCase = true
+                    )
+                }
+                add(matched?.qcPassedQty?.takeIf { it > 0.0 }?.let { DateKeyUtils.formatQty(it) } ?: "")
+            }
+        }
+    }
+    val itemQcLinksMap = remember(existingBatch?.id, linkedQcRecords) {
+        mutableStateMapOf<Int, List<DraftMaterialLinkRow>>().apply {
+            existingBatch?.items?.forEachIndexed { idx, line ->
+                val matched = linkedQcByIndex[idx] ?: linkedQcRecords.firstOrNull {
+                    ItemCatalogUtils.normalizeItemName(it.itemName).equals(
+                        ItemCatalogUtils.normalizeItemName(line.itemName),
+                        ignoreCase = true
+                    )
+                }
+                val specs = matched?.rawMaterialLinks.orEmpty().ifEmpty {
+                    ProductionQcSyncHelper.resolveCountableQcLinksForItem(
+                        itemName = line.itemName,
+                        historicalQcRecords = historicalQcRecords,
+                        savedItems = savedItems
+                    )
+                }
+                if (specs.isNotEmpty()) {
+                    val (rows, _) = specsToDraftLinks(specs, (idx + 1) * 1000L)
+                    put(idx, rows)
+                }
+            }
+        }
+    }
+    var expandedLineQcIdx by remember(existingBatch?.id) { mutableStateOf<Int?>(null) }
+
+    val countableBalances = remember(rawMaterialBalances) {
+        rawMaterialBalances.filter { it.materialNature == RawMaterialNature.COUNTABLE }
+    }
+
     var pickerTargetItemIdx by remember { mutableStateOf<Int?>(null) }
     var showAddExtraInProd by remember(existingBatch?.id) { mutableStateOf(false) }
     var suppressAutoPickerOnTap by remember(existingBatch) { mutableStateOf(false) }
     val pendingDailyConsumptions = remember(existingBatch) {
         mutableStateMapOf<String, DailyProductionConsumption>()
+    }
+    val isDec26Date = Dec2026ProductionRawMaterialSync.isDecember2026DateKey(
+        DateKeyUtils.normalizeDateKey(dateKey) ?: dateKey
+    )
+    var nextProdMatLinkId by remember(existingBatch) { mutableStateOf(1L) }
+    val batchRawMaterialLinks = remember(existingBatch) {
+        mutableStateListOf<DraftMaterialLinkRow>().apply {
+            val initialSpecs = existingBatch?.rawMaterialLinks.orEmpty()
+            if (initialSpecs.isNotEmpty()) {
+                val (rows, nextId) = specsToDraftLinks(initialSpecs, 1L)
+                addAll(rows)
+                nextProdMatLinkId = nextId
+            }
+        }
+    }
+    var batchRawLinksManuallyEdited by remember(existingBatch) {
+        mutableStateOf(existingBatch?.rawMaterialLinks?.isNotEmpty() == true)
+    }
+    var expandBatchRawLinks by remember(existingBatch) { mutableStateOf(false) }
+    var expandedLineMatIdx by remember(existingBatch) { mutableStateOf<Int?>(null) }
+    val savedItemsByLower = remember(savedItems) {
+        savedItems.associateBy { ItemCatalogUtils.normalizeItemName(it.name).lowercase() }
+    }
+    val histRecipesByLower = remember(historicalDailyProductions, historicalQcRecords) {
+        Dec2026ProductionRawMaterialSync.buildHistoricalRecipeIndex(
+            dailyProductions = historicalDailyProductions,
+            qcRecords = historicalQcRecords
+        )
+    }
+    LaunchedEffect(isDec26Date, productName, lineItems.size, batchRawLinksManuallyEdited) {
+        if (isDec26Date && lineItems.isEmpty() && !batchRawLinksManuallyEdited && productName.isNotBlank()) {
+            val resolved = Dec2026ProductionRawMaterialSync.resolveLinksForItem(
+                itemName = productName,
+                savedItemsByLower = savedItemsByLower,
+                historicalRecipesByLower = histRecipesByLower
+            )
+            if (resolved.isNotEmpty()) {
+                val (rows, nextId) = specsToDraftLinks(resolved, nextProdMatLinkId)
+                batchRawMaterialLinks.clear()
+                batchRawMaterialLinks.addAll(rows)
+                nextProdMatLinkId = nextId
+            }
+        }
+    }
+    LaunchedEffect(productName, lineItems.size, singleQcLinksManuallyEdited) {
+        if (lineItems.isEmpty() && !singleQcLinksManuallyEdited && productName.isNotBlank()) {
+            val resolvedCountable = ProductionQcSyncHelper.resolveCountableQcLinksForItem(
+                itemName = productName,
+                historicalQcRecords = historicalQcRecords,
+                savedItems = savedItems
+            )
+            if (resolvedCountable.isNotEmpty()) {
+                val (rows, nextId) = specsToDraftLinks(resolvedCountable, nextQcMatLinkId)
+                singleQcMaterialLinks.clear()
+                singleQcMaterialLinks.addAll(rows)
+                nextQcMatLinkId = nextId
+            }
+        }
     }
     var showDatePicker by remember { mutableStateOf(false) }
     var suppressProdSuggestionsForName by remember(existingBatch) {
@@ -604,8 +947,13 @@ fun ProductionEditorSheet(
     var selectedTargetDeliveryId by remember(existingBatch?.id) { mutableStateOf<String?>(null) }
     val selectedExistingDeliv = sortedDispatches.firstOrNull { it.id == selectedTargetDeliveryId }
     val nextDispatchNumber = (sortedDispatches.maxOfOrNull { it.dispatchNumber } ?: sortedDispatches.size) + 1
-    var dispatchDateKey by remember(existingBatch?.id, selectedTargetDeliveryId) {
-        mutableStateOf(selectedExistingDeliv?.dateKey ?: DateKeyUtils.todayKey())
+    var dispatchDateKey by remember(existingBatch?.id, selectedTargetDeliveryId, dateKey, defaultDateKey) {
+        mutableStateOf(
+            selectedExistingDeliv?.dateKey?.ifBlank { null }
+                ?: DateKeyUtils.normalizeDateKey(dateKey)
+                ?: DateKeyUtils.normalizeDateKey(defaultDateKey)
+                ?: activeDateKey
+        )
     }
     var showDispatchDatePicker by remember { mutableStateOf(false) }
 
@@ -768,47 +1116,11 @@ fun ProductionEditorSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        sheetGesturesEnabled = false,
-        dragHandle = null
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(start = 20.dp, end = 20.dp, top = 16.dp)
-                .navigationBarsPadding()
-                .imePadding(),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = when {
-                        existingBatch == null -> "New Production Batch"
-                        existingBatch.isLinkedToOrder -> "Order Production Details"
-                        else -> "Edit Production Batch"
-                    },
-                    style = MaterialTheme.typography.headlineSmall,
-                    modifier = Modifier.weight(1f)
-                )
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.testTag("close_production_sheet_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = "Close production editor"
-                    )
-                }
-            }
-
-            if (existingBatch != null && (existingBatch.customerName.isNotBlank() || existingBatch.urgentDelivery || existingBatch.deliveryDeadlineSummary.isNotBlank() || existingBatch.deliveredQty > 0.0 || existingBatch.productionRuns.isNotEmpty())) {
+        if (existingBatch != null && (existingBatch.customerName.isNotBlank() || existingBatch.urgentDelivery || existingBatch.deliveryDeadlineSummary.isNotBlank() || existingBatch.deliveredQty > 0.0 || existingBatch.productionRuns.isNotEmpty())) {
                 Surface(
                     shape = MaterialTheme.shapes.small,
                     color = if (existingBatch.urgentDelivery) {
@@ -927,67 +1239,33 @@ fun ProductionEditorSheet(
             }
 
             if (existingBatch == null || !existingBatch.isLinkedToOrder) {
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(
-                        value = batchCustomerName,
-                        onValueChange = { next ->
-                            val clean = next.take(80)
-                            if (delivCustomerName.isBlank() || delivCustomerName == batchCustomerName) {
-                                delivCustomerName = clean
-                            }
-                            batchCustomerName = clean
-                        },
-                        label = { Text("Customer Name (Optional / For Branded Daily Prod)") },
-                        singleLine = true,
-                        trailingIcon = if (allCustomerNameOptions.isNotEmpty()) {
-                            {
-                                IconButton(
-                                    onClick = { showBatchCustomerMenu = true },
-                                    modifier = Modifier.testTag("prod_batch_customer_picker_btn")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.ArrowDropDown,
-                                        contentDescription = "Select customer name"
-                                    )
-                                }
-                            }
-                        } else null,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("prod_batch_customer_input")
-                    )
-                    DropdownMenu(
-                        expanded = showBatchCustomerMenu,
-                        onDismissRequest = { showBatchCustomerMenu = false }
-                    ) {
-                        allCustomerNameOptions.forEach { nameOpt ->
-                            val custPoolAvail = remember(nameOpt, dailyProductionPools) {
-                                dailyProductionPools.filter {
-                                    !it.isNonBranded &&
-                                        it.customerNameLower == DailyProductionPoolCalculator.normalizeCustomerKey(nameOpt) &&
-                                        it.totalAvailableQty > 0.001
-                                }.sumOf { it.totalAvailableQty }
-                            }
-                            DropdownMenuItem(
-                                text = {
-                                    val badge = if (custPoolAvail > 0.001) " • Daily Prod: ${DateKeyUtils.formatQty(custPoolAvail)}" else ""
-                                    Text("$nameOpt$badge")
-                                },
-                                onClick = {
-                                    if (delivCustomerName.isBlank() || delivCustomerName == batchCustomerName) {
-                                        delivCustomerName = nameOpt
-                                    }
-                                    batchCustomerName = nameOpt
-                                    savedCustomers.firstOrNull { it.name.equals(nameOpt, ignoreCase = true) }?.let { prof ->
-                                        if (delivCustomerPhone.isBlank()) delivCustomerPhone = prof.phone
-                                        if (delivAddress.isBlank()) delivAddress = prof.address
-                                    }
-                                    showBatchCustomerMenu = false
-                                }
-                            )
+                CustomerFirstLetterFieldWithSuggestions(
+                    customerName = batchCustomerName,
+                    onCustomerNameChange = { next ->
+                        val clean = next.take(80)
+                        if (delivCustomerName.isBlank() || delivCustomerName == batchCustomerName) {
+                            delivCustomerName = clean
                         }
-                    }
-                }
+                        batchCustomerName = clean
+                    },
+                    onCustomerSelected = { prof ->
+                        if (delivCustomerName.isBlank() || delivCustomerName == batchCustomerName) {
+                            delivCustomerName = prof.name
+                        }
+                        batchCustomerName = prof.name
+                        if (delivCustomerPhone.isBlank() && prof.phone.isNotBlank()) {
+                            delivCustomerPhone = prof.phone
+                        }
+                        if (delivAddress.isBlank() && prof.address.isNotBlank()) {
+                            delivAddress = prof.address
+                        }
+                    },
+                    allCustomerProfiles = allCustomerProfiles,
+                    dailyProductionPools = dailyProductionPools,
+                    labelText = "Customer Name (Type 1st letter for all matching)",
+                    fieldTestTag = "prod_batch_customer_input",
+                    cardTestTag = "prod_batch_customer_suggestions"
+                )
             }
 
             if (lineItems.isEmpty()) {
@@ -1280,9 +1558,25 @@ fun ProductionEditorSheet(
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(1.2f)
                         .testTag("prod_target_qty_input")
                 )
+                OutlinedTextField(
+                    value = unit,
+                    onValueChange = { unit = it.take(20) },
+                    label = { Text("Unit") },
+                    singleLine = true,
+                    modifier = Modifier.weight(0.8f)
+                )
+            }
+
+            // Produced Qty right beside QC Qty (independent — can be same, less, or greater)
+            val parsedSingleQcQty = (DateKeyUtils.parseNumber(singleQcQtyText) ?: 0.0).coerceAtLeast(0.0)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 OutlinedTextField(
                     value = if (lineItems.isNotEmpty()) DateKeyUtils.formatQty(effectiveProducedQty) else producedQtyText,
                     onValueChange = {
@@ -1298,7 +1592,7 @@ fun ProductionEditorSheet(
                     },
                     enabled = lineItems.isEmpty(),
                     interactionSource = singleProdInteractionSource,
-                    label = { Text("Produced Qty") },
+                    label = { Text("Produced Qty (${unit.ifBlank { "pcs" }})") },
                     trailingIcon = if (lineItems.isEmpty() && dailyProductionPools.any { it.totalAvailableQty > 0.001 }) {
                         {
                             IconButton(
@@ -1316,16 +1610,145 @@ fun ProductionEditorSheet(
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier
-                        .weight(1.1f)
+                        .weight(1f)
                         .testTag("prod_produced_qty_input")
                 )
-                OutlinedTextField(
-                    value = unit,
-                    onValueChange = { unit = it.take(20) },
-                    label = { Text("Unit") },
-                    singleLine = true,
-                    modifier = Modifier.weight(0.7f)
-                )
+
+                if (lineItems.isEmpty()) {
+                    OutlinedTextField(
+                        value = singleQcQtyText,
+                        onValueChange = { singleQcQtyText = it.take(12) },
+                        label = { Text("QC Qty (${unit.ifBlank { "pcs" }})") },
+                        trailingIcon = if (effectiveProducedQty > 0.0) {
+                            {
+                                TextButton(
+                                    onClick = { singleQcQtyText = DateKeyUtils.formatQty(effectiveProducedQty) },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text("=Prod", style = MaterialTheme.typography.labelSmall, color = CyberPurple)
+                                }
+                            }
+                        } else null,
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("prod_single_qc_qty_input")
+                    )
+                } else {
+                    val totalLineQc = itemQcTexts.sumOf { (DateKeyUtils.parseNumber(it) ?: 0.0).coerceAtLeast(0.0) }
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = CyberPurple.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, CyberPurple.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 56.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = "Total QC Qty",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CyberPurple
+                            )
+                            Text(
+                                text = "${DateKeyUtils.formatQty(totalLineQc)} ${unit.ifBlank { "pcs" }}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = TextIcePrimary
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Inline Countable QC Raw Materials balancing for Single-Item mode
+            if (lineItems.isEmpty()) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = CyberPurple.copy(alpha = 0.09f),
+                    border = BorderStroke(1.dp, CyberPurple.copy(alpha = 0.42f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable { expandSingleQcLinks = !expandSingleQcLinks },
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "QC Raw Materials (${singleQcMaterialLinks.size} Countable)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = CyberPurple
+                                )
+                                Text(
+                                    text = if (parsedSingleQcQty > 0.0) {
+                                        "Auto-balances OUT against QC Qty (${DateKeyUtils.formatQty(parsedSingleQcQty)} ${unit.ifBlank { "pcs" }})"
+                                    } else {
+                                        "Enter QC Qty above to auto-balance Countable materials (Straw, Cup, Spoon...)"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Icon(
+                                imageVector = if (expandSingleQcLinks) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                contentDescription = if (expandSingleQcLinks) "Hide QC raw materials" else "Show QC raw materials",
+                                tint = CyberPurple
+                            )
+                        }
+                        AnimatedVisibility(visible = expandSingleQcLinks) {
+                            RawMaterialLinksEditorSection(
+                                expectedNature = RawMaterialNature.COUNTABLE,
+                                links = singleQcMaterialLinks,
+                                availableBalances = countableBalances,
+                                baseQty = parsedSingleQcQty,
+                                baseUnitLabel = unit.ifBlank { "pcs" },
+                                sectionTitle = "Countable Materials per 1 ${unit.ifBlank { "pcs" }} (QC Balance)",
+                                onAddLink = { bal ->
+                                    val matUnit = bal?.unit?.ifBlank { "pcs" } ?: "pcs"
+                                    val inUnit = RawMaterialUnitConverter.defaultInputUnit(matUnit, RawMaterialNature.COUNTABLE)
+                                    singleQcLinksManuallyEdited = true
+                                    singleQcMaterialLinks.add(
+                                        DraftMaterialLinkRow(
+                                            linkId = nextQcMatLinkId++,
+                                            materialName = bal?.materialName.orEmpty(),
+                                            materialUnit = matUnit,
+                                            materialNature = RawMaterialNature.COUNTABLE,
+                                            qtyPerPieceText = "1",
+                                            inputUnit = inUnit
+                                        )
+                                    )
+                                },
+                                onUpdateLink = { linkIdx, updated ->
+                                    if (linkIdx in singleQcMaterialLinks.indices) {
+                                        singleQcLinksManuallyEdited = true
+                                        singleQcMaterialLinks[linkIdx] = updated
+                                    }
+                                },
+                                onRemoveLink = { linkIdx ->
+                                    if (linkIdx in singleQcMaterialLinks.indices) {
+                                        singleQcLinksManuallyEdited = true
+                                        singleQcMaterialLinks.removeAt(linkIdx)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
             }
 
             if (lineItems.isEmpty() && singlePoolAvailTotal > 0.001) {
@@ -1640,9 +2063,189 @@ fun ProductionEditorSheet(
                                                     singleLine = true,
                                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                                     modifier = Modifier
-                                                        .weight(1.05f)
+                                                        .weight(0.9f)
                                                         .testTag("prod_item_qty_input_$idx")
                                                 )
+                                            }
+                                            // QC Qty right beside/under each item's Produced Qty + Countable QC materials
+                                            val itemQcVal = (DateKeyUtils.parseNumber(itemQcTexts.getOrNull(idx) ?: "") ?: 0.0).coerceAtLeast(0.0)
+                                            val itemQcDraftRows = itemQcLinksMap[idx].orEmpty()
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                OutlinedTextField(
+                                                    value = itemQcTexts.getOrElse(idx) { "" },
+                                                    onValueChange = { nextQc ->
+                                                        while (itemQcTexts.size <= idx) itemQcTexts.add("")
+                                                        itemQcTexts[idx] = nextQc.take(12)
+                                                    },
+                                                    label = { Text("QC Qty (${item.unit})") },
+                                                    trailingIcon = if (itemProd > 0.0) {
+                                                        {
+                                                            TextButton(
+                                                                onClick = {
+                                                                    while (itemQcTexts.size <= idx) itemQcTexts.add("")
+                                                                    itemQcTexts[idx] = DateKeyUtils.formatQty(itemProd)
+                                                                },
+                                                                modifier = Modifier.heightIn(min = 48.dp)
+                                                            ) {
+                                                                Text("=Prod", style = MaterialTheme.typography.labelSmall, color = CyberPurple)
+                                                            }
+                                                        }
+                                                    } else null,
+                                                    singleLine = true,
+                                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("prod_item_qc_qty_input_$idx")
+                                                )
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        expandedLineQcIdx = if (expandedLineQcIdx == idx) null else idx
+                                                    },
+                                                    border = BorderStroke(1.dp, CyberPurple.copy(alpha = 0.55f)),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .heightIn(min = 48.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "QC RM (${itemQcDraftRows.size})",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = CyberPurple
+                                                    )
+                                                }
+                                            }
+                                            AnimatedVisibility(visible = expandedLineQcIdx == idx) {
+                                                RawMaterialLinksEditorSection(
+                                                    expectedNature = RawMaterialNature.COUNTABLE,
+                                                    links = itemQcDraftRows,
+                                                    availableBalances = countableBalances,
+                                                    baseQty = itemQcVal,
+                                                    baseUnitLabel = item.unit.ifBlank { "pcs" },
+                                                    sectionTitle = "QC Countable RM for ${item.itemName}",
+                                                    onAddLink = { bal ->
+                                                        val matUnit = bal?.unit?.ifBlank { "pcs" } ?: "pcs"
+                                                        val inUnit = RawMaterialUnitConverter.defaultInputUnit(matUnit, RawMaterialNature.COUNTABLE)
+                                                        itemQcLinksMap[idx] = itemQcDraftRows + DraftMaterialLinkRow(
+                                                            linkId = nextQcMatLinkId++,
+                                                            materialName = bal?.materialName.orEmpty(),
+                                                            materialUnit = matUnit,
+                                                            materialNature = RawMaterialNature.COUNTABLE,
+                                                            qtyPerPieceText = "1",
+                                                            inputUnit = inUnit
+                                                        )
+                                                    },
+                                                    onUpdateLink = { linkIdx, updated ->
+                                                        val mutable = itemQcDraftRows.toMutableList()
+                                                        if (linkIdx in mutable.indices) {
+                                                            mutable[linkIdx] = updated
+                                                            itemQcLinksMap[idx] = mutable
+                                                        }
+                                                    },
+                                                    onRemoveLink = { linkIdx ->
+                                                        val mutable = itemQcDraftRows.toMutableList()
+                                                        if (linkIdx in mutable.indices) {
+                                                            mutable.removeAt(linkIdx)
+                                                            itemQcLinksMap[idx] = mutable
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                            if (isDec26Date) {
+                                                val isExpanded = expandedLineMatIdx == idx
+                                                val currentSpecs = remember(item.rawMaterialLinks, item.itemName, savedItemsByLower, histRecipesByLower) {
+                                                    if (item.rawMaterialLinks.isNotEmpty()) item.rawMaterialLinks
+                                                    else Dec2026ProductionRawMaterialSync.resolveLinksForItem(
+                                                        itemName = item.itemName,
+                                                        savedItemsByLower = savedItemsByLower,
+                                                        historicalRecipesByLower = histRecipesByLower
+                                                    )
+                                                }
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(min = 48.dp)
+                                                        .clickable {
+                                                            if (!isExpanded && item.rawMaterialLinks.isEmpty() && currentSpecs.isNotEmpty()) {
+                                                                lineItems[idx] = lineItems[idx].copy(rawMaterialLinks = currentSpecs)
+                                                            }
+                                                            expandedLineMatIdx = if (isExpanded) null else idx
+                                                        },
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = if (currentSpecs.isEmpty()) {
+                                                            "Dec 26 RM: Add materials for ${item.itemName}"
+                                                        } else {
+                                                            "Dec 26 RM (${currentSpecs.size}): ${
+                                                                currentSpecs.joinToString(", ") {
+                                                                    "${it.materialName} ${DateKeyUtils.formatQty(it.qtyPerPiece)} ${it.inputUnit}"
+                                                                }
+                                                            }"
+                                                        },
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = if (currentSpecs.isEmpty()) PrestigeGold else NeonEmerald,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    Icon(
+                                                        imageVector = if (isExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                                        contentDescription = if (isExpanded) "Hide item raw materials" else "Edit item raw materials",
+                                                        tint = if (currentSpecs.isEmpty()) PrestigeGold else NeonEmerald
+                                                    )
+                                                }
+                                                AnimatedVisibility(visible = isExpanded) {
+                                                    val lineDraftRows = remember(idx, item.rawMaterialLinks, nextProdMatLinkId) {
+                                                        specsToDraftLinks(item.rawMaterialLinks, (idx + 1) * 100L).first
+                                                    }
+                                                    RawMaterialLinksEditorSection(
+                                                        expectedNature = null,
+                                                        links = lineDraftRows,
+                                                        availableBalances = rawMaterialBalances,
+                                                        baseQty = itemProd,
+                                                        baseUnitLabel = item.unit.ifBlank { "pcs" },
+                                                        sectionTitle = "Dec 2026 Materials for ${item.itemName}",
+                                                        onAddLink = { bal ->
+                                                            val targetNature = bal?.materialNature ?: RawMaterialNature.UNCOUNTABLE
+                                                            val matUnit = bal?.unit?.ifBlank { if (targetNature == RawMaterialNature.COUNTABLE) "pcs" else "kg" }
+                                                                ?: if (targetNature == RawMaterialNature.COUNTABLE) "pcs" else "kg"
+                                                            val inUnit = RawMaterialUnitConverter.defaultInputUnit(matUnit, targetNature)
+                                                            val updatedRows = lineDraftRows + DraftMaterialLinkRow(
+                                                                linkId = nextProdMatLinkId++,
+                                                                materialName = bal?.materialName.orEmpty(),
+                                                                materialUnit = matUnit,
+                                                                materialNature = targetNature,
+                                                                qtyPerPieceText = "1",
+                                                                inputUnit = inUnit
+                                                            )
+                                                            lineItems[idx] = lineItems[idx].copy(
+                                                                rawMaterialLinks = draftLinksToSpecs(updatedRows, itemProd, expectedNature = null)
+                                                            )
+                                                        },
+                                                        onUpdateLink = { linkIdx, updated ->
+                                                            val mutable = lineDraftRows.toMutableList()
+                                                            if (linkIdx in mutable.indices) {
+                                                                mutable[linkIdx] = updated
+                                                                lineItems[idx] = lineItems[idx].copy(
+                                                                    rawMaterialLinks = draftLinksToSpecs(mutable, itemProd, expectedNature = null)
+                                                                )
+                                                            }
+                                                        },
+                                                        onRemoveLink = { linkIdx ->
+                                                            val mutable = lineDraftRows.toMutableList()
+                                                            if (linkIdx in mutable.indices) {
+                                                                mutable.removeAt(linkIdx)
+                                                                lineItems[idx] = lineItems[idx].copy(
+                                                                    rawMaterialLinks = draftLinksToSpecs(mutable, itemProd, expectedNature = null)
+                                                                )
+                                                            }
+                                                        }
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -1663,6 +2266,11 @@ fun ProductionEditorSheet(
                         if (lineItems.isEmpty()) {
                             val baseQty = parsedTarget.coerceAtLeast(0.0).let { if (it > 0.0) it else effectiveProducedQty }
                             val baseProd = effectiveProducedQty.coerceAtLeast(0.0)
+                            val carriedSpecs = if (isDec26Date) {
+                                draftLinksToSpecs(batchRawMaterialLinks, baseProd, expectedNature = null)
+                            } else {
+                                existingBatch?.rawMaterialLinks.orEmpty()
+                            }
                             val baseLine = ProductionLineItem(
                                 itemName = productName.ifBlank { "Main Product" },
                                 targetQty = baseQty.coerceAtLeast(0.01),
@@ -1670,13 +2278,19 @@ fun ProductionEditorSheet(
                                 deliveredQty = existingBatch?.deliveredQty ?: 0.0,
                                 unit = unit.ifBlank { "pcs" },
                                 unitPrice = parsedUnitPrice.coerceAtLeast(0.0),
-                                gift = singleDispatchIsGift
+                                gift = singleDispatchIsGift,
+                                rawMaterialLinks = carriedSpecs
                             )
                             lineItems.add(baseLine)
                             itemProducedTexts.add(DateKeyUtils.formatQty(baseProd))
+                            itemQcTexts.add(singleQcQtyText)
+                            if (singleQcMaterialLinks.isNotEmpty()) {
+                                itemQcLinksMap[0] = singleQcMaterialLinks.toList()
+                            }
                             dispatchItemQtyTexts.add(singleDispatchText.ifBlank { DateKeyUtils.formatQty(baseProd) })
                             dispatchItemGiftFlags.add(singleDispatchIsGift)
                         }
+                        val extraIdx = lineItems.size
                         val extraLine = ProductionLineItem(
                             itemName = eName,
                             itemSize = eSize,
@@ -1690,6 +2304,17 @@ fun ProductionEditorSheet(
                         )
                         lineItems.add(extraLine)
                         itemProducedTexts.add(DateKeyUtils.formatQty(eQty))
+                        itemQcTexts.add("")
+                        val extraQcSpecs = ProductionQcSyncHelper.resolveCountableQcLinksForItem(
+                            itemName = eName,
+                            historicalQcRecords = historicalQcRecords,
+                            savedItems = savedItems
+                        )
+                        if (extraQcSpecs.isNotEmpty()) {
+                            val (rows, nextId) = specsToDraftLinks(extraQcSpecs, nextQcMatLinkId)
+                            nextQcMatLinkId = nextId
+                            itemQcLinksMap[extraIdx] = rows
+                        }
                         dispatchItemQtyTexts.add(DateKeyUtils.formatQty(eQty))
                         dispatchItemGiftFlags.add(eGift)
                         targetQtyText = DateKeyUtils.formatQty(lineItems.sumOf { it.targetQty })
@@ -1715,7 +2340,7 @@ fun ProductionEditorSheet(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("+ Add Extra Product (with Price / Gift)")
+                    Text("+ Add Another Item for Customer")
                 }
             }
 
@@ -1887,6 +2512,100 @@ fun ProductionEditorSheet(
                         onClick = { status = option },
                         label = { Text(option.label) }
                     )
+                }
+            }
+
+            if (isDec26Date && lineItems.isEmpty()) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = NeonEmerald.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, NeonEmerald.copy(alpha = 0.42f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable { expandBatchRawLinks = !expandBatchRawLinks },
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Inventory2,
+                                    contentDescription = null,
+                                    tint = NeonEmerald,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "Dec 2026 Raw Material Balance (${batchRawMaterialLinks.size})",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = NeonEmerald
+                                    )
+                                    Text(
+                                        text = "Auto-deducts from Raw Materials when produced in Dec 2026",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Icon(
+                                imageVector = if (expandBatchRawLinks) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                contentDescription = if (expandBatchRawLinks) "Collapse raw material links" else "Expand raw material links",
+                                tint = NeonEmerald
+                            )
+                        }
+                        AnimatedVisibility(visible = expandBatchRawLinks) {
+                            RawMaterialLinksEditorSection(
+                                expectedNature = null,
+                                links = batchRawMaterialLinks,
+                                availableBalances = rawMaterialBalances,
+                                baseQty = effectiveProducedQty,
+                                baseUnitLabel = unit.ifBlank { "pcs" },
+                                sectionTitle = "Materials per 1 ${unit.ifBlank { "pcs" }} (Dec 2026 Auto Balance)",
+                                onAddLink = { bal ->
+                                    val targetNature = bal?.materialNature ?: RawMaterialNature.UNCOUNTABLE
+                                    val matUnit = bal?.unit?.ifBlank { if (targetNature == RawMaterialNature.COUNTABLE) "pcs" else "kg" }
+                                        ?: if (targetNature == RawMaterialNature.COUNTABLE) "pcs" else "kg"
+                                    val inUnit = RawMaterialUnitConverter.defaultInputUnit(matUnit, targetNature)
+                                    batchRawLinksManuallyEdited = true
+                                    batchRawMaterialLinks.add(
+                                        DraftMaterialLinkRow(
+                                            linkId = nextProdMatLinkId++,
+                                            materialName = bal?.materialName.orEmpty(),
+                                            materialUnit = matUnit,
+                                            materialNature = targetNature,
+                                            qtyPerPieceText = if (targetNature == RawMaterialNature.COUNTABLE) "1" else "",
+                                            inputUnit = inUnit
+                                        )
+                                    )
+                                },
+                                onUpdateLink = { linkIdx, updated ->
+                                    if (linkIdx in batchRawMaterialLinks.indices) {
+                                        batchRawLinksManuallyEdited = true
+                                        batchRawMaterialLinks[linkIdx] = updated
+                                    }
+                                },
+                                onRemoveLink = { linkIdx ->
+                                    if (linkIdx in batchRawMaterialLinks.indices) {
+                                        batchRawLinksManuallyEdited = true
+                                        batchRawMaterialLinks.removeAt(linkIdx)
+                                    }
+                                }
+                            )
+                        }
+                    }
                 }
             }
 
@@ -2407,12 +3126,25 @@ fun ProductionEditorSheet(
                         val prod = effectiveProducedQty
                         val uPrice = DateKeyUtils.parseNumber(unitPriceText) ?: 0.0
                         val normalizedDate = DateKeyUtils.normalizeDateKey(dateKey)
+                        val rawSingleQc = singleQcQtyText.trim()
+                        val parsedSingleQc = if (rawSingleQc.isEmpty()) 0.0 else DateKeyUtils.parseNumber(rawSingleQc)
+                        val invalidItemQcIdx = if (effectiveLineItems.isNotEmpty()) {
+                            effectiveLineItems.indices.firstOrNull { idx ->
+                                val raw = itemQcTexts.getOrNull(idx)?.trim().orEmpty()
+                                val parsed = if (raw.isEmpty()) 0.0 else DateKeyUtils.parseNumber(raw)
+                                parsed == null || parsed < 0.0 || parsed > 1_000_000.0
+                            }
+                        } else null
                         when {
                             productName.isBlank() -> validationError = "Please enter product name."
                             target == null || target <= 0.0 || target > 1_000_000.0 ->
                                 validationError = "Target quantity must be greater than 0."
                             prod < 0.0 || prod > 1_000_000.0 ->
                                 validationError = "Produced quantity cannot be negative."
+                            effectiveLineItems.isEmpty() && (parsedSingleQc == null || parsedSingleQc < 0.0 || parsedSingleQc > 1_000_000.0) ->
+                                validationError = "QC quantity must be a valid non-negative number."
+                            invalidItemQcIdx != null ->
+                                validationError = "Enter a valid non-negative QC quantity for ${effectiveLineItems[invalidItemQcIdx].itemName}."
                             uPrice < 0.0 ->
                                 validationError = "Unit price cannot be negative."
                             normalizedDate == null ->
@@ -2430,6 +3162,54 @@ fun ProductionEditorSheet(
                                 } else {
                                     productName
                                 }
+                                val resolvedBatchLinks = if (isDec26Date && finalItems.isEmpty()) {
+                                    draftLinksToSpecs(
+                                        links = batchRawMaterialLinks,
+                                        baseQty = prod,
+                                        expectedNature = null
+                                    )
+                                } else {
+                                    existingBatch?.rawMaterialLinks.orEmpty()
+                                }
+                                val resolvedBrand = ProductionQcSyncHelper.resolveBrandType("", batchCustomerName)
+                                val builtQcLines = if (finalItems.isNotEmpty()) {
+                                    finalItems.mapIndexed { idx, line ->
+                                        val qQty = (DateKeyUtils.parseNumber(itemQcTexts.getOrNull(idx) ?: "") ?: 0.0)
+                                            .coerceAtLeast(0.0)
+                                        ProductionQcLineInput(
+                                            lineIndex = idx,
+                                            itemName = line.itemName,
+                                            itemSize = line.itemSize,
+                                            brandType = line.brandType.ifBlank { resolvedBrand },
+                                            unit = line.unit.ifBlank { "pcs" },
+                                            producedQty = line.producedQty,
+                                            qcQty = qQty,
+                                            rawMaterialLinks = draftLinksToSpecs(
+                                                links = itemQcLinksMap[idx].orEmpty(),
+                                                baseQty = qQty,
+                                                expectedNature = RawMaterialNature.COUNTABLE
+                                            )
+                                        )
+                                    }
+                                } else {
+                                    val qQty = (parsedSingleQc ?: 0.0).coerceAtLeast(0.0)
+                                    listOf(
+                                        ProductionQcLineInput(
+                                            lineIndex = 0,
+                                            itemName = finalName,
+                                            itemSize = "",
+                                            brandType = resolvedBrand,
+                                            unit = unit.ifBlank { "pcs" },
+                                            producedQty = prod,
+                                            qcQty = qQty,
+                                            rawMaterialLinks = draftLinksToSpecs(
+                                                links = singleQcMaterialLinks,
+                                                baseQty = qQty,
+                                                expectedNature = RawMaterialNature.COUNTABLE
+                                            )
+                                        )
+                                    )
+                                }
                                 onSave(
                                     normalizedDate,
                                     finalName,
@@ -2444,7 +3224,9 @@ fun ProductionEditorSheet(
                                     status,
                                     finalItems,
                                     batchCustomerName,
-                                    pendingDailyConsumptions.values.toList()
+                                    pendingDailyConsumptions.values.toList(),
+                                    resolvedBatchLinks,
+                                    builtQcLines
                                 )
                             }
                         }
@@ -2480,6 +3262,54 @@ fun ProductionEditorSheet(
                                     } else {
                                         validationError = null
                                         dateKey = normalizedDate
+                                        val resolvedBatchLinks = if (isDec26Date && effectiveLineItems.isEmpty()) {
+                                            draftLinksToSpecs(
+                                                links = batchRawMaterialLinks,
+                                                baseQty = prod,
+                                                expectedNature = null
+                                            )
+                                        } else {
+                                            existingBatch.rawMaterialLinks
+                                        }
+                                        val resolvedBrand = ProductionQcSyncHelper.resolveBrandType("", batchCustomerName)
+                                        val builtQcLines = if (effectiveLineItems.isNotEmpty()) {
+                                            effectiveLineItems.mapIndexed { idx, line ->
+                                                val qQty = (DateKeyUtils.parseNumber(itemQcTexts.getOrNull(idx) ?: "") ?: 0.0)
+                                                    .coerceAtLeast(0.0)
+                                                ProductionQcLineInput(
+                                                    lineIndex = idx,
+                                                    itemName = line.itemName,
+                                                    itemSize = line.itemSize,
+                                                    brandType = line.brandType.ifBlank { resolvedBrand },
+                                                    unit = line.unit.ifBlank { "pcs" },
+                                                    producedQty = line.producedQty,
+                                                    qcQty = qQty,
+                                                    rawMaterialLinks = draftLinksToSpecs(
+                                                        links = itemQcLinksMap[idx].orEmpty(),
+                                                        baseQty = qQty,
+                                                        expectedNature = RawMaterialNature.COUNTABLE
+                                                    )
+                                                )
+                                            }
+                                        } else {
+                                            val qQty = (DateKeyUtils.parseNumber(singleQcQtyText) ?: 0.0).coerceAtLeast(0.0)
+                                            listOf(
+                                                ProductionQcLineInput(
+                                                    lineIndex = 0,
+                                                    itemName = productName,
+                                                    itemSize = "",
+                                                    brandType = resolvedBrand,
+                                                    unit = unit.ifBlank { "pcs" },
+                                                    producedQty = prod,
+                                                    qcQty = qQty,
+                                                    rawMaterialLinks = draftLinksToSpecs(
+                                                        links = singleQcMaterialLinks,
+                                                        baseQty = qQty,
+                                                        expectedNature = RawMaterialNature.COUNTABLE
+                                                    )
+                                                )
+                                            )
+                                        }
                                         onSubmitToDelivery(
                                             normalizedDate,
                                             productName,
@@ -2494,7 +3324,9 @@ fun ProductionEditorSheet(
                                             effectiveLineItems,
                                             batchCustomerName,
                                             pendingDailyConsumptions.values.toList(),
-                                            null
+                                            null,
+                                            resolvedBatchLinks,
+                                            builtQcLines
                                         )
                                     }
                                 }
@@ -2568,12 +3400,61 @@ fun ProductionEditorSheet(
                                         else -> {
                                             validationError = null
                                             dateKey = normalizedDate
+                                            val effProd = maxOf(prod, totalDispatched)
+                                            val resolvedBatchLinks = if (isDec26Date && effectiveLineItems.isEmpty()) {
+                                                draftLinksToSpecs(
+                                                    links = batchRawMaterialLinks,
+                                                    baseQty = effProd,
+                                                    expectedNature = null
+                                                )
+                                            } else {
+                                                existingBatch.rawMaterialLinks
+                                            }
+                                            val resolvedBrand = ProductionQcSyncHelper.resolveBrandType("", batchCustomerName)
+                                            val builtQcLines = if (effectiveLineItems.isNotEmpty()) {
+                                                effectiveLineItems.mapIndexed { idx, line ->
+                                                    val qQty = (DateKeyUtils.parseNumber(itemQcTexts.getOrNull(idx) ?: "") ?: 0.0)
+                                                        .coerceAtLeast(0.0)
+                                                    ProductionQcLineInput(
+                                                        lineIndex = idx,
+                                                        itemName = line.itemName,
+                                                        itemSize = line.itemSize,
+                                                        brandType = line.brandType.ifBlank { resolvedBrand },
+                                                        unit = line.unit.ifBlank { "pcs" },
+                                                        producedQty = line.producedQty,
+                                                        qcQty = qQty,
+                                                        rawMaterialLinks = draftLinksToSpecs(
+                                                            links = itemQcLinksMap[idx].orEmpty(),
+                                                            baseQty = qQty,
+                                                            expectedNature = RawMaterialNature.COUNTABLE
+                                                        )
+                                                    )
+                                                }
+                                            } else {
+                                                val qQty = (DateKeyUtils.parseNumber(singleQcQtyText) ?: 0.0).coerceAtLeast(0.0)
+                                                listOf(
+                                                    ProductionQcLineInput(
+                                                        lineIndex = 0,
+                                                        itemName = productName,
+                                                        itemSize = "",
+                                                        brandType = resolvedBrand,
+                                                        unit = unit.ifBlank { "pcs" },
+                                                        producedQty = effProd,
+                                                        qcQty = qQty,
+                                                        rawMaterialLinks = draftLinksToSpecs(
+                                                            links = singleQcMaterialLinks,
+                                                            baseQty = qQty,
+                                                            expectedNature = RawMaterialNature.COUNTABLE
+                                                        )
+                                                    )
+                                                )
+                                            }
                                             onSubmitToDelivery(
                                                 normalizedDate,
                                                 productName,
                                                 batchCode,
                                                 target,
-                                                maxOf(prod, totalDispatched),
+                                                effProd,
                                                 unit.ifBlank { "pcs" },
                                                 uPrice,
                                                 shiftOrLine,
@@ -2606,7 +3487,9 @@ fun ProductionEditorSheet(
                                                     deliveryFee = selectedExistingDeliv?.deliveryFee ?: 0.0,
                                                     courierChargePayer = selectedExistingDeliv?.chargePayer ?: CourierChargePayer.COMPANY,
                                                     notes = deliveryNotes
-                                                )
+                                                ),
+                                                resolvedBatchLinks,
+                                                builtQcLines
                                             )
                                         }
                                     }
@@ -2648,7 +3531,6 @@ fun ProductionEditorSheet(
                     }
                 }
             }
-        }
     }
 
     if (showDatePicker) {
@@ -3533,6 +4415,7 @@ fun SubmitProductionToDeliverySheet(
     savedItems: List<SavedItem> = emptyList(),
     customerItemPresets: List<CustomerItemPreset> = emptyList(),
     allRegularPrices: List<RegularPriceItem> = emptyList(),
+    defaultDateKey: String = DateKeyUtils.todayKey(),
     isSaving: Boolean,
     saveError: String? = null,
     onDismiss: () -> Unit,
@@ -3566,6 +4449,8 @@ fun SubmitProductionToDeliverySheet(
         dueAmount: Double,
         paymentMethod: String,
         collectedBy: String,
+        chequeNumber: String,
+        chequePersonName: String,
         notes: String
     ) -> Unit
 ) {
@@ -3585,8 +4470,13 @@ fun SubmitProductionToDeliverySheet(
     val selectedExistingDeliv = sortedDispatches.firstOrNull { it.id == selectedTargetDeliveryId }
     val nextDispatchNumber = (sortedDispatches.maxOfOrNull { it.dispatchNumber } ?: sortedDispatches.size) + 1
 
-    var dispatchDateKey by remember(batch.id, selectedTargetDeliveryId) {
-        mutableStateOf(selectedExistingDeliv?.dateKey ?: DateKeyUtils.todayKey())
+    var dispatchDateKey by remember(batch.id, selectedTargetDeliveryId, defaultDateKey) {
+        mutableStateOf(
+            selectedExistingDeliv?.dateKey?.ifBlank { null }
+                ?: DateKeyUtils.normalizeDateKey(defaultDateKey)
+                ?: DateKeyUtils.normalizeDateKey(batch.dateKey)
+                ?: DateKeyUtils.todayKey()
+        )
     }
     var showDispatchDatePicker by remember { mutableStateOf(false) }
 
@@ -3749,6 +4639,15 @@ fun SubmitProductionToDeliverySheet(
     }
     var paymentChannel by remember(batch.id, selectedTargetDeliveryId) {
         mutableStateOf(selectedExistingDeliv?.lastPaymentMethod?.ifBlank { "Cash" } ?: "Cash")
+    }
+    var collectedBy by remember(batch.id, selectedTargetDeliveryId) {
+        mutableStateOf(selectedExistingDeliv?.lastCollectedBy.orEmpty().take(80))
+    }
+    var chequeNumber by remember(batch.id, selectedTargetDeliveryId) {
+        mutableStateOf(selectedExistingDeliv?.lastChequeNumber.orEmpty().take(60))
+    }
+    var chequePersonName by remember(batch.id, selectedTargetDeliveryId) {
+        mutableStateOf(selectedExistingDeliv?.lastChequePersonName.orEmpty().take(80))
     }
     var notes by remember(batch.id, selectedTargetDeliveryId) {
         mutableStateOf(selectedExistingDeliv?.notes ?: batch.rawMaterialNotes)
@@ -4388,10 +5287,63 @@ fun SubmitProductionToDeliverySheet(
                             selected = paymentChannel == method,
                             onClick = { paymentChannel = method },
                             label = { Text(method) },
-                            modifier = Modifier.heightIn(min = 48.dp)
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("submit_deliv_channel_${method.lowercase().replace(" ", "_")}")
                         )
                     }
                 }
+                if (PaymentChannels.isChequeMethod(paymentChannel)) {
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = NeonCyan.copy(alpha = 0.08f),
+                        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("submit_deliv_cheque_section")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Cheque Details (জমা / Deposit)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = NeonCyan
+                            )
+                            OutlinedTextField(
+                                value = chequeNumber,
+                                onValueChange = { chequeNumber = it.take(60) },
+                                label = { Text("Cheque Number (চেক নম্বর)") },
+                                placeholder = { Text("e.g., CHQ-458921") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("submit_deliv_cheque_number_input")
+                            )
+                            OutlinedTextField(
+                                value = chequePersonName,
+                                onValueChange = { chequePersonName = it.take(80) },
+                                label = { Text("Deposited / Submitted By (জমাকারীর নাম)") },
+                                placeholder = { Text("Name of person depositing/handing over cheque") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("submit_deliv_cheque_person_input")
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = collectedBy,
+                    onValueChange = { collectedBy = it.take(80) },
+                    label = { Text("Collected By (Optional)") },
+                    placeholder = { Text("e.g., Owner, Manager, Rider") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("submit_deliv_collected_by_input")
+                )
             }
 
             OutlinedTextField(
@@ -4546,6 +5498,9 @@ fun SubmitProductionToDeliverySheet(
                                         resolvedCod = 0.0
                                     }
                                 }
+                                val isCheque = paymentTerm != DeliveryPaymentTerm.COD && PaymentChannels.isChequeMethod(paymentChannel)
+                                val hasChequeMeta = isCheque && (chequeNumber.isNotBlank() || chequePersonName.isNotBlank())
+                                val includePaymentMeta = resolvedPaid > 0.0 || hasChequeMeta
                                 onSubmit(
                                     normalizedDispatchDate,
                                     totalDispatched,
@@ -4574,8 +5529,10 @@ fun SubmitProductionToDeliverySheet(
                                     resolvedTerm,
                                     resolvedPaid,
                                     resolvedDue,
-                                    if (resolvedPaid > 0.0) paymentChannel else "",
-                                    "",
+                                    if (includePaymentMeta) paymentChannel else "",
+                                    if (includePaymentMeta) collectedBy.trim().take(80) else "",
+                                    if (isCheque) chequeNumber.trim().take(60) else "",
+                                    if (isCheque) chequePersonName.trim().take(80) else "",
                                     notes
                                 )
                             }
@@ -4667,7 +5624,11 @@ fun DeliveryEditorSheet(
         deliveryFee: Double,
         courierChargePayer: CourierChargePayer,
         notes: String,
-        status: DeliveryStatus
+        status: DeliveryStatus,
+        paymentMethod: String,
+        collectedBy: String,
+        chequeNumber: String,
+        chequePersonName: String
     ) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(
@@ -4697,7 +5658,9 @@ fun DeliveryEditorSheet(
     var conditionReceived by remember(existingDelivery) { mutableStateOf(existingDelivery.conditionReceived) }
     var conditionReceivedDate by remember(existingDelivery) {
         mutableStateOf(
-            existingDelivery.conditionReceivedDate.ifBlank { DateKeyUtils.todayKey() }
+            existingDelivery.conditionReceivedDate.ifBlank {
+                DateKeyUtils.normalizeDateKey(existingDelivery.dateKey) ?: DateKeyUtils.todayKey()
+            }
         )
     }
     var deliveryAmountText by remember(existingDelivery) {
@@ -4715,6 +5678,18 @@ fun DeliveryEditorSheet(
         mutableStateOf(
             existingDelivery.effectiveDueAmount.takeIf { it > 0.0 }?.let { DateKeyUtils.formatQty(it) } ?: ""
         )
+    }
+    var paymentMethod by remember(existingDelivery) {
+        mutableStateOf(existingDelivery.lastPaymentMethod.ifBlank { "Cash" })
+    }
+    var collectedBy by remember(existingDelivery) {
+        mutableStateOf(existingDelivery.lastCollectedBy.take(80))
+    }
+    var chequeNumber by remember(existingDelivery) {
+        mutableStateOf(existingDelivery.lastChequeNumber.take(60))
+    }
+    var chequePersonName by remember(existingDelivery) {
+        mutableStateOf(existingDelivery.lastChequePersonName.take(80))
     }
     var codAmountText by remember(existingDelivery) {
         mutableStateOf(DateKeyUtils.formatQty(existingDelivery.codAmount))
@@ -4963,7 +5938,8 @@ fun DeliveryEditorSheet(
                 onConditionReceivedChange = { rec ->
                     conditionReceived = rec
                     if (rec && conditionReceivedDate.isBlank()) {
-                        conditionReceivedDate = DateKeyUtils.todayKey()
+                        conditionReceivedDate = DateKeyUtils.normalizeDateKey(dispatchDateKey)
+                            ?: DateKeyUtils.todayKey()
                     }
                 },
                 conditionReceivedDate = conditionReceivedDate,
@@ -5065,6 +6041,75 @@ fun DeliveryEditorSheet(
                         )
                     }
                 }
+                Text("Payment Channel (Cash / Bank / Mobile Banking)", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    PaymentChannels.DELIVERY_COLLECTION_METHODS.forEach { method ->
+                        FilterChip(
+                            selected = paymentMethod.equals(method, ignoreCase = true),
+                            onClick = { paymentMethod = method },
+                            label = { Text(method) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("delivery_edit_channel_${method.lowercase().replace(" ", "_")}")
+                        )
+                    }
+                }
+                if (PaymentChannels.isChequeMethod(paymentMethod)) {
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = NeonCyan.copy(alpha = 0.08f),
+                        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("delivery_edit_cheque_section")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Cheque Details (জমা / Deposit)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = NeonCyan
+                            )
+                            OutlinedTextField(
+                                value = chequeNumber,
+                                onValueChange = { chequeNumber = it.take(60) },
+                                label = { Text("Cheque Number (চেক নম্বর)") },
+                                placeholder = { Text("e.g., CHQ-458921") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("delivery_edit_cheque_number_input")
+                            )
+                            OutlinedTextField(
+                                value = chequePersonName,
+                                onValueChange = { chequePersonName = it.take(80) },
+                                label = { Text("Deposited / Submitted By (জমাকারীর নাম)") },
+                                placeholder = { Text("Name of person depositing/handing over cheque") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("delivery_edit_cheque_person_input")
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = collectedBy,
+                    onValueChange = { collectedBy = it.take(80) },
+                    label = { Text("Collected By (Optional)") },
+                    placeholder = { Text("e.g., Owner, Manager, Rider") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("delivery_edit_collected_by_input")
+                )
             }
 
             Text("Dispatch Status", style = MaterialTheme.typography.labelLarge)
@@ -5161,6 +6206,9 @@ fun DeliveryEditorSheet(
                                     DeliveryPaymentTerm.COD, DeliveryPaymentTerm.PAID -> 0.0
                                     else -> dueVal.coerceAtLeast(0.0)
                                 }
+                                val isCheque = paymentTerm != DeliveryPaymentTerm.COD && PaymentChannels.isChequeMethod(paymentMethod)
+                                val hasChequeMeta = isCheque && (chequeNumber.isNotBlank() || chequePersonName.isNotBlank())
+                                val includePaymentMeta = paymentTerm != DeliveryPaymentTerm.COD && (finalPaid > 0.0 || hasChequeMeta)
                                 onSave(
                                     normalizedDispatchDate,
                                     customerName,
@@ -5186,7 +6234,11 @@ fun DeliveryEditorSheet(
                                     fee,
                                     courierChargePayer,
                                     notes,
-                                    status
+                                    status,
+                                    if (includePaymentMeta) paymentMethod.trim().take(40) else "",
+                                    if (includePaymentMeta) collectedBy.trim().take(80) else "",
+                                    if (isCheque) chequeNumber.trim().take(60) else "",
+                                    if (isCheque) chequePersonName.trim().take(80) else ""
                                 )
                             }
                         }
@@ -7566,4 +8618,368 @@ fun DailyProductionEditorSheet(
         }
     }
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun Dec2026RawMaterialSyncSheet(
+    overview: Dec2026SyncOverview,
+    rawMaterialBalances: List<RawMaterialBalanceSummary>,
+    isSaving: Boolean,
+    onDismiss: () -> Unit,
+    onSyncNow: (Map<String, List<RawMaterialLinkSpec>>) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden }
+    )
+    var nextRowId by remember(overview) { mutableStateOf(1L) }
+    val draftLinksByItemKey = remember(overview) {
+        mutableStateMapOf<String, List<DraftMaterialLinkRow>>().apply {
+            overview.itemStatuses.forEach { status ->
+                val itemKey = ItemCatalogUtils.normalizeItemName(status.itemName).lowercase()
+                val (rows, nextId) = specsToDraftLinks(status.resolvedLinks, nextRowId)
+                nextRowId = nextId
+                this[itemKey] = rows
+            }
+        }
+    }
+    var expandedItemKey by remember(overview) {
+        val firstNeeds = overview.itemStatuses.firstOrNull { !it.hasRecipe }
+        mutableStateOf(firstNeeds?.let { ItemCatalogUtils.normalizeItemName(it.itemName).lowercase() })
+    }
+    val totalOrderedQty = remember(overview) {
+        overview.itemStatuses.sumOf { it.totalOrderedQty }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        sheetGesturesEnabled = false,
+        dragHandle = null
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 20.dp, end = 20.dp, top = 16.dp)
+                .navigationBarsPadding()
+                .imePadding(),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Dec 2026 Production ↔ Raw Material",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = TextIcePrimary
+                    )
+                    Text(
+                        text = "Auto-balances Dec 2026 produced quantities against Raw Materials. Jan 2027+ stays manual.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextNebulaMuted
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("close_dec26_sync_sheet_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Close December 2026 sync sheet"
+                    )
+                }
+            }
+
+            // Summary KPI Strip
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = DeepNavyBg.copy(alpha = 0.72f),
+                border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Dec Orders", style = MaterialTheme.typography.labelSmall, color = TextNebulaMuted)
+                            Text(
+                                text = "${overview.dec26OrdersCount} (${DateKeyUtils.formatQty(totalOrderedQty)})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = NeonCyan
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Produced Batches", style = MaterialTheme.typography.labelSmall, color = TextNebulaMuted)
+                            Text(
+                                text = "${overview.syncedBatchesCount}/${overview.producedBatchesCount} Synced",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = NeonEmerald
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Pending Sync", style = MaterialTheme.typography.labelSmall, color = TextNebulaMuted)
+                            Text(
+                                text = "${overview.pendingSyncBatchesCount} batches",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = if (overview.pendingSyncBatchesCount > 0) PrestigeGold else NeonEmerald
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Needs Recipe", style = MaterialTheme.typography.labelSmall, color = TextNebulaMuted)
+                            Text(
+                                text = "${overview.missingRecipeBatchesCount} batches",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = if (overview.missingRecipeBatchesCount > 0) NeonRose else NeonEmerald
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (overview.itemStatuses.isEmpty()) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = GlassNavySurface,
+                    border = BorderStroke(1.dp, GlassNavyElevated),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "No December 2026 orders or production batches found yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextNebulaMuted,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            } else {
+                overview.itemStatuses.forEachIndexed { idx, status ->
+                    val itemKey = ItemCatalogUtils.normalizeItemName(status.itemName).lowercase()
+                    val currentDraftRows = draftLinksByItemKey[itemKey].orEmpty()
+                    val currentSpecs = draftLinksToSpecs(
+                        links = currentDraftRows,
+                        baseQty = status.totalProducedQty.coerceAtLeast(1.0),
+                        expectedNature = null
+                    )
+                    val isExpanded = expandedItemKey == itemKey
+                    val statusLabel = when {
+                        currentSpecs.isEmpty() -> "Needs Recipe"
+                        status.needsSync -> "Pending Sync"
+                        else -> "Balanced"
+                    }
+                    val statusColor = when {
+                        currentSpecs.isEmpty() -> NeonRose
+                        status.needsSync -> PrestigeGold
+                        else -> NeonEmerald
+                    }
+
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = GlassNavySurface.copy(alpha = 0.85f),
+                        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = status.itemName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = TextIcePrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "Ordered: ${DateKeyUtils.formatQty(status.totalOrderedQty)} • Produced: ${DateKeyUtils.formatQty(status.totalProducedQty)} • Batches: ${status.syncedBatchesCount}/${status.producedBatchesCount}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = TextNebulaMuted
+                                    )
+                                }
+                                Surface(
+                                    shape = MaterialTheme.shapes.extraSmall,
+                                    color = statusColor.copy(alpha = 0.16f),
+                                    border = BorderStroke(0.8.dp, statusColor.copy(alpha = 0.6f))
+                                ) {
+                                    Text(
+                                        text = statusLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = statusColor,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+
+                            if (currentSpecs.isNotEmpty() && !isExpanded) {
+                                Text(
+                                    text = currentSpecs.joinToString(" • ") {
+                                        "${it.materialName}: ${DateKeyUtils.formatQty(it.qtyPerPiece)} ${it.inputUnit}/u"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    color = NeonCyan
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    expandedItemKey = if (isExpanded) null else itemKey
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("dec26_edit_recipe_btn_$idx")
+                            ) {
+                                Icon(
+                                    imageVector = if (isExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                    contentDescription = if (isExpanded) "Hide materials for ${status.itemName}" else "Assign materials for ${status.itemName}",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    when {
+                                        isExpanded -> "Hide Materials (${currentSpecs.size})"
+                                        currentSpecs.isEmpty() -> "Assign Materials (Recipe)"
+                                        else -> "Edit Materials (${currentSpecs.size})"
+                                    }
+                                )
+                            }
+
+                            AnimatedVisibility(visible = isExpanded) {
+                                RawMaterialLinksEditorSection(
+                                    expectedNature = null,
+                                    links = currentDraftRows,
+                                    availableBalances = rawMaterialBalances,
+                                    baseQty = status.totalProducedQty.coerceAtLeast(1.0),
+                                    baseUnitLabel = "unit",
+                                    sectionTitle = "Materials per 1 unit of ${status.itemName}",
+                                    onAddLink = { bal ->
+                                        val targetNature = bal?.materialNature ?: RawMaterialNature.UNCOUNTABLE
+                                        val matUnit = bal?.unit?.ifBlank { if (targetNature == RawMaterialNature.COUNTABLE) "pcs" else "kg" }
+                                            ?: if (targetNature == RawMaterialNature.COUNTABLE) "pcs" else "kg"
+                                        val inUnit = RawMaterialUnitConverter.defaultInputUnit(matUnit, targetNature)
+                                        val nextList = currentDraftRows + DraftMaterialLinkRow(
+                                            linkId = nextRowId++,
+                                            materialName = bal?.materialName.orEmpty(),
+                                            materialUnit = matUnit,
+                                            materialNature = targetNature,
+                                            qtyPerPieceText = if (targetNature == RawMaterialNature.COUNTABLE) "1" else "",
+                                            inputUnit = inUnit
+                                        )
+                                        draftLinksByItemKey[itemKey] = nextList
+                                    },
+                                    onUpdateLink = { linkIdx, updated ->
+                                        val mutable = currentDraftRows.toMutableList()
+                                        if (linkIdx in mutable.indices) {
+                                            mutable[linkIdx] = updated
+                                            draftLinksByItemKey[itemKey] = mutable
+                                        }
+                                    },
+                                    onRemoveLink = { linkIdx ->
+                                        val mutable = currentDraftRows.toMutableList()
+                                        if (linkIdx in mutable.indices) {
+                                            mutable.removeAt(linkIdx)
+                                            draftLinksByItemKey[itemKey] = mutable
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Close")
+                }
+                Button(
+                    enabled = !isSaving && overview.hasAnyDec26Activity,
+                    onClick = {
+                        val recipes = buildMap<String, List<RawMaterialLinkSpec>> {
+                            overview.itemStatuses.forEach { st ->
+                                val k = ItemCatalogUtils.normalizeItemName(st.itemName).lowercase()
+                                val rows = draftLinksByItemKey[k].orEmpty()
+                                val specs = draftLinksToSpecs(
+                                    links = rows,
+                                    baseQty = 1.0,
+                                    expectedNature = null
+                                )
+                                if (specs.isNotEmpty()) {
+                                    put(k, specs)
+                                }
+                            }
+                        }
+                        onSyncNow(recipes)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = NeonEmerald,
+                        contentColor = DeepNavyBg
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("sync_dec26_balance_btn")
+                ) {
+                    if (isSaving) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = DeepNavyBg
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.Sync,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                    }
+                    Text("Balance Dec 2026 Stock")
+                }
+            }
+        }
+    }
+}
+
 

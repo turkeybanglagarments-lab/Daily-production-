@@ -139,84 +139,19 @@ fun RawMaterialEditorSheet(
     var materialName by remember(existingEntry, prefillBalance) {
         mutableStateOf(existingEntry?.materialName ?: prefillBalance?.materialName.orEmpty())
     }
-    var materialCategory by remember(existingEntry, prefillBalance) {
-        mutableStateOf(
-            existingEntry?.materialCategory?.ifBlank { RawMaterialCategories.ALL.first() }
-                ?: prefillBalance?.materialCategory?.ifBlank { RawMaterialCategories.ALL.first() }
-                ?: RawMaterialCategories.ALL.first()
-        )
-    }
     var materialSize by remember(existingEntry, prefillBalance) {
         mutableStateOf(existingEntry?.materialSize ?: prefillBalance?.materialSize.orEmpty())
     }
     var unit by remember(existingEntry, prefillBalance) {
         mutableStateOf(existingEntry?.unit?.ifBlank { "kg" } ?: prefillBalance?.unit?.ifBlank { "kg" } ?: "kg")
     }
-    var materialNature by remember(existingEntry, prefillBalance) {
-        mutableStateOf(
-            existingEntry?.resolvedNature
-                ?: prefillBalance?.materialNature
-                ?: RawMaterialClassificationHelper.inferNature(
-                    name = prefillBalance?.materialName.orEmpty(),
-                    category = prefillBalance?.materialCategory.orEmpty(),
-                    unit = prefillBalance?.unit ?: "kg"
-                )
-        )
-    }
-    var natureManuallySelected by remember(existingEntry, prefillBalance) {
-        mutableStateOf(existingEntry != null || prefillBalance != null)
-    }
-    var lowStockThresholdText by remember(existingEntry, prefillBalance) {
-        val initThresh = existingEntry?.lowStockThreshold?.takeIf { it > 0.0 }
-            ?: prefillBalance?.lowStockThreshold?.takeIf { it > 0.0 }
-        mutableStateOf(initThresh?.let { DateKeyUtils.formatQty(it) } ?: "")
-    }
     var quantityText by remember(existingEntry) {
         mutableStateOf(existingEntry?.quantity?.takeIf { it > 0.0 }?.let { DateKeyUtils.formatQty(it) } ?: "")
-    }
-    var unitCostText by remember(existingEntry, prefillBalance) {
-        val initRate = existingEntry?.unitCost?.takeIf { it > 0.0 }
-            ?: prefillBalance?.avgUnitCost?.takeIf { it > 0.0 }
-        mutableStateOf(initRate?.let { DateKeyUtils.formatQty(it) } ?: "")
-    }
-    var totalCostOverrideText by remember(existingEntry) {
-        mutableStateOf(
-            existingEntry?.totalCost?.takeIf { it > 0.0 && existingEntry.unitCost <= 0.0 }
-                ?.let { DateKeyUtils.formatQty(it) } ?: ""
-        )
-    }
-    var paidAmountText by remember(existingEntry) {
-        mutableStateOf(existingEntry?.paidAmount?.takeIf { it > 0.0 }?.let { DateKeyUtils.formatQty(it) } ?: "")
-    }
-    var supplierName by remember(existingEntry, prefillBalance) {
-        mutableStateOf(existingEntry?.supplierName ?: prefillBalance?.lastSupplierName.orEmpty())
-    }
-    var referenceNo by remember(existingEntry) {
-        mutableStateOf(existingEntry?.referenceNo.orEmpty())
-    }
-    var usedFor by remember(existingEntry) {
-        mutableStateOf(existingEntry?.usedFor.orEmpty())
-    }
-    var notes by remember(existingEntry) {
-        mutableStateOf(existingEntry?.notes.orEmpty())
     }
     var showDatePicker by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
 
     val parsedQty = (DateKeyUtils.parseNumber(quantityText) ?: 0.0).coerceAtLeast(0.0)
-    val parsedUnitCost = (DateKeyUtils.parseNumber(unitCostText) ?: 0.0).coerceAtLeast(0.0)
-    val computedTotalCost = remember(parsedQty, parsedUnitCost, totalCostOverrideText) {
-        val overrideVal = DateKeyUtils.parseNumber(totalCostOverrideText)
-        when {
-            parsedQty > 0.0 && parsedUnitCost > 0.0 -> parsedQty * parsedUnitCost
-            overrideVal != null && overrideVal > 0.0 -> overrideVal
-            else -> 0.0
-        }
-    }
-    val parsedPaid = (DateKeyUtils.parseNumber(paidAmountText) ?: 0.0).coerceAtLeast(0.0)
-    val computedDue = if (entryType == RawMaterialEntryType.IN) {
-        (computedTotalCost - parsedPaid).coerceAtLeast(0.0)
-    } else 0.0
 
     // Live stock balance projection
     val matchedBalance = remember(materialName, unit, existingBalances) {
@@ -276,7 +211,7 @@ fun RawMaterialEditorSheet(
                             color = TextIcePrimary
                         )
                         Text(
-                            text = "Track raw material IN (buy), OUT (use) & stock balance",
+                            text = "Item Name, Size, Unit & Quantity (IN / OUT)",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextNebulaMuted
                         )
@@ -305,7 +240,7 @@ fun RawMaterialEditorSheet(
                     leadingIcon = {
                         Icon(Icons.Outlined.ArrowDownward, contentDescription = null, modifier = Modifier.size(16.dp))
                     },
-                    label = { Text("Material IN (Buy)") },
+                    label = { Text("Material IN") },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = NeonEmerald.copy(alpha = 0.22f),
                         selectedLabelColor = NeonEmerald,
@@ -324,7 +259,7 @@ fun RawMaterialEditorSheet(
                     leadingIcon = {
                         Icon(Icons.Outlined.ArrowUpward, contentDescription = null, modifier = Modifier.size(16.dp))
                     },
-                    label = { Text("Material OUT (Use)") },
+                    label = { Text("Material OUT") },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = NeonRose.copy(alpha = 0.22f),
                         selectedLabelColor = NeonRose,
@@ -359,24 +294,13 @@ fun RawMaterialEditorSheet(
                                     unit.equals(bal.unit, ignoreCase = true),
                                 onClick = {
                                     materialName = bal.materialName
-                                    if (bal.materialCategory.isNotBlank()) materialCategory = bal.materialCategory
                                     if (bal.materialSize.isNotBlank()) materialSize = bal.materialSize
                                     unit = bal.unit
-                                    materialNature = bal.materialNature
-                                    natureManuallySelected = true
-                                    if (bal.lowStockThreshold > 0.0 && lowStockThresholdText.isBlank()) {
-                                        lowStockThresholdText = DateKeyUtils.formatQty(bal.lowStockThreshold)
-                                    }
-                                    if (bal.avgUnitCost > 0.0 && unitCostText.isBlank()) {
-                                        unitCostText = DateKeyUtils.formatQty(bal.avgUnitCost)
-                                    }
-                                    if (entryType == RawMaterialEntryType.IN && bal.lastSupplierName.isNotBlank() && supplierName.isBlank()) {
-                                        supplierName = bal.lastSupplierName
-                                    }
                                     validationError = null
                                 },
                                 label = {
-                                    Text("${bal.materialName} (${DateKeyUtils.formatQty(bal.balanceQty)} ${bal.unit})")
+                                    val sizeLabel = bal.materialSize.takeIf { it.isNotBlank() }?.let { " $it" } ?: ""
+                                    Text("${bal.materialName}$sizeLabel (${DateKeyUtils.formatQty(bal.balanceQty)} ${bal.unit})")
                                 },
                                 modifier = Modifier.heightIn(min = 48.dp)
                             )
@@ -393,7 +317,7 @@ fun RawMaterialEditorSheet(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "${existingEntry.resolvedSourceType.label} • Auto-deducted entry. Prefer editing or deleting from the linked Daily Production / QC record.",
+                        text = "${existingEntry.resolvedSourceType.label} • Auto-deducted entry. Prefer editing or deleting from the linked Production / QC record.",
                         style = MaterialTheme.typography.bodySmall,
                         color = PrestigeGold,
                         modifier = Modifier.padding(10.dp)
@@ -417,95 +341,15 @@ fun RawMaterialEditorSheet(
                 value = materialName,
                 onValueChange = { next ->
                     materialName = next.take(100)
-                    if (!natureManuallySelected) {
-                        materialNature = RawMaterialClassificationHelper.inferNature(
-                            name = next,
-                            category = materialCategory,
-                            unit = unit
-                        )
-                    }
                     validationError = null
                 },
-                label = { Text("Raw Material Name *") },
+                label = { Text("Item Name *") },
                 placeholder = { Text("e.g., White Sugar, Coffee, Straw, Paper Cup") },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("raw_mat_name_input")
             )
-
-            // Material Nature: Uncountable (Prod) vs Countable (QC)
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "Material Type & Linked Section",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextNebulaMuted
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    val isUncountable = materialNature == RawMaterialNature.UNCOUNTABLE
-                    FilterChip(
-                        selected = isUncountable,
-                        onClick = {
-                            materialNature = RawMaterialNature.UNCOUNTABLE
-                            natureManuallySelected = true
-                        },
-                        label = { Text("Uncountable (Prod)") },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = NeonCyan.copy(alpha = 0.22f),
-                            selectedLabelColor = NeonCyan,
-                            containerColor = GlassNavySurface,
-                            labelColor = TextNebulaMuted
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("raw_mat_nature_uncountable_chip")
-                    )
-                    FilterChip(
-                        selected = !isUncountable,
-                        onClick = {
-                            materialNature = RawMaterialNature.COUNTABLE
-                            natureManuallySelected = true
-                        },
-                        label = { Text("Countable (QC)") },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = CyberPurple.copy(alpha = 0.22f),
-                            selectedLabelColor = CyberPurple,
-                            containerColor = GlassNavySurface,
-                            labelColor = TextNebulaMuted
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("raw_mat_nature_countable_chip")
-                    )
-                }
-                Text(
-                    text = "Linked to: ${materialNature.linkedSectionLabel} • e.g., ${materialNature.examplesHint}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (materialNature == RawMaterialNature.UNCOUNTABLE) NeonCyan else CyberPurple
-                )
-            }
-
-            // Category chips
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                RawMaterialCategories.ALL.forEach { cat ->
-                    FilterChip(
-                        selected = materialCategory.equals(cat, ignoreCase = true),
-                        onClick = { materialCategory = cat },
-                        label = { Text(cat) },
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    )
-                }
-            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -514,22 +358,17 @@ fun RawMaterialEditorSheet(
                 OutlinedTextField(
                     value = materialSize,
                     onValueChange = { materialSize = it.take(60) },
-                    label = { Text("Grade / Size") },
-                    placeholder = { Text("120 GSM, 50mm") },
+                    label = { Text("Size") },
+                    placeholder = { Text("e.g., 120 GSM, 50mm") },
                     singleLine = true,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("raw_mat_size_input")
                 )
                 OutlinedTextField(
                     value = unit,
                     onValueChange = { next ->
                         unit = next.take(20)
-                        if (!natureManuallySelected) {
-                            materialNature = RawMaterialClassificationHelper.inferNature(
-                                name = materialName,
-                                category = materialCategory,
-                                unit = next
-                            )
-                        }
                     },
                     label = { Text("Unit *") },
                     singleLine = true,
@@ -548,16 +387,7 @@ fun RawMaterialEditorSheet(
                 RawMaterialCategories.UNITS.forEach { presetUnit ->
                     FilterChip(
                         selected = unit.equals(presetUnit, ignoreCase = true),
-                        onClick = {
-                            unit = presetUnit
-                            if (!natureManuallySelected) {
-                                materialNature = RawMaterialClassificationHelper.inferNature(
-                                    name = materialName,
-                                    category = materialCategory,
-                                    unit = presetUnit
-                                )
-                            }
-                        },
+                        onClick = { unit = presetUnit },
                         label = { Text(presetUnit) },
                         modifier = Modifier.heightIn(min = 48.dp)
                     )
@@ -565,120 +395,17 @@ fun RawMaterialEditorSheet(
             }
 
             OutlinedTextField(
-                value = lowStockThresholdText,
-                onValueChange = { lowStockThresholdText = it.take(12); validationError = null },
-                label = { Text("Low Stock Warning Alert at ($unit) — Optional") },
-                placeholder = { Text("e.g., 5 $unit (auto alert if left blank)") },
+                value = quantityText,
+                onValueChange = { quantityText = it.take(12); validationError = null },
+                label = { Text(if (entryType == RawMaterialEntryType.IN) "Quantity (IN) *" else "Quantity (OUT) *") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("raw_mat_threshold_input")
+                    .testTag("raw_mat_qty_input")
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedTextField(
-                    value = quantityText,
-                    onValueChange = { quantityText = it.take(12); validationError = null },
-                    label = { Text(if (entryType == RawMaterialEntryType.IN) "IN Qty *" else "OUT Qty *") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("raw_mat_qty_input")
-                )
-                OutlinedTextField(
-                    value = unitCostText,
-                    onValueChange = { unitCostText = it.take(12); validationError = null },
-                    label = { Text("Rate / $unit (৳)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("raw_mat_rate_input")
-                )
-            }
-
-            if (parsedQty <= 0.0 || parsedUnitCost <= 0.0) {
-                OutlinedTextField(
-                    value = totalCostOverrideText,
-                    onValueChange = { totalCostOverrideText = it.take(14); validationError = null },
-                    label = { Text("Total Cost (৳) — Optional") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            if (entryType == RawMaterialEntryType.IN) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = paidAmountText,
-                        onValueChange = { paidAmountText = it.take(14); validationError = null },
-                        label = { Text("Paid Amount (৳)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("raw_mat_paid_input")
-                    )
-                    OutlinedButton(
-                        onClick = {
-                            if (computedTotalCost > 0.0) {
-                                paidAmountText = DateKeyUtils.formatQty(computedTotalCost)
-                            }
-                        },
-                        enabled = computedTotalCost > 0.0,
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    ) {
-                        Text("Full Paid")
-                    }
-                }
-                OutlinedTextField(
-                    value = supplierName,
-                    onValueChange = { supplierName = it.take(80) },
-                    label = { Text("Supplier / Vendor Name") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("raw_mat_supplier_input")
-                )
-            } else {
-                OutlinedTextField(
-                    value = usedFor,
-                    onValueChange = { usedFor = it.take(100) },
-                    label = { Text("Used For (Production Line / Product / Batch)") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("raw_mat_used_for_input")
-                )
-            }
-
-            OutlinedTextField(
-                value = referenceNo,
-                onValueChange = { referenceNo = it.take(60) },
-                label = { Text(if (entryType == RawMaterialEntryType.IN) "Bill / Challan No" else "Issue Slip / Lot No") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            OutlinedTextField(
-                value = notes,
-                onValueChange = { notes = it.take(300) },
-                label = { Text("Notes / Details") },
-                maxLines = 2,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            // Live Balance & Cost Summary Card
+            // Live Balance Summary Card
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = DeepNavyBg.copy(alpha = 0.78f),
@@ -717,28 +444,6 @@ fun RawMaterialEditorSheet(
                             color = if (projectedNewBalance >= 0.0) NeonEmerald else NeonRose
                         )
                     }
-                    if (computedTotalCost > 0.0) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = if (entryType == RawMaterialEntryType.IN) "Total Bill / Supplier Due" else "Issue Valuation",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TextNebulaMuted
-                            )
-                            Text(
-                                text = if (entryType == RawMaterialEntryType.IN) {
-                                    "${DateKeyUtils.formatCurrency(computedTotalCost)} (Due ${DateKeyUtils.formatCurrency(computedDue)})"
-                                } else {
-                                    DateKeyUtils.formatCurrency(computedTotalCost)
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                fontFamily = JetBrainsMonoFamily,
-                                color = PrestigeGold
-                            )
-                        }
-                    }
                     if (entryType == RawMaterialEntryType.OUT && projectedNewBalance < -0.001) {
                         Text(
                             text = "Note: OUT qty exceeds current recorded stock (${DateKeyUtils.formatQty(currentNetBalance)} $unit).",
@@ -760,35 +465,37 @@ fun RawMaterialEditorSheet(
             Button(
                 onClick = {
                     val cleanName = RawMaterialLedgerCalculator.normalizeMaterialName(materialName)
+                    val cleanUnit = unit.trim().ifBlank { "kg" }
                     val qty = DateKeyUtils.parseNumber(quantityText)
-                    val rate = if (unitCostText.isBlank()) 0.0 else DateKeyUtils.parseNumber(unitCostText)
-                    val paid = if (paidAmountText.isBlank()) 0.0 else DateKeyUtils.parseNumber(paidAmountText)
-                    val thresholdVal = if (lowStockThresholdText.isBlank()) 0.0 else DateKeyUtils.parseNumber(lowStockThresholdText)
                     when {
-                        cleanName.isBlank() -> validationError = "Enter raw material name."
+                        cleanName.isBlank() -> validationError = "Enter item name."
                         qty == null || qty <= 0.0 -> validationError = "Enter a valid quantity > 0."
-                        rate == null || rate < 0.0 -> validationError = "Enter a valid unit rate >= 0."
-                        paid == null || paid < 0.0 -> validationError = "Enter a valid paid amount >= 0."
-                        thresholdVal == null || thresholdVal < 0.0 -> validationError = "Enter a valid low-stock alert >= 0."
                         else -> {
                             validationError = null
+                            val inferredNature = matchedBalance?.materialNature
+                                ?: existingEntry?.resolvedNature
+                                ?: RawMaterialClassificationHelper.inferNature(
+                                    name = cleanName,
+                                    category = "",
+                                    unit = cleanUnit
+                                )
                             onSave(
                                 dateKey,
                                 entryType,
                                 cleanName,
-                                materialCategory,
-                                materialSize,
-                                materialNature,
-                                thresholdVal,
+                                "",
+                                materialSize.trim(),
+                                inferredNature,
+                                0.0,
                                 qty,
-                                unit.trim().ifBlank { "kg" },
-                                rate,
-                                computedTotalCost,
-                                if (entryType == RawMaterialEntryType.IN) paid else 0.0,
-                                supplierName,
-                                referenceNo,
-                                usedFor,
-                                notes
+                                cleanUnit,
+                                0.0,
+                                0.0,
+                                0.0,
+                                "",
+                                "",
+                                "",
+                                ""
                             )
                         }
                     }
@@ -850,14 +557,15 @@ data class DraftMaterialLinkRow(
 fun draftLinksToSpecs(
     links: List<DraftMaterialLinkRow>,
     baseQty: Double,
-    expectedNature: RawMaterialNature
+    expectedNature: RawMaterialNature?
 ): List<RawMaterialLinkSpec> = links.mapNotNull { row ->
     val cleanName = RawMaterialLedgerCalculator.normalizeMaterialName(row.materialName)
     val perPc = DateKeyUtils.parseNumber(row.qtyPerPieceText) ?: 0.0
     if (cleanName.isBlank() || perPc <= 0.0) {
         null
     } else {
-        val matUnit = row.materialUnit.ifBlank { if (expectedNature == RawMaterialNature.COUNTABLE) "pcs" else "kg" }
+        val resolvedNature = expectedNature ?: row.materialNature
+        val matUnit = row.materialUnit.ifBlank { if (resolvedNature == RawMaterialNature.COUNTABLE) "pcs" else "kg" }
         val inUnit = row.inputUnit.ifBlank { matUnit }
         val deducted = RawMaterialUnitConverter.calculateDeductedQty(
             producedOrPassedQty = baseQty.coerceAtLeast(0.0),
@@ -868,7 +576,7 @@ fun draftLinksToSpecs(
         RawMaterialLinkSpec(
             materialName = cleanName,
             materialUnit = matUnit,
-            materialNature = expectedNature.name,
+            materialNature = resolvedNature.name,
             qtyPerPiece = perPc,
             inputUnit = inUnit,
             deductedQty = deducted,
@@ -877,10 +585,31 @@ fun draftLinksToSpecs(
     }
 }
 
+fun specsToDraftLinks(
+    specs: List<RawMaterialLinkSpec>,
+    startId: Long = 1L
+): Pair<List<DraftMaterialLinkRow>, Long> {
+    var nextId = startId
+    val rows = specs.filter { it.materialName.isNotBlank() && it.qtyPerPiece > 0.0 }.map { spec ->
+        DraftMaterialLinkRow(
+            linkId = nextId++,
+            materialName = spec.materialName,
+            materialUnit = spec.materialUnit.ifBlank {
+                if (spec.nature == RawMaterialNature.COUNTABLE) "pcs" else "kg"
+            },
+            materialNature = spec.nature,
+            qtyPerPieceText = DateKeyUtils.formatQty(spec.qtyPerPiece),
+            inputUnit = spec.inputUnit.ifBlank { spec.materialUnit },
+            outEntryId = spec.outEntryId
+        )
+    }
+    return rows to nextId
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RawMaterialLinksEditorSection(
-    expectedNature: RawMaterialNature,
+    expectedNature: RawMaterialNature?,
     links: List<DraftMaterialLinkRow>,
     availableBalances: List<RawMaterialBalanceSummary>,
     baseQty: Double,
@@ -891,9 +620,14 @@ fun RawMaterialLinksEditorSection(
     onRemoveLink: (Int) -> Unit
 ) {
     val filteredBalances = remember(availableBalances, expectedNature) {
-        availableBalances.filter { it.materialNature == expectedNature }
+        if (expectedNature == null) availableBalances
+        else availableBalances.filter { it.materialNature == expectedNature }
     }
-    val accentColor = if (expectedNature == RawMaterialNature.UNCOUNTABLE) NeonCyan else CyberPurple
+    val accentColor = when (expectedNature) {
+        RawMaterialNature.UNCOUNTABLE -> NeonCyan
+        RawMaterialNature.COUNTABLE -> CyberPurple
+        null -> NeonEmerald
+    }
 
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -918,7 +652,8 @@ fun RawMaterialLinksEditorSection(
                         color = accentColor
                     )
                     Text(
-                        text = "${expectedNature.label} only (${expectedNature.examplesHint})",
+                        text = expectedNature?.let { "${it.label} only (${it.examplesHint})" }
+                            ?: "Uncountable & Countable materials (e.g., Sugar, Coffee, Cup, Straw)",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextNebulaMuted
                     )
@@ -928,7 +663,7 @@ fun RawMaterialLinksEditorSection(
                     enabled = filteredBalances.isNotEmpty() && links.size < 10,
                     modifier = Modifier
                         .heightIn(min = 48.dp)
-                        .testTag("add_material_link_${expectedNature.name.lowercase()}_btn")
+                        .testTag("add_material_link_${expectedNature?.name?.lowercase() ?: "mixed"}_btn")
                 ) {
                     Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
@@ -938,7 +673,7 @@ fun RawMaterialLinksEditorSection(
 
             if (filteredBalances.isEmpty()) {
                 Text(
-                    text = "No ${expectedNature.label.lowercase()} raw materials in stock yet. Add them in the Raw tab first.",
+                    text = "No ${expectedNature?.label?.lowercase()?.plus(" ") ?: ""}raw materials in stock yet. Add them in the Raw tab first.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextNebulaMuted
                 )
@@ -952,12 +687,15 @@ fun RawMaterialLinksEditorSection(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         filteredBalances.take(10).forEach { bal ->
+                            val chipLabel = if (expectedNature == null) {
+                                "+ ${bal.materialName} (${DateKeyUtils.formatQty(bal.balanceQty)} ${bal.unit} • ${bal.materialNature.label})"
+                            } else {
+                                "+ ${bal.materialName} (${DateKeyUtils.formatQty(bal.balanceQty)} ${bal.unit})"
+                            }
                             FilterChip(
                                 selected = false,
                                 onClick = { onAddLink(bal) },
-                                label = {
-                                    Text("+ ${bal.materialName} (${DateKeyUtils.formatQty(bal.balanceQty)} ${bal.unit})")
-                                },
+                                label = { Text(chipLabel) },
                                 modifier = Modifier.heightIn(min = 48.dp)
                             )
                         }
@@ -971,8 +709,9 @@ fun RawMaterialLinksEditorSection(
                     } ?: filteredBalances.firstOrNull {
                         it.materialName.equals(link.materialName, ignoreCase = true)
                     }
-                    val compatibleUnits = remember(link.materialUnit, expectedNature) {
-                        RawMaterialUnitConverter.compatibleInputUnits(link.materialUnit, expectedNature)
+                    val effectiveRowNature = expectedNature ?: matchedBal?.materialNature ?: link.materialNature
+                    val compatibleUnits = remember(link.materialUnit, effectiveRowNature) {
+                        RawMaterialUnitConverter.compatibleInputUnits(link.materialUnit, effectiveRowNature)
                     }
                     val perPcVal = (DateKeyUtils.parseNumber(link.qtyPerPieceText) ?: 0.0).coerceAtLeast(0.0)
                     val totalDeducted = RawMaterialUnitConverter.calculateDeductedQty(
@@ -1014,7 +753,7 @@ fun RawMaterialLinksEditorSection(
                                     text = if (link.materialName.isNotBlank()) {
                                         "${link.materialName} (Stock: ${DateKeyUtils.formatQty(currentStock)} ${link.materialUnit})"
                                     } else {
-                                        "Select ${expectedNature.label} Material"
+                                        "Select ${expectedNature?.label ?: "Raw"} Material"
                                     },
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
@@ -1042,22 +781,27 @@ fun RawMaterialLinksEditorSection(
                                 filteredBalances.forEach { bal ->
                                     val selected = link.materialName.equals(bal.materialName, ignoreCase = true) &&
                                         link.materialUnit.equals(bal.unit, ignoreCase = true)
+                                    val targetNature = expectedNature ?: bal.materialNature
                                     FilterChip(
                                         selected = selected,
                                         onClick = {
-                                            val defaultIn = RawMaterialUnitConverter.defaultInputUnit(bal.unit, expectedNature)
+                                            val defaultIn = RawMaterialUnitConverter.defaultInputUnit(bal.unit, targetNature)
                                             onUpdateLink(
                                                 linkIdx,
                                                 link.copy(
                                                     materialName = bal.materialName,
                                                     materialUnit = bal.unit,
-                                                    materialNature = expectedNature,
+                                                    materialNature = targetNature,
                                                     inputUnit = defaultIn
                                                 )
                                             )
                                         },
                                         label = {
-                                            Text("${bal.materialName} (${DateKeyUtils.formatQty(bal.balanceQty)} ${bal.unit})")
+                                            if (expectedNature == null) {
+                                                Text("${bal.materialName} (${DateKeyUtils.formatQty(bal.balanceQty)} ${bal.unit} • ${bal.materialNature.label})")
+                                            } else {
+                                                Text("${bal.materialName} (${DateKeyUtils.formatQty(bal.balanceQty)} ${bal.unit})")
+                                            }
                                         },
                                         modifier = Modifier.heightIn(min = 48.dp)
                                     )
@@ -1076,7 +820,7 @@ fun RawMaterialLinksEditorSection(
                                     },
                                     label = { Text("Per 1 $baseUnitLabel (${link.inputUnit})") },
                                     placeholder = {
-                                        Text(if (expectedNature == RawMaterialNature.UNCOUNTABLE) "e.g., 5" else "e.g., 1")
+                                        Text(if (effectiveRowNature == RawMaterialNature.UNCOUNTABLE) "e.g., 5" else "e.g., 1")
                                     },
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                     singleLine = true,

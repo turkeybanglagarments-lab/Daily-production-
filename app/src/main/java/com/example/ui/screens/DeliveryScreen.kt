@@ -97,6 +97,7 @@ fun DeliveryScreen(
     ordersById: Map<String, CustomerOrder> = emptyMap(),
     collectorSuggestions: List<String> = emptyList(),
     showDateBadge: Boolean,
+    activeDateKey: String = DateKeyUtils.todayKey(),
     onGoToProduction: () -> Unit,
     onEditDelivery: (DeliveryRecord) -> Unit,
     onCollectDeliveryPayment: (DeliveryRecord) -> Unit = {},
@@ -256,6 +257,9 @@ fun DeliveryScreen(
             delivery = target,
             linkedOrder = linkedOrder,
             collectorSuggestions = collectorSuggestions,
+            defaultDateKey = DateKeyUtils.normalizeDateKey(activeDateKey)
+                ?: DateKeyUtils.normalizeDateKey(target.dateKey)
+                ?: DateKeyUtils.todayKey(),
             onDismiss = { deliveryPendingConditionReceipt = null },
             onConfirm = { receivedDate, alsoSyncOrder, collectedBy ->
                 onMarkConditionReceived(target, receivedDate, alsoSyncOrder, collectedBy)
@@ -584,6 +588,13 @@ private fun DeliveryRecordCard(
                                     fgColor = NeonCyan
                                 )
                             }
+                            if (delivery.lastChequeNumber.isNotBlank()) {
+                                StatusBadge(
+                                    label = "Cheque #${delivery.lastChequeNumber}",
+                                    bgColor = PrestigeGold.copy(alpha = 0.2f),
+                                    fgColor = PrestigeGold
+                                )
+                            }
                             if (delivery.lastPaidDate.isNotBlank()) {
                                 StatusBadge(
                                     label = "Last ${delivery.lastPaidDate}",
@@ -595,12 +606,20 @@ private fun DeliveryRecordCard(
 
                         if (delivery.paymentHistory.isNotEmpty()) {
                             val latest = delivery.paymentHistory.last()
+                            val chqNumSuffix = if (latest.chequeNumber.isNotBlank()) " • Cheque #${latest.chequeNumber}" else ""
                             val collectorSuffix = if (latest.collectedBy.isNotBlank()) " • ${latest.collectedBy}" else ""
+                            val chqPersonSuffix = if (latest.chequePersonName.isNotBlank() &&
+                                !latest.chequePersonName.equals(latest.collectedBy, ignoreCase = true)
+                            ) {
+                                " • Dep: ${latest.chequePersonName}"
+                            } else {
+                                ""
+                            }
                             Text(
-                                text = "Latest: +${DateKeyUtils.formatCurrency(latest.amount)} via ${latest.paymentMethod} (${latest.paidDate})$collectorSuffix",
+                                text = "Latest: +${DateKeyUtils.formatCurrency(latest.amount)} via ${latest.paymentMethod}$chqNumSuffix (${latest.paidDate})$collectorSuffix$chqPersonSuffix",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextNebulaMuted,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -996,10 +1015,17 @@ private fun MarkConditionReceivedDialog(
     delivery: DeliveryRecord,
     linkedOrder: CustomerOrder?,
     collectorSuggestions: List<String>,
+    defaultDateKey: String = DateKeyUtils.todayKey(),
     onDismiss: () -> Unit,
     onConfirm: (receivedDate: String, alsoRecordOrderPayment: Boolean, collectedBy: String) -> Unit
 ) {
-    var receivedDate by remember(delivery.id) { mutableStateOf(DateKeyUtils.todayKey()) }
+    var receivedDate by remember(delivery.id, defaultDateKey) {
+        mutableStateOf(
+            DateKeyUtils.normalizeDateKey(defaultDateKey)
+                ?: DateKeyUtils.normalizeDateKey(delivery.dateKey)
+                ?: DateKeyUtils.todayKey()
+        )
+    }
     var showDatePicker by remember { mutableStateOf(false) }
     val hasOrderDue = linkedOrder != null &&
         linkedOrder.orderStatus != OrderStatus.CANCELLED &&

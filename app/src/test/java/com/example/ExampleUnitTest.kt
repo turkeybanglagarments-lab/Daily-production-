@@ -19,6 +19,9 @@ import com.example.data.model.DashboardCollectionCalculator
 import com.example.data.model.DashboardOrderRange
 import com.example.data.model.DashboardOrderSummaryCalculator
 import com.example.data.model.DashboardProfitCalculator
+import com.example.data.model.DashboardSearchSection
+import com.example.data.model.DashboardUniversalSearch
+import com.example.data.model.Dec2026ProductionRawMaterialSync
 import com.example.data.model.DeliveryLineItem
 import com.example.data.model.DeliveryMedia
 import com.example.data.model.DeliveryRecord
@@ -36,6 +39,8 @@ import com.example.data.model.PaymentStatus
 import com.example.data.model.ProductionBatch
 import com.example.data.model.ProductionLineItem
 import com.example.data.model.ProductionPriceCalculator
+import com.example.data.model.ProductionQcSyncHelper
+import com.example.data.model.ProductionRunEntry
 import com.example.data.model.DeliveryPaymentTerm
 import com.example.data.model.PaymentChannels
 import com.example.data.model.ProfitSettings
@@ -46,6 +51,7 @@ import com.example.data.model.RawMaterialClassificationHelper
 import com.example.data.model.RawMaterialEntry
 import com.example.data.model.RawMaterialEntryType
 import com.example.data.model.RawMaterialLedgerCalculator
+import com.example.data.model.RawMaterialLinkSpec
 import com.example.data.model.RawMaterialNature
 import com.example.data.model.RawMaterialSourceType
 import com.example.data.model.RawMaterialUnitConverter
@@ -701,6 +707,7 @@ class ExampleUnitTest {
       dateKey = "2026-12-24",
       orderId = "ord_p1",
       totalDispatchedQty = 100.0,
+      deliveryAmount = 2300.0,
       deliveryFee = 100.0,
       courierChargePayer = CourierChargePayer.COMPANY.name
     )
@@ -1003,7 +1010,7 @@ class ExampleUnitTest {
         filterQuery = "",
         allOrders = listOf(o1, o2, o3),
         allProductions = emptyList(),
-        allDeliveries = listOf(deliv),
+        allDeliveries = listOf(deliv, deliv2, deliv3),
         allExpenses = listOf(exp),
         allCustomers = listOf(vipCustomer),
         allRegularPrices = listOf(regSticker),
@@ -2325,5 +2332,935 @@ class ExampleUnitTest {
     assertEquals(1, specs.size)
     assertEquals("out_existing_99", specs.first().outEntryId)
     assertEquals(800.0, specs.first().deductedQty, 0.001)
+  }
+
+  @Test
+  fun chequeDetails_propagateToBankMobileStatementAndDashboardCollections() {
+    assertTrue(PaymentChannels.isChequeMethod("Cheque"))
+    assertTrue(PaymentChannels.isChequeMethod("Bank Cheque"))
+    assertFalse(PaymentChannels.isChequeMethod("bKash"))
+    assertEquals(
+      "Cheque #CHQ-771 • Advance payment",
+      PaymentChannels.formatChequeReference("CHQ-771", "Advance payment")
+    )
+    assertEquals(
+      "Cheque #CHQ-771 • Advance payment",
+      PaymentChannels.formatChequeReference("CHQ-771", "Cheque #CHQ-771 • Advance payment")
+    )
+
+    val chequeOrder = CustomerOrder(
+      id = "ord_chq_1",
+      dateKey = "2026-12-28",
+      customerName = "Bengal Foods",
+      itemName = "Carton Box",
+      totalAmount = 10_000.0,
+      paidAmount = 4_000.0,
+      status = OrderStatus.IN_PRODUCTION.name,
+      paymentStatus = PaymentStatus.PARTIAL.name,
+      lastPaidDate = "2026-12-28",
+      lastPaymentMethod = "Cheque",
+      lastCollectedBy = "Accounts",
+      lastChequeNumber = "CHQ-1001",
+      lastChequePersonName = "Rafiqul Islam",
+      paymentHistory = listOf(
+        PaymentEntry(
+          amount = 4_000.0,
+          paidDate = "2026-12-28",
+          paymentMethod = "Cheque",
+          collectedBy = "Accounts",
+          referenceNote = "Advance",
+          chequeNumber = "CHQ-1001",
+          chequePersonName = "Rafiqul Islam"
+        )
+      )
+    )
+
+    val chequeDeliv = DeliveryRecord(
+      id = "del_chq_1",
+      dateKey = "2026-12-28",
+      orderId = "",
+      customerName = "Dhaka Sweets",
+      itemsSummary = "500 pcs Cup",
+      deliveryAmount = 6_000.0,
+      paymentTerm = DeliveryPaymentTerm.PAID.name,
+      paidAmount = 6_000.0,
+      dueAmount = 0.0,
+      lastPaidDate = "2026-12-28",
+      lastPaymentMethod = "Cheque",
+      lastCollectedBy = "Kamal",
+      lastChequeNumber = "CHQ-2002",
+      lastChequePersonName = "Jamal Uddin",
+      paymentHistory = listOf(
+        PaymentEntry(
+          amount = 6_000.0,
+          paidDate = "2026-12-28",
+          paymentMethod = "Cheque",
+          collectedBy = "Kamal",
+          referenceNote = "Paid at dispatch",
+          chequeNumber = "CHQ-2002",
+          chequePersonName = "Jamal Uddin"
+        )
+      ),
+      status = DeliveryStatus.DELIVERED.name
+    )
+
+    val chequeExpense = DailyExpense(
+      id = "exp_chq_1",
+      dateKey = "2026-12-28",
+      category = ExpenseCategory.RAW_MATERIAL.label,
+      title = "Duplex Board Bill",
+      amount = 3_500.0,
+      paymentMethod = "Cheque",
+      chequeNumber = "CHQ-9009",
+      chequePersonName = "Sajib Mia",
+      notes = "Paper supplier"
+    )
+
+    val stmt = BankMobileStatementCalculator.compute(
+      allOrders = listOf(chequeOrder),
+      allDeliveries = listOf(chequeDeliv),
+      allExpenses = listOf(chequeExpense),
+      selectedDateKey = "2026-12-28",
+      showAllDates = true
+    )
+
+    assertEquals(3, stmt.totalTxCount)
+    assertEquals(10_000.0, stmt.totalBankCredit, 0.001)
+    assertEquals(3_500.0, stmt.totalBankDebit, 0.001)
+    assertEquals(6_500.0, stmt.combinedNet, 0.001)
+
+    val ordEntry = stmt.entriesNewestFirst.first { it.sourceId == "ord_chq_1" }
+    assertEquals(BankMobileChannelType.BANK, ordEntry.channelType)
+    assertEquals(StatementDirection.CREDIT, ordEntry.direction)
+    assertEquals("CHQ-1001", ordEntry.chequeNumber)
+    assertEquals("Rafiqul Islam", ordEntry.chequePersonName)
+    assertEquals("Cheque #CHQ-1001 • Advance", ordEntry.referenceNote)
+
+    val delEntry = stmt.entriesNewestFirst.first { it.sourceId == "del_chq_1" }
+    assertEquals(StatementDirection.CREDIT, delEntry.direction)
+    assertEquals("CHQ-2002", delEntry.chequeNumber)
+    assertEquals("Jamal Uddin", delEntry.chequePersonName)
+    assertTrue(delEntry.referenceNote.contains("Cheque #CHQ-2002"))
+
+    val expEntry = stmt.entriesNewestFirst.first { it.sourceId == "exp_chq_1" }
+    assertEquals(BankMobileChannelType.BANK, expEntry.channelType)
+    assertEquals(StatementDirection.DEBIT, expEntry.direction)
+    assertEquals("CHQ-9009", expEntry.chequeNumber)
+    assertEquals("Sajib Mia", expEntry.chequePersonName)
+    assertEquals("Cheque #CHQ-9009 • Paper supplier", expEntry.referenceNote)
+
+    val collections = DashboardCollectionCalculator.compute(
+      allOrders = listOf(chequeOrder),
+      selectedDateKey = "2026-12-28",
+      todayDateKey = "2026-12-28",
+      allDeliveries = listOf(chequeDeliv)
+    )
+    assertEquals(2, collections.recentCollections.size)
+    val recentOrd = collections.recentCollections.first { it.customerName == "Bengal Foods" }
+    assertEquals("CHQ-1001", recentOrd.chequeNumber)
+    assertEquals("Rafiqul Islam", recentOrd.chequePersonName)
+    val recentDel = collections.recentCollections.first { it.customerName == "Dhaka Sweets" }
+    assertEquals("CHQ-2002", recentDel.chequeNumber)
+    assertEquals("Jamal Uddin", recentDel.chequePersonName)
+  }
+
+  @Test
+  fun backdatedEntry_crossDateOrderAndDelivery_reportsAndDashboardMatchByDeliveryDate() {
+    val backdatedOrder = CustomerOrder(
+      id = "ord_back_1",
+      dateKey = "2025-01-10",
+      customerName = "Historic Packaging",
+      subtotalAmount = 10_000.0,
+      totalAmount = 10_000.0,
+      totalCostAmount = 6_000.0,
+      paidAmount = 5_000.0,
+      status = OrderStatus.READY.name,
+      paymentStatus = PaymentStatus.PARTIAL.name,
+      lastPaidDate = "2025-01-15",
+      paymentHistory = listOf(
+        PaymentEntry(amount = 2_000.0, paidDate = "2025-01-10", paymentMethod = "Cash", collectedBy = "Owner"),
+        PaymentEntry(amount = 3_000.0, paidDate = "2025-01-15", paymentMethod = "Bank", collectedBy = "Accounts")
+      ),
+      items = listOf(
+        OrderLineItem(
+          itemName = "Master Carton",
+          quantity = 100.0,
+          unit = "pcs",
+          unitPrice = 100.0,
+          lineTotal = 10_000.0,
+          costPrice = 60.0
+        )
+      )
+    )
+    val laterDelivery = DeliveryRecord(
+      id = "del_back_1",
+      dateKey = "2025-01-15",
+      orderId = "ord_back_1",
+      customerName = "Historic Packaging",
+      deliveryAmount = 10_000.0,
+      deliveryFee = 200.0,
+      courierChargePayer = CourierChargePayer.COMPANY.name,
+      paymentTerm = DeliveryPaymentTerm.PARTIAL.name,
+      paidAmount = 5_000.0,
+      dueAmount = 5_000.0,
+      items = listOf(
+        DeliveryLineItem(itemName = "Master Carton", qty = 100.0, unit = "pcs", unitPrice = 100.0)
+      ),
+      status = DeliveryStatus.DELIVERED.name
+    )
+    val unlinkedPastDelivWithLaterPay = DeliveryRecord(
+      id = "del_unlinked_back",
+      dateKey = "2025-01-08",
+      orderId = "",
+      customerName = "Cash Counter Walkin",
+      deliveryAmount = 1_500.0,
+      paymentTerm = DeliveryPaymentTerm.PAID.name,
+      paidAmount = 1_500.0,
+      dueAmount = 0.0,
+      lastPaidDate = "2025-01-15",
+      lastPaymentMethod = "Cash",
+      paymentHistory = listOf(
+        PaymentEntry(amount = 1_500.0, paidDate = "2025-01-15", paymentMethod = "Cash", collectedBy = "Owner")
+      ),
+      status = DeliveryStatus.DELIVERED.name
+    )
+    val expOnDelivDay = DailyExpense(
+      id = "exp_back_15",
+      dateKey = "2025-01-15",
+      category = ExpenseCategory.TRANSPORT.label,
+      title = "Truck Rent",
+      amount = 300.0
+    )
+
+    // Check 2025-01-10 (Order date, before delivery): revenue & profit must be 0, collected = 2000
+    val orderDayDailyReport = ReportDataBuilder.build(
+      mode = ReportMode.DAILY_WISE,
+      selectedDateKey = "2025-01-10",
+      startDateKey = "2025-01-10",
+      endDateKey = "2025-01-10",
+      filterQuery = "",
+      allOrders = listOf(backdatedOrder),
+      allProductions = emptyList(),
+      allDeliveries = listOf(laterDelivery, unlinkedPastDelivWithLaterPay),
+      allExpenses = listOf(expOnDelivDay)
+    )
+    assertEquals("৳0", orderDayDailyReport.kpis.first { it.label == "Deliv Sell" }.value)
+    assertEquals("৳0", orderDayDailyReport.kpis.first { it.label == "Gross Profit" }.value)
+    assertEquals("৳2,000", orderDayDailyReport.kpis.first { it.label == "Collected (2025-01-10)" }.value)
+
+    // Check 2025-01-15 (Delivery + collection date): matches DashboardProfitCalculator & includes unlinked collection
+    val delivDayDailyReport = ReportDataBuilder.build(
+      mode = ReportMode.DAILY_WISE,
+      selectedDateKey = "2025-01-15",
+      startDateKey = "2025-01-15",
+      endDateKey = "2025-01-15",
+      filterQuery = "",
+      allOrders = listOf(backdatedOrder),
+      allProductions = emptyList(),
+      allDeliveries = listOf(laterDelivery, unlinkedPastDelivWithLaterPay),
+      allExpenses = listOf(expOnDelivDay)
+    )
+    assertEquals("৳10,000", delivDayDailyReport.kpis.first { it.label == "Deliv Sell" }.value)
+    assertEquals("৳6,000", delivDayDailyReport.kpis.first { it.label == "Item Cost" }.value)
+    assertEquals("৳4,000", delivDayDailyReport.kpis.first { it.label == "Gross Profit" }.value)
+    assertEquals("৳3,500", delivDayDailyReport.kpis.first { it.label == "Net Profit" }.value)
+    assertEquals("৳4,500", delivDayDailyReport.kpis.first { it.label == "Collected (2025-01-15)" }.value)
+
+    val dashProfitOnDelivDay = DashboardProfitCalculator.compute(
+      allOrders = listOf(backdatedOrder),
+      allDeliveries = listOf(laterDelivery),
+      allExpenses = listOf(expOnDelivDay),
+      selectedDateKey = "2025-01-15",
+      todayDateKey = "2025-01-15"
+    )
+    assertEquals(10_000.0, dashProfitOnDelivDay.selectedDate.revenueExclTax, 0.001)
+    assertEquals(6_000.0, dashProfitOnDelivDay.selectedDate.itemCost, 0.001)
+    assertEquals(3_500.0, dashProfitOnDelivDay.selectedDate.netProfit, 0.001)
+
+    // Date-wise report spanning 2025-01-01 to 2025-01-20: row 2025-01-10 has profit 0, row 2025-01-15 has Net Profit 3500
+    val dateWise = ReportDataBuilder.build(
+      mode = ReportMode.DATE_WISE,
+      selectedDateKey = "2025-01-15",
+      startDateKey = "2025-01-01",
+      endDateKey = "2025-01-20",
+      filterQuery = "",
+      allOrders = listOf(backdatedOrder),
+      allProductions = emptyList(),
+      allDeliveries = listOf(laterDelivery, unlinkedPastDelivWithLaterPay),
+      allExpenses = listOf(expOnDelivDay)
+    )
+    val rowJan10 = dateWise.rows.first { it.cells[0] == "2025-01-10" }
+    assertFalse(rowJan10.cells[2].contains("Net Profit"))
+    val rowJan15 = dateWise.rows.first { it.cells[0] == "2025-01-15" }
+    assertTrue(rowJan15.cells[2].contains("Net Profit ৳3,500"))
+    assertEquals("৳3,500", dateWise.kpis.first { it.label == "Net Profit" }.value)
+    assertEquals("৳6,500", dateWise.kpis.first { it.label == "Collected" }.value)
+  }
+
+  @Test
+  fun backdatedOutOfOrderEntries_bankMobileAndStockLedgersComputeChronologicalBalancesCorrectly() {
+    // Entries inserted in newest-first/mixed order with backdated historical dates
+    val laterOrder = CustomerOrder(
+      id = "o_mar",
+      dateKey = "2025-03-05",
+      customerName = "March Buyer",
+      totalAmount = 5_000.0,
+      paidAmount = 5_000.0,
+      paymentStatus = PaymentStatus.PAID.name,
+      lastPaidDate = "2025-03-05",
+      lastPaymentMethod = "Bank"
+    )
+    val backdatedOrder = CustomerOrder(
+      id = "o_jan",
+      dateKey = "2025-01-10",
+      customerName = "Jan Buyer",
+      totalAmount = 10_000.0,
+      paidAmount = 10_000.0,
+      paymentStatus = PaymentStatus.PAID.name,
+      lastPaidDate = "2025-01-10",
+      lastPaymentMethod = "bKash"
+    )
+    val backdatedExpense = DailyExpense(
+      id = "e_feb",
+      dateKey = "2025-02-01",
+      category = ExpenseCategory.TRANSPORT.label,
+      title = "Courier Deposit",
+      amount = 2_000.0,
+      paymentMethod = "Bank"
+    )
+
+    val stmt = BankMobileStatementCalculator.compute(
+      allOrders = listOf(laterOrder, backdatedOrder),
+      allDeliveries = emptyList(),
+      allExpenses = listOf(backdatedExpense),
+      selectedDateKey = "2025-02-01",
+      showAllDates = true
+    )
+    assertEquals(10_000.0, stmt.totalMobileCredit, 0.001)
+    assertEquals(5_000.0, stmt.totalBankCredit, 0.001)
+    assertEquals(2_000.0, stmt.totalBankDebit, 0.001)
+    assertEquals(13_000.0, stmt.combinedNet, 0.001)
+    // Chronological order: 2025-01-10 -> 2025-02-01 -> 2025-03-05 (newestFirst first entry is 2025-03-05)
+    assertEquals("2025-03-05", stmt.entriesNewestFirst.first().dateKey)
+    assertEquals(13_000.0, stmt.entriesNewestFirst.first().runningBalance, 0.001)
+    assertEquals("2025-01-10", stmt.entriesNewestFirst.last().dateKey)
+    assertEquals(10_000.0, stmt.entriesNewestFirst.last().runningBalance, 0.001)
+
+    // Backdated raw material + daily production + QC balances entered out of order
+    val rawOutToday = RawMaterialEntry(
+      id = "rm_out",
+      dateKey = "2026-12-20",
+      entryType = RawMaterialEntryType.OUT.name,
+      materialName = "Duplex Board",
+      materialCategory = "Paper & Board",
+      materialNature = RawMaterialNature.COUNTABLE.name,
+      quantity = 40.0,
+      unit = "kg"
+    )
+    val rawInBackdated = RawMaterialEntry(
+      id = "rm_in",
+      dateKey = "2024-11-15",
+      entryType = RawMaterialEntryType.IN.name,
+      materialName = "Duplex Board",
+      materialCategory = "Paper & Board",
+      materialNature = RawMaterialNature.COUNTABLE.name,
+      quantity = 150.0,
+      unit = "kg",
+      totalCost = 15_000.0
+    )
+    val rawLedger = RawMaterialLedgerCalculator.compute(
+      periodEntries = listOf(rawInBackdated),
+      allEntries = listOf(rawOutToday, rawInBackdated)
+    )
+    assertEquals(110.0, rawLedger.balances.first().balanceQty, 0.001)
+
+    val qcOld = QcRecord(
+      id = "qc_1",
+      dateKey = "2024-11-15",
+      customerName = "Historic Packaging",
+      itemName = "Master Carton",
+      brandType = ItemCatalogUtils.BRANDED,
+      qcPassedQty = 200.0,
+      packedQty = 180.0,
+      rejectedQty = 20.0,
+      dispatchedQty = 50.0,
+      unit = "pcs"
+    )
+    val qcLedger = QcLedgerCalculator.compute(periodRecords = listOf(qcOld), allRecords = listOf(qcOld))
+    assertEquals(130.0, qcLedger.allTimeReadyAvailableQty, 0.001)
+
+    val dpOld = DailyProductionLog(
+      id = "dp_back",
+      dateKey = "2024-11-15",
+      customerName = "",
+      itemName = "Kraft Bag",
+      brandType = ItemCatalogUtils.NON_BRANDED,
+      producedQty = 300.0,
+      usedQty = 120.0,
+      unit = "pcs"
+    )
+    val pools = DailyProductionPoolCalculator.buildPools(listOf(dpOld))
+    assertEquals(180.0, pools.first().totalAvailableQty, 0.001)
+  }
+
+  @Test
+  fun dailyReport_showAllDates_aggregatesAllDatesAndTotals() {
+    val orderJan10 = CustomerOrder(
+      id = "ord_all_1",
+      dateKey = "2025-01-10",
+      customerName = "Alpha Mart",
+      itemName = "Carton Box",
+      quantity = 100.0,
+      unit = "pcs",
+      unitPrice = 50.0,
+      subtotalAmount = 5_000.0,
+      totalAmount = 5_000.0,
+      totalCostAmount = 3_000.0,
+      paymentStatus = PaymentStatus.PAID.name,
+      paidAmount = 5_000.0,
+      lastPaidDate = "2025-01-10",
+      items = listOf(
+        OrderLineItem(
+          itemName = "Carton Box",
+          quantity = 100.0,
+          unit = "pcs",
+          unitPrice = 50.0,
+          lineTotal = 5_000.0,
+          costPrice = 30.0
+        )
+      )
+    )
+    val orderJan15 = CustomerOrder(
+      id = "ord_all_2",
+      dateKey = "2025-01-15",
+      customerName = "Beta Foods",
+      itemName = "Paper Bag",
+      quantity = 200.0,
+      unit = "pcs",
+      unitPrice = 20.0,
+      subtotalAmount = 4_000.0,
+      totalAmount = 4_000.0,
+      totalCostAmount = 2_400.0,
+      paymentStatus = PaymentStatus.PARTIAL.name,
+      paidAmount = 1_500.0,
+      lastPaidDate = "2025-01-15",
+      items = listOf(
+        OrderLineItem(
+          itemName = "Paper Bag",
+          quantity = 200.0,
+          unit = "pcs",
+          unitPrice = 20.0,
+          lineTotal = 4_000.0,
+          costPrice = 12.0
+        )
+      )
+    )
+    val delivJan10 = DeliveryRecord(
+      id = "deliv_all_1",
+      dateKey = "2025-01-10",
+      orderId = "ord_all_1",
+      customerName = "Alpha Mart",
+      deliveryAmount = 5_000.0,
+      deliveryFee = 200.0,
+      courierChargePayer = CourierChargePayer.COMPANY.name,
+      paymentTerm = DeliveryPaymentTerm.PAID.name,
+      paidAmount = 5_000.0,
+      dueAmount = 0.0,
+      items = listOf(DeliveryLineItem(itemName = "Carton Box", qty = 100.0, unit = "pcs", unitPrice = 50.0)),
+      status = DeliveryStatus.DELIVERED.name
+    )
+    val delivJan15 = DeliveryRecord(
+      id = "deliv_all_2",
+      dateKey = "2025-01-15",
+      orderId = "ord_all_2",
+      customerName = "Beta Foods",
+      deliveryAmount = 4_000.0,
+      deliveryFee = 100.0,
+      courierChargePayer = CourierChargePayer.COMPANY.name,
+      paymentTerm = DeliveryPaymentTerm.PARTIAL.name,
+      paidAmount = 1_500.0,
+      dueAmount = 2_500.0,
+      items = listOf(DeliveryLineItem(itemName = "Paper Bag", qty = 200.0, unit = "pcs", unitPrice = 20.0)),
+      status = DeliveryStatus.DELIVERED.name
+    )
+    val prodJan10 = ProductionBatch(
+      id = "prod_all_1",
+      dateKey = "2025-01-10",
+      orderId = "ord_all_1",
+      customerName = "Alpha Mart",
+      productName = "Carton Box",
+      targetQty = 100.0,
+      producedQty = 100.0
+    )
+    val prodJan15 = ProductionBatch(
+      id = "prod_all_2",
+      dateKey = "2025-01-15",
+      orderId = "ord_all_2",
+      customerName = "Beta Foods",
+      productName = "Paper Bag",
+      targetQty = 200.0,
+      producedQty = 200.0
+    )
+    val expJan10 = DailyExpense(
+      id = "exp_all_1",
+      dateKey = "2025-01-10",
+      title = "Glue",
+      category = ExpenseCategory.OTHER.label,
+      amount = 400.0
+    )
+    val expJan15 = DailyExpense(
+      id = "exp_all_2",
+      dateKey = "2025-01-15",
+      title = "Diesel",
+      category = ExpenseCategory.TRANSPORT.label,
+      amount = 600.0
+    )
+
+    val allDatesDoc = ReportDataBuilder.build(
+      mode = ReportMode.DAILY_WISE,
+      selectedDateKey = "2025-01-15",
+      showAllDates = true,
+      startDateKey = "2025-01-10",
+      endDateKey = "2025-01-15",
+      filterQuery = "",
+      allOrders = listOf(orderJan10, orderJan15),
+      allProductions = listOf(prodJan10, prodJan15),
+      allDeliveries = listOf(delivJan10, delivJan15),
+      allExpenses = listOf(expJan10, expJan15)
+    )
+
+    assertEquals("All-Dates Operations Report", allDatesDoc.title)
+    assertEquals("All Dates (Complete Ledger)", allDatesDoc.scopeLabel)
+    assertTrue(allDatesDoc.fileBaseName.startsWith("DailyOps_AllDates_"))
+    assertEquals(2, allDatesDoc.rows.size)
+    assertEquals("2", allDatesDoc.kpis.first { it.label == "Orders" }.value)
+    assertEquals("৳9,000", allDatesDoc.kpis.first { it.label == "Deliv Sell" }.value)
+    assertEquals("৳3,600", allDatesDoc.kpis.first { it.label == "Gross Profit" }.value)
+    assertEquals("৳1,000", allDatesDoc.kpis.first { it.label == "Total Exp" }.value)
+    // Net profit = 3600 gross - 300 own courier - 1000 expenses = 2300
+    assertEquals("৳2,300", allDatesDoc.kpis.first { it.label == "Net Profit" }.value)
+    assertEquals("৳6,500", allDatesDoc.kpis.first { it.label == "Collected (All Dates)" }.value)
+    assertEquals("300", allDatesDoc.kpis.first { it.label == "Total Prod" }.value)
+  }
+
+  @Test
+  fun dec2026ProductionSync_resolvesMixedRecipes_preventsDailyProdDoubleDeduction_andStopsAtJan2027() {
+    assertTrue(Dec2026ProductionRawMaterialSync.isDecember2026DateKey("2026-12-01"))
+    assertTrue(Dec2026ProductionRawMaterialSync.isDecember2026DateKey("2026-12-31"))
+    assertFalse(Dec2026ProductionRawMaterialSync.isDecember2026DateKey("2026-11-30"))
+    assertFalse(Dec2026ProductionRawMaterialSync.isDecember2026DateKey("2027-01-01"))
+    assertFalse(Dec2026ProductionRawMaterialSync.isDecember2026DateKey("2027-02-15"))
+
+    val sugarSpec = RawMaterialLinkSpec(
+      materialName = "White Sugar",
+      materialUnit = "kg",
+      materialNature = RawMaterialNature.UNCOUNTABLE.name,
+      qtyPerPiece = 10.0,
+      inputUnit = "g"
+    )
+    val cupSpec = RawMaterialLinkSpec(
+      materialName = "Paper Cup",
+      materialUnit = "pcs",
+      materialNature = RawMaterialNature.COUNTABLE.name,
+      qtyPerPiece = 1.0,
+      inputUnit = "pcs"
+    )
+
+    val decOrder = CustomerOrder(
+      id = "ord_dec_1",
+      dateKey = "2026-12-12",
+      customerName = "Cafe Aroma",
+      status = OrderStatus.IN_PRODUCTION.name,
+      items = listOf(
+        OrderLineItem(
+          itemName = "3in1 Coffee",
+          quantity = 1000.0,
+          unit = "pcs",
+          unitPrice = 25.0,
+          lineTotal = 25_000.0,
+          rawMaterialLinks = listOf(sugarSpec, cupSpec)
+        )
+      )
+    )
+
+    // Batch with 500 produced: 200 applied from Daily Production + 300 produced manually
+    val decBatch = ProductionBatch(
+      id = "batch_dec_1",
+      orderId = "ord_dec_1",
+      dateKey = "2026-12-15",
+      customerName = "Cafe Aroma",
+      productName = "3in1 Coffee",
+      targetQty = 1000.0,
+      producedQty = 500.0,
+      unit = "pcs",
+      items = listOf(
+        ProductionLineItem(
+          itemName = "3in1 Coffee",
+          targetQty = 1000.0,
+          producedQty = 500.0,
+          unit = "pcs"
+        )
+      ),
+      productionRuns = listOf(
+        ProductionRunEntry(
+          runDate = "2026-12-15",
+          itemName = "3in1 Coffee",
+          qty = 200.0,
+          unit = "pcs",
+          notes = "Applied from Daily Production pool"
+        ),
+        ProductionRunEntry(
+          runDate = "2026-12-18",
+          itemName = "3in1 Coffee",
+          qty = 300.0,
+          unit = "pcs",
+          notes = "Manual shift"
+        )
+      )
+    )
+
+    val deductions = Dec2026ProductionRawMaterialSync.computeBatchDeductions(
+      batch = decBatch,
+      linkedOrder = decOrder
+    )
+    assertEquals(2, deductions.size)
+    val sugarDed = deductions.first { it.materialName == "White Sugar" }
+    val cupDed = deductions.first { it.materialName == "Paper Cup" }
+    // UNCOUNTABLE skips the 200 already deducted via Daily Production: 300 * 10g = 3.0 kg
+    assertEquals(3.0, sugarDed.deductedQty, 0.0001)
+    assertEquals("2026-12-18", sugarDed.dateKey)
+    assertTrue(sugarDed.docId.startsWith("auto_dec26_batch_dec_1_"))
+    // COUNTABLE applies to full 500 produced: 500 * 1 pcs = 500.0 pcs
+    assertEquals(500.0, cupDed.deductedQty, 0.0001)
+
+    // Same batch in Jan 2027 must stay manual (zero auto deductions)
+    val jan2027Batch = decBatch.copy(
+      id = "batch_jan_2027",
+      dateKey = "2027-01-01"
+    )
+    val janDeductions = Dec2026ProductionRawMaterialSync.computeBatchDeductions(
+      batch = jan2027Batch,
+      linkedOrder = decOrder
+    )
+    assertTrue(janDeductions.isEmpty())
+
+    // Cancelled order in Dec 2026 must also produce zero auto deductions
+    val cancelledOrder = decOrder.copy(status = OrderStatus.CANCELLED.name)
+    assertTrue(
+      Dec2026ProductionRawMaterialSync.computeBatchDeductions(
+        batch = decBatch,
+        linkedOrder = cancelledOrder
+      ).isEmpty()
+    )
+  }
+
+  @Test
+  fun dec2026ProductionSync_buildOverview_andMixedDraftLinksToSpecs() {
+    val mixedSpecs = draftLinksToSpecs(
+      links = listOf(
+        DraftMaterialLinkRow(
+          linkId = 1L,
+          materialName = "Coffee Powder",
+          materialUnit = "kg",
+          materialNature = RawMaterialNature.UNCOUNTABLE,
+          qtyPerPieceText = "2.5",
+          inputUnit = "g"
+        ),
+        DraftMaterialLinkRow(
+          linkId = 2L,
+          materialName = "Wooden Stirrer",
+          materialUnit = "pcs",
+          materialNature = RawMaterialNature.COUNTABLE,
+          qtyPerPieceText = "1",
+          inputUnit = "pcs"
+        )
+      ),
+      baseQty = 400.0,
+      expectedNature = null
+    )
+    assertEquals(2, mixedSpecs.size)
+    assertEquals(RawMaterialNature.UNCOUNTABLE, mixedSpecs[0].nature)
+    assertEquals(1.0, mixedSpecs[0].deductedQty, 0.0001) // 400 * 2.5g = 1.0kg
+    assertEquals(RawMaterialNature.COUNTABLE, mixedSpecs[1].nature)
+    assertEquals(400.0, mixedSpecs[1].deductedQty, 0.0001)
+
+    val savedCatalog = listOf(
+      SavedItem(
+        id = "item_latte",
+        name = "Latte Sachet",
+        unit = "pcs",
+        rawMaterialLinks = mixedSpecs
+      )
+    )
+    val orderSynced = CustomerOrder(
+      id = "ord_d1",
+      dateKey = "2026-12-05",
+      customerName = "Metro Bean",
+      status = OrderStatus.IN_PRODUCTION.name,
+      items = listOf(OrderLineItem(itemName = "Latte Sachet", quantity = 400.0, unit = "pcs"))
+    )
+    val orderMissing = CustomerOrder(
+      id = "ord_d2",
+      dateKey = "2026-12-06",
+      customerName = "Metro Bean",
+      status = OrderStatus.IN_PRODUCTION.name,
+      items = listOf(OrderLineItem(itemName = "Promo Box", quantity = 100.0, unit = "pcs"))
+    )
+    val janOrderIgnored = CustomerOrder(
+      id = "ord_jan27",
+      dateKey = "2027-01-02",
+      customerName = "Metro Bean",
+      status = OrderStatus.IN_PRODUCTION.name,
+      items = listOf(OrderLineItem(itemName = "Promo Box", quantity = 999.0, unit = "pcs"))
+    )
+    val batchSynced = ProductionBatch(
+      id = "prod_d1",
+      orderId = "ord_d1",
+      dateKey = "2026-12-05",
+      productName = "Latte Sachet",
+      targetQty = 400.0,
+      producedQty = 400.0,
+      unit = "pcs"
+    )
+    val batchMissing = ProductionBatch(
+      id = "prod_d2",
+      orderId = "ord_d2",
+      dateKey = "2026-12-06",
+      productName = "Promo Box",
+      targetQty = 100.0,
+      producedQty = 50.0,
+      unit = "pcs"
+    )
+    val janBatchIgnored = ProductionBatch(
+      id = "prod_jan27",
+      orderId = "ord_jan27",
+      dateKey = "2027-01-02",
+      productName = "Promo Box",
+      targetQty = 999.0,
+      producedQty = 500.0,
+      unit = "pcs"
+    )
+
+    val expectedDeductions = Dec2026ProductionRawMaterialSync.computeBatchDeductions(
+      batch = batchSynced,
+      linkedOrder = orderSynced,
+      savedItemsByLower = mapOf("latte sachet" to savedCatalog.first())
+    )
+    val existingAutoOutEntries = expectedDeductions.map { ded ->
+      RawMaterialEntry(
+        id = ded.docId,
+        dateKey = ded.dateKey,
+        entryType = RawMaterialEntryType.OUT.name,
+        materialName = ded.materialName,
+        materialNature = ded.materialNature.name,
+        quantity = ded.deductedQty,
+        unit = ded.materialUnit,
+        sourceType = RawMaterialSourceType.DAILY_PRODUCTION.name,
+        referenceNo = Dec2026ProductionRawMaterialSync.AUTO_DEC26_REF
+      )
+    }
+
+    val overview = Dec2026ProductionRawMaterialSync.buildOverview(
+      orders = listOf(orderSynced, orderMissing, janOrderIgnored),
+      productions = listOf(batchSynced, batchMissing, janBatchIgnored),
+      savedItems = savedCatalog,
+      dailyProductions = emptyList(),
+      qcRecords = emptyList(),
+      rawMaterialEntries = existingAutoOutEntries
+    )
+
+    assertEquals(2, overview.dec26OrdersCount)
+    assertEquals(2, overview.dec26BatchesCount)
+    assertEquals(2, overview.producedBatchesCount)
+    assertEquals(1, overview.syncedBatchesCount)
+    assertEquals(0, overview.pendingSyncBatchesCount)
+    assertEquals(1, overview.missingRecipeBatchesCount)
+    val missingItem = overview.itemStatuses.first { it.itemName == "Promo Box" }
+    assertTrue(missingItem.needsRecipe)
+    assertEquals(100.0, missingItem.totalOrderedQty, 0.001)
+    assertEquals(50.0, missingItem.totalProducedQty, 0.001)
+  }
+
+  @Test
+  fun productionQcSyncHelper_buildsDeterministicIdsAndExtractsLineIndexAndAggregatesQcQty() {
+    val batchId = "batch-2026/01"
+    val docId0 = ProductionQcSyncHelper.buildDeterministicQcDocId(batchId, 0)
+    val docId1 = ProductionQcSyncHelper.buildDeterministicQcDocId(batchId, 1)
+    assertEquals("prodqc_batch-202601_0", docId0)
+    assertEquals("prodqc_batch-202601_1", docId1)
+    assertTrue(ProductionQcSyncHelper.isLinkedToBatch(QcRecord(id = docId0), batchId))
+    assertFalse(ProductionQcSyncHelper.isLinkedToBatch(QcRecord(id = "qc_manual_1"), batchId))
+    assertEquals(0, ProductionQcSyncHelper.extractLineIndex(docId0, batchId))
+    assertEquals(1, ProductionQcSyncHelper.extractLineIndex(docId1, batchId))
+
+    // QC quantity can equal, be less than, or exceed produced quantity
+    val qcRecords = listOf(
+      QcRecord(id = docId0, itemName = "Box A", qcPassedQty = 120.0), // > produced (100)
+      QcRecord(id = docId1, itemName = "Cup B", qcPassedQty = 80.0),  // < produced (100)
+      QcRecord(id = "qc_manual_9", itemName = "Other", qcPassedQty = 50.0)
+    )
+    val qtyMap = ProductionQcSyncHelper.buildQcQtyByBatchId(qcRecords)
+    assertEquals(200.0, qtyMap["batch-202601"] ?: 0.0, 0.001)
+    assertNull(qtyMap["qc_manual_9"])
+  }
+
+  @Test
+  fun productionQcSyncHelper_buildsCombinedCustomerDirectoryAndFiltersByFirstLetter() {
+    val combined = ProductionQcSyncHelper.buildCombinedCustomerProfiles(
+      savedCustomers = listOf(
+        CustomerProfile(id = "c1", name = "Rahim Traders", phone = "01711111111")
+      ),
+      allOrders = listOf(
+        CustomerOrder(customerName = "Rana Enterprise", customerPhone = "01822222222"),
+        CustomerOrder(customerName = "rahim traders", customerPhone = "01711111111")
+      ),
+      allProductions = listOf(
+        ProductionBatch(customerName = "Karim Dairy", customerPhone = "01933333333")
+      ),
+      allDailyProductions = listOf(
+        DailyProductionLog(customerName = "Rashed Foods"),
+        DailyProductionLog(customerName = "Non Branded")
+      )
+    )
+
+    val names = combined.map { it.name }
+    assertTrue(names.contains("Rahim Traders"))
+    assertTrue(names.contains("Rana Enterprise"))
+    assertTrue(names.contains("Karim Dairy"))
+    assertTrue(names.contains("Rashed Foods"))
+    assertFalse(names.any { it.equals("Non Branded", ignoreCase = true) })
+    assertEquals(4, names.size)
+
+    val startsWithR = ProductionQcSyncHelper.filterCustomersByFirstLetterOrPrefix(combined, "r")
+    assertEquals(listOf("Rahim Traders", "Rana Enterprise", "Rashed Foods"), startsWithR.map { it.name })
+
+    val startsWithRa = ProductionQcSyncHelper.filterCustomersByFirstLetterOrPrefix(combined, "Ra")
+    assertEquals(listOf("Rahim Traders", "Rana Enterprise", "Rashed Foods"), startsWithRa.map { it.name })
+
+    val startsWithK = ProductionQcSyncHelper.filterCustomersByFirstLetterOrPrefix(combined, "k")
+    assertEquals(listOf("Karim Dairy"), startsWithK.map { it.name })
+  }
+
+  @Test
+  fun dec2026ProductionRawMaterialSync_skipsCountableHandledByInlineQcToPreventDoubleDeduction() {
+    val coffeeSpec = RawMaterialLinkSpec(
+      materialName = "Coffee Powder",
+      materialUnit = "kg",
+      materialNature = RawMaterialNature.UNCOUNTABLE.name,
+      qtyPerPiece = 0.0025,
+      deductedQty = 1.0
+    )
+    val strawSpec = RawMaterialLinkSpec(
+      materialName = "Straw",
+      materialUnit = "pcs",
+      materialNature = RawMaterialNature.COUNTABLE.name,
+      qtyPerPiece = 1.0,
+      deductedQty = 400.0
+    )
+    val batch = ProductionBatch(
+      id = "prod_dec_qc",
+      dateKey = "2026-12-10",
+      productName = "Cold Coffee Box",
+      targetQty = 400.0,
+      producedQty = 400.0,
+      unit = "pcs",
+      rawMaterialLinks = listOf(coffeeSpec, strawSpec)
+    )
+
+    val deductionsWithoutQc = Dec2026ProductionRawMaterialSync.computeBatchDeductions(
+      batch = batch,
+      linkedOrder = null,
+      savedItemsByLower = emptyMap()
+    )
+    assertEquals(2, deductionsWithoutQc.size)
+
+    val deductionsWithInlineQc = Dec2026ProductionRawMaterialSync.computeBatchDeductions(
+      batch = batch,
+      linkedOrder = null,
+      savedItemsByLower = emptyMap(),
+      qcHandledCountableItemsLower = setOf("cold coffee box")
+    )
+    assertEquals(1, deductionsWithInlineQc.size)
+    assertEquals("Coffee Powder", deductionsWithInlineQc.first().materialName)
+    assertEquals(RawMaterialNature.UNCOUNTABLE, deductionsWithInlineQc.first().materialNature)
+  }
+
+  @Test
+  fun dashboardUniversalSearch_matchesAcrossSectionsAndSupportsNaturalBanglishQueries() {
+    val dashboard = DailyOpsDashboardUi(
+      allOrders = listOf(
+        CustomerOrder(
+          id = "ord_1",
+          dateKey = "2026-12-15",
+          customerName = "Rahim Traders",
+          itemName = "Printed Box",
+          totalAmount = 5000.0,
+          paidAmount = 2000.0
+        )
+      ),
+      allProductions = listOf(
+        ProductionBatch(
+          id = "prod_1",
+          dateKey = "2026-12-15",
+          customerName = "Rahim Traders",
+          productName = "Printed Box",
+          targetQty = 500.0,
+          producedQty = 350.0,
+          unit = "pcs"
+        )
+      ),
+      allQcRecords = listOf(
+        QcRecord(
+          id = "qc_1",
+          dateKey = "2026-12-15",
+          customerName = "Rahim Traders",
+          itemName = "Printed Box",
+          qcPassedQty = 340.0,
+          packedQty = 340.0,
+          unit = "pcs"
+        )
+      ),
+      allRawMaterialEntries = listOf(
+        RawMaterialEntry(
+          id = "rm_1",
+          dateKey = "2026-12-14",
+          entryType = RawMaterialEntryType.IN.name,
+          materialName = "Kraft Paper",
+          materialSize = "8 inch",
+          quantity = 120.0,
+          unit = "kg"
+        )
+      ),
+      allExpenses = listOf(
+        DailyExpense(
+          id = "exp_1",
+          dateKey = "2026-12-15",
+          title = "Ink Purchase",
+          category = ExpenseCategory.RAW_MATERIAL.label,
+          amount = 1800.0,
+          paymentMethod = "Bank - DBBL"
+        )
+      ),
+      allCustomers = listOf(
+        CustomerProfile(id = "c1", name = "Rahim Traders", phone = "01711000111")
+      )
+    )
+
+    val banglishDueQuery = DashboardUniversalSearch.search(
+      query = "Rahim er sob due report table akare dekhao",
+      dashboard = dashboard
+    )
+    assertEquals(listOf("rahim", "due"), banglishDueQuery.effectiveTokens)
+    assertTrue(banglishDueQuery.totalMatchedCount >= 4)
+    assertTrue(banglishDueQuery.sectionCounts.containsKey(DashboardSearchSection.ORDER))
+    assertTrue(banglishDueQuery.sectionCounts.containsKey(DashboardSearchSection.PRODUCTION))
+    assertTrue(banglishDueQuery.sectionCounts.containsKey(DashboardSearchSection.QC))
+    assertTrue(banglishDueQuery.sectionCounts.containsKey(DashboardSearchSection.CUSTOMER))
+
+    val rawQuery = DashboardUniversalSearch.search(
+      query = "Kraft Paper 8 inch",
+      dashboard = dashboard
+    )
+    assertTrue(rawQuery.results.any { it.section == DashboardSearchSection.RAW_MATERIAL })
   }
 }

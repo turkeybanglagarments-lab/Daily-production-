@@ -1162,8 +1162,20 @@ fun ErpCollectedAmountCard(
                             if (entry.paymentMethod.isNotBlank()) {
                                 append(" • ${entry.paymentMethod}")
                             }
-                            if (entry.collectedBy.isNotBlank()) {
-                                append(" • ${entry.collectedBy}")
+                            if (entry.chequeNumber.isNotBlank()) {
+                                append(" • Cheque #${entry.chequeNumber}")
+                            }
+                            val personSummary = when {
+                                entry.chequePersonName.isNotBlank() &&
+                                    (entry.collectedBy.isBlank() || entry.collectedBy.equals(entry.chequePersonName, ignoreCase = true)) ->
+                                    "Deposited by ${entry.chequePersonName}"
+                                entry.chequePersonName.isNotBlank() ->
+                                    "${entry.collectedBy} • Dep: ${entry.chequePersonName}"
+                                entry.collectedBy.isNotBlank() -> entry.collectedBy
+                                else -> ""
+                            }
+                            if (personSummary.isNotBlank()) {
+                                append(" • $personSummary")
                             }
                         }
                         Row(
@@ -1196,7 +1208,7 @@ fun ErpCollectedAmountCard(
                                     text = meta,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = TextNebulaMuted,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
@@ -1501,6 +1513,12 @@ fun ErpProfitSummaryCard(
                             if (expense.paymentMethod.isNotBlank()) {
                                 append(" • ${expense.paymentMethod}")
                             }
+                            if (expense.chequeNumber.isNotBlank()) {
+                                append(" • Cheque #${expense.chequeNumber}")
+                            }
+                            if (expense.chequePersonName.isNotBlank()) {
+                                append(" • Withdrawn by ${expense.chequePersonName}")
+                            }
                         }
                         Row(
                             modifier = Modifier
@@ -1526,7 +1544,7 @@ fun ErpProfitSummaryCard(
                                     text = meta,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = TextNebulaMuted,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }

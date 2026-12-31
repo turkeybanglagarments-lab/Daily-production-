@@ -190,11 +190,15 @@ fun DueListScreen(
                     d.customerPhone.lowercase().contains(q) ||
                     d.itemsSummary.lowercase().contains(q) ||
                     d.lastPaymentMethod.lowercase().contains(q) ||
+                    d.lastChequeNumber.lowercase().contains(q) ||
+                    d.lastChequePersonName.lowercase().contains(q) ||
                     d.companyChallanNo.lowercase().contains(q) ||
                     d.courierName.lowercase().contains(q) ||
                     d.paymentHistory.any {
                         it.paymentMethod.lowercase().contains(q) ||
-                            it.collectedBy.lowercase().contains(q)
+                            it.collectedBy.lowercase().contains(q) ||
+                            it.chequeNumber.lowercase().contains(q) ||
+                            it.chequePersonName.lowercase().contains(q)
                     }
             }
         }
@@ -602,6 +606,13 @@ private fun DueDeliveryCard(
                         NeonCyan
                     )
                 }
+                if (delivery.lastChequeNumber.isNotBlank()) {
+                    StatusBadge(
+                        "Cheque #${delivery.lastChequeNumber}",
+                        PrestigeGold.copy(alpha = 0.2f),
+                        PrestigeGold
+                    )
+                }
             }
 
             if (delivery.paymentHistory.isNotEmpty() || delivery.lastPaidDate.isNotBlank()) {
@@ -617,16 +628,32 @@ private fun DueDeliveryCard(
                     ) {
                         if (delivery.lastPaidDate.isNotBlank()) {
                             val bySuffix = if (delivery.lastCollectedBy.isNotBlank()) " • by ${delivery.lastCollectedBy}" else ""
+                            val chqNumSuffix = if (delivery.lastChequeNumber.isNotBlank()) " • Cheque #${delivery.lastChequeNumber}" else ""
+                            val chqPersonSuffix = if (delivery.lastChequePersonName.isNotBlank() &&
+                                !delivery.lastChequePersonName.equals(delivery.lastCollectedBy, ignoreCase = true)
+                            ) {
+                                " • Dep: ${delivery.lastChequePersonName}"
+                            } else {
+                                ""
+                            }
                             Text(
-                                text = "Last Paid: ${DateKeyUtils.formatDisplay(delivery.lastPaidDate)} via ${delivery.lastPaymentMethod.ifBlank { "Cash" }}$bySuffix",
+                                text = "Last Paid: ${DateKeyUtils.formatDisplay(delivery.lastPaidDate)} via ${delivery.lastPaymentMethod.ifBlank { "Cash" }}$chqNumSuffix$bySuffix$chqPersonSuffix",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = NeonEmerald
                             )
                         }
                         delivery.paymentHistory.asReversed().take(3).forEach { entry ->
                             val bySuffix = if (entry.collectedBy.isNotBlank()) " • by ${entry.collectedBy}" else ""
+                            val chqNumSuffix = if (entry.chequeNumber.isNotBlank()) " • Cheque #${entry.chequeNumber}" else ""
+                            val chqPersonSuffix = if (entry.chequePersonName.isNotBlank() &&
+                                !entry.chequePersonName.equals(entry.collectedBy, ignoreCase = true)
+                            ) {
+                                " • Dep: ${entry.chequePersonName}"
+                            } else {
+                                ""
+                            }
                             Text(
-                                text = "• ${entry.paidDate}: ${DateKeyUtils.formatCurrency(entry.amount)} (${entry.paymentMethod})$bySuffix",
+                                text = "• ${entry.paidDate}: ${DateKeyUtils.formatCurrency(entry.amount)} (${entry.paymentMethod})$chqNumSuffix$bySuffix$chqPersonSuffix",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextNebulaMuted
                             )
@@ -891,9 +918,17 @@ private fun DueOrderCard(
                                 modifier = Modifier.size(14.dp)
                             )
                             val lastBySuffix = if (order.lastCollectedBy.isNotBlank()) " • by ${order.lastCollectedBy}" else ""
+                            val lastChqNum = if (order.lastChequeNumber.isNotBlank()) " • Cheque #${order.lastChequeNumber}" else ""
+                            val lastChqPerson = if (order.lastChequePersonName.isNotBlank() &&
+                                !order.lastChequePersonName.equals(order.lastCollectedBy, ignoreCase = true)
+                            ) {
+                                " • Dep: ${order.lastChequePersonName}"
+                            } else {
+                                ""
+                            }
                             Text(
                                 text = if (order.lastPaidDate.isNotBlank()) {
-                                    "Last Paid: ${DateKeyUtils.formatDisplay(order.lastPaidDate)} via ${order.lastPaymentMethod.ifBlank { "Cash" }}$lastBySuffix"
+                                    "Last Paid: ${DateKeyUtils.formatDisplay(order.lastPaidDate)} via ${order.lastPaymentMethod.ifBlank { "Cash" }}$lastChqNum$lastBySuffix$lastChqPerson"
                                 } else {
                                     "Payment History (${order.paymentHistory.size})"
                                 },
@@ -903,9 +938,23 @@ private fun DueOrderCard(
                         }
                         order.paymentHistory.asReversed().take(4).forEach { entry ->
                             val bySuffix = if (entry.collectedBy.isNotBlank()) " • by ${entry.collectedBy}" else ""
+                            val chqNumSuffix = if (entry.chequeNumber.isNotBlank() &&
+                                !entry.referenceNote.contains(entry.chequeNumber, ignoreCase = true)
+                            ) {
+                                " • Cheque #${entry.chequeNumber}"
+                            } else {
+                                ""
+                            }
+                            val chqPersonSuffix = if (entry.chequePersonName.isNotBlank() &&
+                                !entry.chequePersonName.equals(entry.collectedBy, ignoreCase = true)
+                            ) {
+                                " • Dep: ${entry.chequePersonName}"
+                            } else {
+                                ""
+                            }
                             val refSuffix = if (entry.referenceNote.isNotBlank()) " • ${entry.referenceNote}" else ""
                             Text(
-                                text = "• ${entry.paidDate}: ${DateKeyUtils.formatCurrency(entry.amount)} (${entry.paymentMethod})$bySuffix$refSuffix",
+                                text = "• ${entry.paidDate}: ${DateKeyUtils.formatCurrency(entry.amount)} (${entry.paymentMethod})$chqNumSuffix$bySuffix$chqPersonSuffix$refSuffix",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextNebulaMuted
                             )

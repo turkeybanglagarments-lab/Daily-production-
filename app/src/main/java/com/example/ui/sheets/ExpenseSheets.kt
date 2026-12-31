@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.DailyExpense
 import com.example.data.model.DateKeyUtils
 import com.example.data.model.ExpenseCategory
+import com.example.data.model.PaymentChannels
 import com.example.ui.theme.CosmicNavySurface
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.NeonCyan
@@ -67,7 +68,7 @@ import com.example.ui.theme.PrestigeGold
 import com.example.ui.theme.TextIcePrimary
 import com.example.ui.theme.TextNebulaMuted
 
-private val EXPENSE_PAYMENT_METHODS = listOf("Cash", "bKash", "Nagad", "Bank", "Other")
+private val EXPENSE_PAYMENT_METHODS = listOf("Cash", "bKash", "Nagad", "Bank", "Cheque", "Other")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -83,7 +84,9 @@ fun ExpenseEditorSheet(
         title: String,
         amount: Double,
         paymentMethod: String,
-        notes: String
+        notes: String,
+        chequeNumber: String,
+        chequePersonName: String
     ) -> Unit,
     onDelete: (String) -> Unit
 ) {
@@ -107,6 +110,12 @@ fun ExpenseEditorSheet(
     }
     var paymentMethod by remember(existingExpense) {
         mutableStateOf(existingExpense?.paymentMethod?.ifBlank { "Cash" } ?: "Cash")
+    }
+    var chequeNumber by remember(existingExpense) {
+        mutableStateOf(existingExpense?.chequeNumber.orEmpty().take(60))
+    }
+    var chequePersonName by remember(existingExpense) {
+        mutableStateOf(existingExpense?.chequePersonName.orEmpty().take(80))
     }
     var notes by remember(existingExpense) {
         mutableStateOf(existingExpense?.notes.orEmpty())
@@ -309,6 +318,48 @@ fun ExpenseEditorSheet(
                 }
             }
 
+            if (PaymentChannels.isChequeMethod(paymentMethod)) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = NeonCyan.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("expense_cheque_section")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Cheque Details (চেক উত্তোলনের তথ্য)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = NeonCyan
+                        )
+                        OutlinedTextField(
+                            value = chequeNumber,
+                            onValueChange = { chequeNumber = it.take(60) },
+                            label = { Text("Cheque Number (চেক নম্বর)") },
+                            placeholder = { Text("e.g., CHQ-458921") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("expense_cheque_number_input")
+                        )
+                        OutlinedTextField(
+                            value = chequePersonName,
+                            onValueChange = { chequePersonName = it.take(80) },
+                            label = { Text("Withdrawn By / উত্তোলনকারীর নাম") },
+                            placeholder = { Text("Name of person who withdrew cash/cheque") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("expense_cheque_person_input")
+                        )
+                    }
+                }
+            }
+
             OutlinedTextField(
                 value = notes,
                 onValueChange = { notes = it.take(300) },
@@ -333,11 +384,26 @@ fun ExpenseEditorSheet(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "$category ($paymentMethod)",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = TextIcePrimary
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "$category ($paymentMethod)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TextIcePrimary
+                            )
+                            if (PaymentChannels.isChequeMethod(paymentMethod) &&
+                                (chequeNumber.isNotBlank() || chequePersonName.isNotBlank())
+                            ) {
+                                val meta = listOfNotNull(
+                                    chequeNumber.trim().takeIf { it.isNotBlank() }?.let { "Cheque #$it" },
+                                    chequePersonName.trim().takeIf { it.isNotBlank() }?.let { "Withdrawn by $it" }
+                                ).joinToString(" • ")
+                                Text(
+                                    text = meta,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = NeonCyan
+                                )
+                            }
+                        }
                         Text(
                             text = "-${DateKeyUtils.formatCurrency(previewAmt)}",
                             style = MaterialTheme.typography.titleSmall,
@@ -398,13 +464,17 @@ fun ExpenseEditorSheet(
                                 validationError = "Enter a valid expense amount greater than 0."
                             else -> {
                                 validationError = null
+                                val resolvedMethod = paymentMethod.trim().ifBlank { "Cash" }.take(40)
+                                val isCheque = PaymentChannels.isChequeMethod(resolvedMethod)
                                 onSave(
                                     normDate,
                                     category.trim().ifBlank { ExpenseCategory.OTHER.label }.take(40),
                                     cleanTitle,
                                     parsedAmt,
-                                    paymentMethod.trim().ifBlank { "Cash" }.take(40),
-                                    notes.trim().take(300)
+                                    resolvedMethod,
+                                    notes.trim().take(300),
+                                    if (isCheque) chequeNumber.trim().take(60) else "",
+                                    if (isCheque) chequePersonName.trim().take(80) else ""
                                 )
                             }
                         }

@@ -576,15 +576,23 @@ private fun CustomerOrderCard(
                 }
             }
 
-            if (order.effectivePaidAmount > 0.0 && (order.lastCollectedBy.isNotBlank() || order.lastPaidDate.isNotBlank())) {
+            if (order.effectivePaidAmount > 0.0 && (order.lastCollectedBy.isNotBlank() || order.lastPaidDate.isNotBlank() || order.lastChequeNumber.isNotBlank())) {
                 val paidWhen = order.lastPaidDate.ifBlank { order.dateKey }
                 val paidMethod = order.lastPaymentMethod.ifBlank { "Cash" }
+                val chequeNumPart = if (order.lastChequeNumber.isNotBlank()) " • Cheque #${order.lastChequeNumber}" else ""
                 val collectedSuffix = if (order.lastCollectedBy.isNotBlank()) " • Collected by ${order.lastCollectedBy}" else ""
+                val depositorSuffix = if (order.lastChequePersonName.isNotBlank() &&
+                    !order.lastChequePersonName.equals(order.lastCollectedBy, ignoreCase = true)
+                ) {
+                    " • Deposited by ${order.lastChequePersonName}"
+                } else {
+                    ""
+                }
                 Text(
-                    text = "Paid $paidWhen ($paidMethod)$collectedSuffix",
+                    text = "Paid $paidWhen ($paidMethod)$chequeNumPart$collectedSuffix$depositorSuffix",
                     style = MaterialTheme.typography.labelSmall,
                     color = NeonEmerald,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }

@@ -60,6 +60,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.ai.DailyOpsAiViewModel
 import com.example.ai.configureAppCheck
 import com.example.auth.findActivity
 import com.example.auth.signOut
@@ -78,6 +79,7 @@ import com.example.data.model.ItemCatalogUtils
 import com.example.data.model.OrderStatus
 import com.example.data.model.PaymentStatus
 import com.example.data.model.ProductionBatch
+import com.example.data.model.ProductionQcSyncHelper
 import com.example.data.model.QcItemReadySummary
 import com.example.data.model.QcRecord
 import com.example.data.model.RawMaterialBalanceSummary
@@ -118,6 +120,7 @@ import com.example.ui.sheets.CollectDeliveryPaymentSheet
 import com.example.ui.sheets.CollectPaymentSheet
 import com.example.ui.sheets.CustomerEditorSheet
 import com.example.ui.sheets.DailyProductionEditorSheet
+import com.example.ui.sheets.Dec2026RawMaterialSyncSheet
 import com.example.ui.sheets.DeliveryEditorSheet
 import com.example.ui.sheets.DeliveryNotificationsSheet
 import com.example.ui.sheets.DeliveryReminderBanner
@@ -184,7 +187,10 @@ private sealed interface ActiveEditor {
 
     data class CollectPayment(val order: CustomerOrder) : ActiveEditor
     data class CollectDeliveryPayment(val delivery: DeliveryRecord) : ActiveEditor
-    data class Production(val existing: ProductionBatch? = null) : ActiveEditor
+    data class Production(
+        val existing: ProductionBatch? = null,
+        val multiCustomerMode: Boolean = false
+    ) : ActiveEditor
     data class DailyProduction(
         val existing: DailyProductionLog? = null,
         val prefillCustomerName: String = "",
@@ -325,6 +331,7 @@ private fun DailyOpsMainFeature(
     var activePriceBrandTab by rememberSaveable { mutableStateOf(ItemCatalogUtils.BRANDED) }
     var activeEditor by remember { mutableStateOf<ActiveEditor?>(null) }
     var showNotificationsSheet by rememberSaveable { mutableStateOf(false) }
+    var showDec2026SyncSheet by rememberSaveable { mutableStateOf(false) }
     var pendingDriveAction by remember { mutableStateOf<PendingDriveAction?>(null) }
     var hasPhoneNotifPermission by remember {
         mutableStateOf(DeliveryNotificationHelper.hasNotificationPermission(context))
@@ -428,6 +435,9 @@ private fun DailyOpsMainFeature(
             showNotificationsSheet = true
         }
     }
+
+    val aiViewModel: DailyOpsAiViewModel = viewModel()
+    val dashboardSearchAiState by aiViewModel.searchAiState.collectAsStateWithLifecycle()
 
     val loadedDashboard = (dashboardState as? UiState.Success)?.data
     val backupDigest = remember(loadedDashboard) {
@@ -970,7 +980,7 @@ private fun DailyOpsMainFeature(
                                                         DailyOpsTab.ORDERS -> "Search customer, item, phone..."
                                                         DailyOpsTab.PRODUCTION -> "Search product, order, batch..."
                                                         DailyOpsTab.DAILY_PRODUCTION -> "Search customer, item, size, brand..."
-                                                        DailyOpsTab.RAW_MATERIAL -> "Search material, supplier, category, challan..."
+                                                        DailyOpsTab.RAW_MATERIAL -> "Search item name, size, unit..."
                                                         DailyOpsTab.QC -> "Search item, customer, batch, inspector..."
                                                         DailyOpsTab.DELIVERY -> "Search recipient, driver, address..."
                                                         DailyOpsTab.BANK_MOBILE -> "Search customer, Bank, bKash, Nagad, TrxID..."
@@ -986,6 +996,11 @@ private fun DailyOpsMainFeature(
                                             when (currentTab) {
                                                 DailyOpsTab.OVERVIEW -> OverviewScreen(
                                                     dashboard = data,
+                                                    searchAiState = dashboardSearchAiState,
+                                                    onAskSearchAiFormat = { q, matchedCtx ->
+                                                        aiViewModel.searchAndFormat(q, data, matchedCtx)
+                                                    },
+                                                    onClearSearchAi = { aiViewModel.clearSearchAiState() },
                                                     onToggleAllDates = { viewModel.toggleShowAllDates() },
                                                     onAddOrderClick = { activeEditor = ActiveEditor.Order() },
                                                     onAddProductionClick = { activeEditor = ActiveEditor.Production() },
@@ -1084,10 +1099,18 @@ private fun DailyOpsMainFeature(
                                                             .filter { it.productionId.isNotBlank() }
                                                             .groupBy { it.productionId }
                                                     },
+                                                    qcQtyByBatchId = remember(data.allQcRecords) {
+                                                        ProductionQcSyncHelper.buildQcQtyByBatchId(data.allQcRecords)
+                                                    },
                                                     dailyProductionPools = data.dailyProductionPools,
                                                     activeDateKey = if (data.showAllDates) DateKeyUtils.todayKey() else data.selectedDateKey,
                                                     showDateBadge = data.showAllDates,
+                                                    dec2026SyncOverview = data.dec2026SyncOverview,
+                                                    onOpenDec2026Sync = { showDec2026SyncSheet = true },
                                                     onAddBatch = { activeEditor = ActiveEditor.Production() },
+                                                    onAddMultiCustomerBatch = {
+                                                        activeEditor = ActiveEditor.Production(multiCustomerMode = true)
+                                                    },
                                                     onEditBatch = { batch -> activeEditor = ActiveEditor.Production(batch) },
                                                     onLogProductionRun = { batch ->
                                                         activeEditor = ActiveEditor.LogProductionRun(batch)
@@ -1138,6 +1161,8 @@ private fun DailyOpsMainFeature(
                                                     summary = data.rawMaterialSummary,
                                                     searchQuery = data.searchQuery,
                                                     showDateBadge = data.showAllDates,
+                                                    dec2026SyncOverview = data.dec2026SyncOverview,
+                                                    onOpenDec2026Sync = { showDec2026SyncSheet = true },
                                                     onAddIn = { bal ->
                                                         activeEditor = ActiveEditor.RawMaterial(
                                                             initialType = RawMaterialEntryType.IN,
@@ -1202,6 +1227,7 @@ private fun DailyOpsMainFeature(
                                                         }
                                                     },
                                                     showDateBadge = data.showAllDates,
+                                                    activeDateKey = if (data.showAllDates) "" else data.selectedDateKey,
                                                     onGoToProduction = { currentTab = DailyOpsTab.PRODUCTION },
                                                     onEditDelivery = { delivery -> activeEditor = ActiveEditor.Delivery(delivery) },
                                                     onCollectDeliveryPayment = { delivery ->
@@ -1341,6 +1367,9 @@ private fun DailyOpsMainFeature(
                 existingOrders = successData?.allOrders.orEmpty(),
                 collectorSuggestions = collectorSuggestions,
                 globalSellProfitPercent = successData?.profitSettings?.defaultSellProfitPercent ?: 0.0,
+                rawMaterialBalances = successData?.rawMaterialSummary?.balances.orEmpty(),
+                historicalDailyProductions = successData?.allDailyProductions.orEmpty(),
+                historicalQcRecords = successData?.allQcRecords.orEmpty(),
                 defaultDateKey = currentDateKey,
                 isSaving = isSaving,
                 saveError = saveError,
@@ -1376,7 +1405,7 @@ private fun DailyOpsMainFeature(
                            subtotalAmount, vatPercent, vatAmount, taxPercent, taxAmount,
                            totalAmount, totalCostAmount, profitPercent, paidAmount, deliveryAddress, estimatedDeliveryDate,
                            urgentDelivery, deliveryWithinDays, notes, status,
-                           paymentStatus, paymentMethod, collectedBy, saveCustomerToDirectory ->
+                           paymentStatus, paymentMethod, collectedBy, chequeNumber, chequePersonName, saveCustomerToDirectory ->
                     viewModel.saveOrder(
                         existingOrder = targetExistingOrder ?: editor.existing,
                         dateKey = dateKey,
@@ -1402,6 +1431,8 @@ private fun DailyOpsMainFeature(
                         paymentStatus = paymentStatus,
                         paymentMethod = paymentMethod,
                         collectedBy = collectedBy,
+                        chequeNumber = chequeNumber,
+                        chequePersonName = chequePersonName,
                         saveCustomerToDirectory = saveCustomerToDirectory,
                         onSaved = { activeEditor = null }
                     )
@@ -1420,18 +1451,36 @@ private fun DailyOpsMainFeature(
                     successData?.allOrders?.firstOrNull { it.id == oid }?.dueAmount
                 }
             }
+            val combinedCustomerProfiles = remember(
+                savedCustomers,
+                successData?.allOrders,
+                successData?.allProductions,
+                successData?.allDailyProductions
+            ) {
+                ProductionQcSyncHelper.buildCombinedCustomerProfiles(
+                    savedCustomers = savedCustomers,
+                    allOrders = successData?.allOrders.orEmpty(),
+                    allProductions = successData?.allProductions.orEmpty(),
+                    allDailyProductions = successData?.allDailyProductions.orEmpty()
+                )
+            }
             ProductionEditorSheet(
                 existingBatch = editor.existing,
                 existingDeliveries = editBatchDeliveries,
                 orderRemainingDue = editBatchOrderDue,
                 savedCustomers = savedCustomers,
+                allCustomerProfiles = combinedCustomerProfiles,
                 activeDateKey = currentDateKey,
                 prevDueSummary = editor.existing?.let { successData?.customerPrevDueMap?.get(it.id) },
                 savedItems = savedItems,
                 customerItemPresets = customerItemPresets,
                 allRegularPrices = allRegularPrices,
                 dailyProductionPools = successData?.dailyProductionPools.orEmpty(),
+                rawMaterialBalances = successData?.rawMaterialSummary?.balances.orEmpty(),
+                historicalDailyProductions = successData?.allDailyProductions.orEmpty(),
+                historicalQcRecords = successData?.allQcRecords.orEmpty(),
                 defaultDateKey = currentDateKey,
+                initialMultiCustomerMode = editor.multiCustomerMode,
                 isSaving = isSaving,
                 saveError = saveError,
                 onDismiss = {
@@ -1444,9 +1493,16 @@ private fun DailyOpsMainFeature(
                         activeEditor = ActiveEditor.LogProductionRun(batch)
                     }
                 },
+                onSaveMultiCustomer = { dateKey, groups ->
+                    viewModel.saveMultiCustomerProductionBatch(
+                        dateKey = dateKey,
+                        groups = groups,
+                        onSaved = { activeEditor = null }
+                    )
+                },
                 onSave = { dateKey, productName, batchCode, targetQty, producedQty, unit, unitPrice,
                            shiftOrLine, supervisor, rawMaterialNotes, status, items,
-                           customerName, dailyProdConsumptions ->
+                           customerName, dailyProdConsumptions, rawMaterialLinks, qcLines ->
                     viewModel.saveProduction(
                         existingBatch = editor.existing,
                         dateKey = dateKey,
@@ -1463,12 +1519,15 @@ private fun DailyOpsMainFeature(
                         items = items,
                         customerName = customerName,
                         dailyProdConsumptions = dailyProdConsumptions,
+                        rawMaterialLinks = rawMaterialLinks,
+                        syncInlineQc = true,
+                        qcLines = qcLines,
                         onSaved = { activeEditor = null }
                     )
                 },
                 onSubmitToDelivery = { dateKey, productName, batchCode, targetQty, producedQty, unit, unitPrice,
                                        shiftOrLine, supervisor, rawMaterialNotes, items,
-                                       customerName, dailyProdConsumptions, deliveryDraft ->
+                                       customerName, dailyProdConsumptions, deliveryDraft, rawMaterialLinks, qcLines ->
                     val existing = editor.existing
                     if (existing != null) {
                         viewModel.saveAndSubmitProductionFromEditor(
@@ -1487,6 +1546,9 @@ private fun DailyOpsMainFeature(
                             customerName = customerName,
                             dailyProdConsumptions = dailyProdConsumptions,
                             deliveryDraft = deliveryDraft,
+                            rawMaterialLinks = rawMaterialLinks,
+                            syncInlineQc = true,
+                            qcLines = qcLines,
                             onPreparedForDelivery = { updatedBatch ->
                                 activeEditor = ActiveEditor.SubmitToDelivery(updatedBatch)
                             },
@@ -1713,6 +1775,7 @@ private fun DailyOpsMainFeature(
                 savedItems = savedItems,
                 customerItemPresets = customerItemPresets,
                 allRegularPrices = allRegularPrices,
+                defaultDateKey = currentDateKey,
                 isSaving = isSaving,
                 saveError = saveError,
                 onDismiss = {
@@ -1725,7 +1788,8 @@ private fun DailyOpsMainFeature(
                              driverName, vehicleNote, courierName, courierBranch, courierSlipNo, companyChallanNo,
                              conditionEnabled, conditionAmount, conditionReceived, conditionReceivedDate,
                              deliveryAmount, codAmount, deliveryFee, courierChargePayer,
-                             paymentTerm, paidAmount, dueAmount, paymentMethod, collectedBy, notes ->
+                             paymentTerm, paidAmount, dueAmount, paymentMethod, collectedBy,
+                             chequeNumber, chequePersonName, notes ->
                     viewModel.submitProductionToDelivery(
                         batch = editor.batch,
                         dispatchDateKey = dispatchDateKey,
@@ -1757,6 +1821,8 @@ private fun DailyOpsMainFeature(
                         dueAmount = dueAmount,
                         paymentMethod = paymentMethod,
                         collectedBy = collectedBy,
+                        chequeNumber = chequeNumber,
+                        chequePersonName = chequePersonName,
                         notes = notes,
                         onSubmitted = { activeEditor = null }
                     )
@@ -1778,7 +1844,8 @@ private fun DailyOpsMainFeature(
                            courierBranch, courierSlipNo, companyChallanNo, conditionEnabled,
                            conditionAmount, conditionReceived, conditionReceivedDate,
                            deliveryAmount, paymentTerm, paidAmount, dueAmount,
-                           codAmount, deliveryFee, courierChargePayer, notes, status ->
+                           codAmount, deliveryFee, courierChargePayer, notes, status,
+                           paymentMethod, collectedBy, chequeNumber, chequePersonName ->
                     viewModel.updateExistingDelivery(
                         delivery = editor.existing,
                         dateKey = dateKey,
@@ -1806,6 +1873,10 @@ private fun DailyOpsMainFeature(
                         courierChargePayer = courierChargePayer,
                         notes = notes,
                         status = status,
+                        paymentMethod = paymentMethod,
+                        collectedBy = collectedBy,
+                        chequeNumber = chequeNumber,
+                        chequePersonName = chequePersonName,
                         onSaved = { activeEditor = null }
                     )
                 }
@@ -1850,13 +1921,14 @@ private fun DailyOpsMainFeature(
                 order = editor.order,
                 pendingConditionDeliveries = pendingCondDelivs,
                 collectorSuggestions = collectorSuggestions,
+                defaultDateKey = currentDateKey,
                 isSaving = isSaving,
                 saveError = saveError,
                 onDismiss = {
                     viewModel.clearSaveError()
                     activeEditor = null
                 },
-                onConfirmPayment = { amountPaidNow, paidDate, paymentMethod, collectedBy, referenceNote, markConditionDeliveryIds ->
+                onConfirmPayment = { amountPaidNow, paidDate, paymentMethod, collectedBy, referenceNote, markConditionDeliveryIds, chequeNumber, chequePersonName ->
                     viewModel.collectDuePayment(
                         order = editor.order,
                         amountPaidNow = amountPaidNow,
@@ -1865,6 +1937,8 @@ private fun DailyOpsMainFeature(
                         collectedBy = collectedBy,
                         referenceNote = referenceNote,
                         markConditionDeliveryIds = markConditionDeliveryIds,
+                        chequeNumber = chequeNumber,
+                        chequePersonName = chequePersonName,
                         onSaved = { activeEditor = null }
                     )
                 }
@@ -1875,13 +1949,14 @@ private fun DailyOpsMainFeature(
             CollectDeliveryPaymentSheet(
                 delivery = editor.delivery,
                 collectorSuggestions = collectorSuggestions,
+                defaultDateKey = currentDateKey,
                 isSaving = isSaving,
                 saveError = saveError,
                 onDismiss = {
                     viewModel.clearSaveError()
                     activeEditor = null
                 },
-                onConfirmPayment = { amountPaidNow, paidDate, paymentMethod, collectedBy, referenceNote, alsoSyncLinkedOrder ->
+                onConfirmPayment = { amountPaidNow, paidDate, paymentMethod, collectedBy, referenceNote, alsoSyncLinkedOrder, chequeNumber, chequePersonName ->
                     viewModel.collectDeliveryPayment(
                         delivery = editor.delivery,
                         amountPaidNow = amountPaidNow,
@@ -1890,6 +1965,8 @@ private fun DailyOpsMainFeature(
                         collectedBy = collectedBy,
                         referenceNote = referenceNote,
                         alsoSyncLinkedOrder = alsoSyncLinkedOrder,
+                        chequeNumber = chequeNumber,
+                        chequePersonName = chequePersonName,
                         onSaved = { activeEditor = null }
                     )
                 }
@@ -1951,7 +2028,7 @@ private fun DailyOpsMainFeature(
                     viewModel.clearSaveError()
                     activeEditor = null
                 },
-                onSave = { dateKey, category, title, amount, paymentMethod, notes ->
+                onSave = { dateKey, category, title, amount, paymentMethod, notes, chequeNumber, chequePersonName ->
                     viewModel.saveExpense(
                         existingExpense = editor.existing,
                         dateKey = dateKey,
@@ -1960,6 +2037,8 @@ private fun DailyOpsMainFeature(
                         amount = amount,
                         paymentMethod = paymentMethod,
                         notes = notes,
+                        chequeNumber = chequeNumber,
+                        chequePersonName = chequePersonName,
                         onSaved = { activeEditor = null }
                     )
                 },
@@ -2031,6 +2110,21 @@ private fun DailyOpsMainFeature(
                 }
             },
             onDismiss = { showNotificationsSheet = false }
+        )
+    }
+
+    if (showDec2026SyncSheet && successData != null) {
+        Dec2026RawMaterialSyncSheet(
+            overview = successData.dec2026SyncOverview,
+            rawMaterialBalances = successData.rawMaterialSummary.balances,
+            isSaving = isSaving,
+            onDismiss = { showDec2026SyncSheet = false },
+            onSyncNow = { recipes ->
+                viewModel.syncDecember2026ProductionsToRawMaterials(
+                    itemRecipes = recipes,
+                    onComplete = { showDec2026SyncSheet = false }
+                )
+            }
         )
     }
 }

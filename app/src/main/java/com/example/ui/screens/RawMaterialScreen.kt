@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -57,6 +58,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.DateKeyUtils
+import com.example.data.model.Dec2026SyncOverview
 import com.example.data.model.RawMaterialBalanceSummary
 import com.example.data.model.RawMaterialEntry
 import com.example.data.model.RawMaterialEntryType
@@ -82,8 +84,7 @@ import com.example.ui.theme.TextNebulaMuted
 private enum class RawMaterialFilter(val label: String) {
     ALL("All"),
     IN_ONLY("Material IN"),
-    OUT_ONLY("Material OUT"),
-    DUE_ONLY("Supplier Due")
+    OUT_ONLY("Material OUT")
 }
 
 @Composable
@@ -92,6 +93,8 @@ fun RawMaterialScreen(
     summary: RawMaterialLedgerSummary,
     searchQuery: String = "",
     showDateBadge: Boolean,
+    dec2026SyncOverview: Dec2026SyncOverview = Dec2026SyncOverview(),
+    onOpenDec2026Sync: () -> Unit = {},
     onAddIn: (prefillBalance: RawMaterialBalanceSummary?) -> Unit,
     onAddOut: (prefillBalance: RawMaterialBalanceSummary?) -> Unit,
     onEditEntry: (RawMaterialEntry) -> Unit,
@@ -107,9 +110,8 @@ fun RawMaterialScreen(
         if (q.isEmpty()) summary.balances
         else summary.balances.filter { bal ->
             bal.materialNameLower.contains(q) ||
-                bal.materialCategory.lowercase().contains(q) ||
                 bal.materialSize.lowercase().contains(q) ||
-                bal.lastSupplierName.lowercase().contains(q)
+                bal.unit.lowercase().contains(q)
         }
     }
 
@@ -119,13 +121,12 @@ fun RawMaterialScreen(
                 RawMaterialFilter.ALL -> true
                 RawMaterialFilter.IN_ONLY -> entry.isStockIn
                 RawMaterialFilter.OUT_ONLY -> entry.isStockOut
-                RawMaterialFilter.DUE_ONLY -> entry.isStockIn && entry.dueAmount > 0.01
             }
         }
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Row 1: Physical Stock IN / OUT / Total Balance
+        // Physical Stock IN / OUT / Total Balance
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -148,33 +149,6 @@ fun RawMaterialScreen(
                 label = "Period OUT",
                 value = "-${DateKeyUtils.formatQty(summary.periodOutQty)}",
                 accent = NeonRose,
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        // Row 2: Purchase Accounting (Bought / Paid / Due / Items)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            RawMaterialMetricPill(
-                label = "Bought (${summary.totalMaterialsCount})",
-                value = DateKeyUtils.formatCurrency(summary.allTimePurchaseCost),
-                accent = PrestigeGold,
-                modifier = Modifier.weight(1f)
-            )
-            RawMaterialMetricPill(
-                label = "Paid",
-                value = DateKeyUtils.formatCurrency(summary.allTimePaidAmount),
-                accent = NeonEmerald,
-                modifier = Modifier.weight(1f)
-            )
-            RawMaterialMetricPill(
-                label = "Supplier Due",
-                value = DateKeyUtils.formatCurrency(summary.allTimeSupplierDue),
-                accent = if (summary.allTimeSupplierDue > 0.01) NeonRose else NeonEmerald,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -251,7 +225,6 @@ fun RawMaterialScreen(
                     RawMaterialFilter.ALL -> entries.size
                     RawMaterialFilter.IN_ONLY -> entries.count { it.isStockIn }
                     RawMaterialFilter.OUT_ONLY -> entries.count { it.isStockOut }
-                    RawMaterialFilter.DUE_ONLY -> entries.count { it.isStockIn && it.dueAmount > 0.01 }
                 }
                 val isSelected = activeFilter == filter
                 FilterChip(
@@ -287,11 +260,26 @@ fun RawMaterialScreen(
                 )
             }
         } else {
+            val showDec2026Banner = remember(dec2026SyncOverview, showDateBadge) {
+                dec2026SyncOverview.hasAnyDec26Activity && (
+                    dec2026SyncOverview.pendingSyncBatchesCount > 0 ||
+                        dec2026SyncOverview.missingRecipeBatchesCount > 0 ||
+                        showDateBadge
+                    )
+            }
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 104.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (showDec2026Banner) {
+                    item(key = "dec2026_raw_material_sync_banner") {
+                        Dec2026RawMaterialSyncBanner(
+                            overview = dec2026SyncOverview,
+                            onOpenSync = onOpenDec2026Sync
+                        )
+                    }
+                }
                 if (summary.warningBalances.isNotEmpty()) {
                     item(key = "raw_material_stock_warning_banner") {
                         RawMaterialStockWarningBanner(
@@ -466,42 +454,25 @@ private fun RawMaterialBalancesCard(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = buildString {
-                                                append(bal.materialName)
-                                                if (bal.materialSize.isNotBlank()) append(" (${bal.materialSize})")
-                                            },
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = TextIcePrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
-                                        val isUncountable = bal.materialNature == RawMaterialNature.UNCOUNTABLE
-                                        StatusBadge(
-                                            label = if (isUncountable) "Uncountable • Prod" else "Countable • QC",
-                                            bgColor = (if (isUncountable) NeonCyan else CyberPurple).copy(alpha = 0.18f),
-                                            fgColor = if (isUncountable) NeonCyan else CyberPurple
-                                        )
-                                    }
-                                    val subMeta = listOfNotNull(
-                                        bal.materialCategory.takeIf { it.isNotBlank() },
-                                        bal.lastSupplierName.takeIf { it.isNotBlank() }?.let { "Sup: $it" }
+                                    Text(
+                                        text = bal.materialName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = TextIcePrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val sizeAndUnit = listOfNotNull(
+                                        bal.materialSize.takeIf { it.isNotBlank() }?.let { "Size: $it" },
+                                        "Unit: ${bal.unit}"
                                     ).joinToString(" • ")
-                                    if (subMeta.isNotBlank()) {
-                                        Text(
-                                            text = subMeta,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = TextNebulaMuted,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
+                                    Text(
+                                        text = sizeAndUnit,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextNebulaMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                                 Column(horizontalAlignment = Alignment.End) {
                                     Text(
@@ -519,16 +490,9 @@ private fun RawMaterialBalancesCard(
                                         )
                                     } else if (bal.isLowStock) {
                                         StatusBadge(
-                                            label = "LOW (Alert <= ${DateKeyUtils.formatQty(bal.effectiveThreshold)})",
+                                            label = "LOW STOCK",
                                             bgColor = PrestigeGold.copy(alpha = 0.2f),
                                             fgColor = PrestigeGold
-                                        )
-                                    } else if (bal.estimatedStockValue > 0.0) {
-                                        Text(
-                                            text = "Val ${DateKeyUtils.formatCurrency(bal.estimatedStockValue)}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontFamily = JetBrainsMonoFamily,
-                                            color = PrestigeGold
                                         )
                                     }
                                 }
@@ -544,14 +508,6 @@ private fun RawMaterialBalancesCard(
                                     fontFamily = JetBrainsMonoFamily,
                                     color = NeonCyan
                                 )
-                                if (bal.supplierDueAmount > 0.01) {
-                                    Text(
-                                        text = "Due ${DateKeyUtils.formatCurrency(bal.supplierDueAmount)}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = JetBrainsMonoFamily,
-                                        color = NeonRose
-                                    )
-                                }
                             }
 
                             Row(
@@ -649,13 +605,6 @@ private fun RawMaterialEntryCard(
                                 fgColor = srcColor
                             )
                         }
-                        if (entry.materialCategory.isNotBlank()) {
-                            StatusBadge(
-                                label = entry.materialCategory,
-                                bgColor = CyberPurple.copy(alpha = 0.18f),
-                                fgColor = NeonCyan
-                            )
-                        }
                         if (showDateBadge) {
                             Text(
                                 text = entry.dateKey,
@@ -665,36 +614,24 @@ private fun RawMaterialEntryCard(
                         }
                     }
                     Text(
-                        text = buildString {
-                            append(entry.materialName)
-                            if (entry.materialSize.isNotBlank()) append(" (${entry.materialSize})")
-                        },
+                        text = entry.materialName,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = TextIcePrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val meta = if (entry.isStockIn) {
-                        listOfNotNull(
-                            entry.supplierName.takeIf { it.isNotBlank() }?.let { "Supplier: $it" },
-                            entry.referenceNo.takeIf { it.isNotBlank() }?.let { "Bill/Ref: $it" }
-                        ).joinToString(" • ")
-                    } else {
-                        listOfNotNull(
-                            entry.usedFor.takeIf { it.isNotBlank() }?.let { "Used for: $it" },
-                            entry.referenceNo.takeIf { it.isNotBlank() }?.let { "Issue Ref: $it" }
-                        ).joinToString(" • ")
-                    }
-                    if (meta.isNotBlank()) {
-                        Text(
-                            text = meta,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextNebulaMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    val meta = listOfNotNull(
+                        entry.materialSize.takeIf { it.isNotBlank() }?.let { "Size: $it" },
+                        "Unit: ${entry.unit}"
+                    ).joinToString(" • ")
+                    Text(
+                        text = meta,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextNebulaMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
 
                 Column(horizontalAlignment = Alignment.End) {
@@ -705,48 +642,7 @@ private fun RawMaterialEntryCard(
                         fontWeight = FontWeight.Bold,
                         color = accent
                     )
-                    if (entry.effectiveTotalCost > 0.0) {
-                        Text(
-                            text = DateKeyUtils.formatCurrency(entry.effectiveTotalCost),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontFamily = JetBrainsMonoFamily,
-                            fontWeight = FontWeight.Bold,
-                            color = PrestigeGold
-                        )
-                    }
                 }
-            }
-
-            if (entry.isStockIn && (entry.paidAmount > 0.0 || entry.dueAmount > 0.01)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(
-                        text = "Paid: ${DateKeyUtils.formatCurrency(entry.paidAmount)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = JetBrainsMonoFamily,
-                        color = NeonEmerald
-                    )
-                    if (entry.dueAmount > 0.01) {
-                        Text(
-                            text = "Due: ${DateKeyUtils.formatCurrency(entry.dueAmount)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = JetBrainsMonoFamily,
-                            color = NeonRose
-                        )
-                    }
-                }
-            }
-
-            if (entry.notes.isNotBlank()) {
-                Text(
-                    text = entry.notes,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextNebulaMuted,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
 
             HorizontalDivider(color = GlassNavyElevated.copy(alpha = 0.7f))
@@ -936,3 +832,61 @@ private fun RawMaterialMetricPill(
         }
     }
 }
+
+@Composable
+private fun Dec2026RawMaterialSyncBanner(
+    overview: Dec2026SyncOverview,
+    onOpenSync: () -> Unit
+) {
+    val accent = when {
+        overview.missingRecipeBatchesCount > 0 -> PrestigeGold
+        overview.pendingSyncBatchesCount > 0 -> NeonCyan
+        else -> NeonEmerald
+    }
+    GlassNeonCard(
+        borderStart = accent.copy(alpha = 0.65f),
+        borderEnd = accent.copy(alpha = 0.35f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("raw_mat_dec26_sync_banner")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Dec 2026 Production ↔ Raw Material",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = accent
+                )
+                Text(
+                    text = "Synced ${overview.syncedBatchesCount}/${overview.producedBatchesCount} • Pending ${overview.pendingSyncBatchesCount} • Needs Recipe ${overview.missingRecipeBatchesCount}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = JetBrainsMonoFamily,
+                    color = TextIcePrimary
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            OutlinedButton(
+                onClick = onOpenSync,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = accent),
+                border = BorderStroke(1.dp, accent.copy(alpha = 0.65f)),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("open_dec26_sync_from_raw_btn")
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Sync,
+                    contentDescription = "Open Dec 2026 Production Raw Material Balance",
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Balance Dec 26")
+            }
+        }
+    }
+}
+

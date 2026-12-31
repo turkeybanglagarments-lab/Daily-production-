@@ -18,6 +18,8 @@ import com.example.data.model.DailyProductionConsumption
 import com.example.data.model.DailyProductionLog
 import com.example.data.model.DailyProductionPoolCalculator
 import com.example.data.model.DateKeyUtils
+import com.example.data.model.Dec2026MaterialDeduction
+import com.example.data.model.Dec2026ProductionRawMaterialSync
 import com.example.data.model.ExpenseCategory
 import com.example.data.model.DeliveryLineItem
 import com.example.data.model.DeliveryMedia
@@ -29,10 +31,14 @@ import com.example.data.model.ExcessProductionEntry
 import com.example.data.model.ItemCatalogUtils
 import com.example.data.model.OrderLineItem
 import com.example.data.model.OrderStatus
+import com.example.data.model.PaymentChannels
 import com.example.data.model.PaymentEntry
 import com.example.data.model.PaymentStatus
+import com.example.data.model.MultiCustomerProductionGroupInput
 import com.example.data.model.ProductionBatch
 import com.example.data.model.ProductionLineItem
+import com.example.data.model.ProductionQcLineInput
+import com.example.data.model.ProductionQcSyncHelper
 import com.example.data.model.ProductionRunEntry
 import com.example.data.model.ProductionStatus
 import com.example.data.model.ProfitSettings
@@ -55,6 +61,7 @@ import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentReference
+import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -525,6 +532,8 @@ class DailyOpsRepository(
         amount: Double,
         paymentMethod: String,
         notes: String,
+        chequeNumber: String = "",
+        chequePersonName: String = "",
         onDelayedFailure: ((Throwable) -> Unit)? = null
     ): Result<Boolean> {
         var docPath = "users/$userId/expenses"
@@ -538,6 +547,9 @@ class DailyOpsRepository(
                 "Expense amount must be greater than 0."
             }
             val cleanMethod = paymentMethod.trim().ifBlank { "Cash" }.take(40)
+            val isCheque = PaymentChannels.isChequeMethod(cleanMethod)
+            val cleanChequeNumber = if (isCheque) chequeNumber.trim().take(60) else ""
+            val cleanChequePerson = if (isCheque) chequePersonName.trim().take(80) else ""
             val cleanNotes = notes.trim().take(300)
 
             val col = db.collection("users").document(uid).collection("expenses")
@@ -552,6 +564,8 @@ class DailyOpsRepository(
                         "title" to cleanTitle,
                         "amount" to amount,
                         "paymentMethod" to cleanMethod,
+                        "chequeNumber" to cleanChequeNumber,
+                        "chequePersonName" to cleanChequePerson,
                         "notes" to cleanNotes,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -567,6 +581,8 @@ class DailyOpsRepository(
                         "title" to cleanTitle,
                         "amount" to amount,
                         "paymentMethod" to cleanMethod,
+                        "chequeNumber" to cleanChequeNumber,
+                        "chequePersonName" to cleanChequePerson,
                         "notes" to cleanNotes,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -741,8 +757,13 @@ class DailyOpsRepository(
         val unit: String,
         val unitPrice: Double,
         val defaultCostPrice: Double = 0.0,
-        val defaultProfitPercent: Double = 0.0
+        val defaultProfitPercent: Double = 0.0,
+        val rawMaterialLinks: List<RawMaterialLinkSpec>? = null
     )
+
+    private fun rawMaterialLinksToMaps(links: List<RawMaterialLinkSpec>): List<Map<String, Any>> =
+        Dec2026ProductionRawMaterialSync.sanitizeLinks(links)
+            .map { it.toFirestoreMap(computedDeductedQty = 0.0, entryId = "") }
 
     private suspend fun upsertSavedItemsInBatch(
         uid: String,
@@ -761,8 +782,16 @@ class DailyOpsRepository(
                 val cleanCost = entry.defaultCostPrice.takeIf { it.isFinite() }?.coerceIn(0.0, 10_000_000.0) ?: 0.0
                 val cleanProfitPct = entry.defaultProfitPercent.takeIf { it.isFinite() }?.coerceIn(0.0, 100.0) ?: 0.0
                 val docId = ItemCatalogUtils.catalogDocId(cleanName)
-                val prevCost = deduped[docId]?.defaultCostPrice ?: 0.0
-                val prevProfitPct = deduped[docId]?.defaultProfitPercent ?: 0.0
+                val prev = deduped[docId]
+                val prevCost = prev?.defaultCostPrice ?: 0.0
+                val prevProfitPct = prev?.defaultProfitPercent ?: 0.0
+                val resolvedLinks = when {
+                    entry.rawMaterialLinks != null && entry.rawMaterialLinks.isNotEmpty() ->
+                        Dec2026ProductionRawMaterialSync.sanitizeLinks(entry.rawMaterialLinks)
+                    entry.rawMaterialLinks != null && entry.rawMaterialLinks.isEmpty() && prev?.rawMaterialLinks == null ->
+                        emptyList()
+                    else -> prev?.rawMaterialLinks ?: entry.rawMaterialLinks
+                }
                 deduped[docId] = CatalogItemDraft(
                     name = cleanName,
                     defaultSize = cleanSize,
@@ -770,7 +799,8 @@ class DailyOpsRepository(
                     unit = cleanUnit,
                     unitPrice = cleanPrice,
                     defaultCostPrice = if (cleanCost > 0.0) cleanCost else prevCost,
-                    defaultProfitPercent = if (cleanProfitPct > 0.0) cleanProfitPct else prevProfitPct
+                    defaultProfitPercent = if (cleanProfitPct > 0.0) cleanProfitPct else prevProfitPct,
+                    rawMaterialLinks = resolvedLinks
                 )
             }
         }
@@ -798,24 +828,28 @@ class DailyOpsRepository(
                 if (itemDraft.defaultProfitPercent > 0.0) {
                     updateFields["defaultProfitPercent"] = itemDraft.defaultProfitPercent
                 }
+                if (itemDraft.rawMaterialLinks != null && itemDraft.rawMaterialLinks.isNotEmpty()) {
+                    updateFields["rawMaterialLinks"] = rawMaterialLinksToMaps(itemDraft.rawMaterialLinks)
+                }
                 batch.update(itemRef, updateFields)
             } else {
-                batch.set(
-                    itemRef,
-                    mapOf(
-                        "userId" to uid,
-                        "name" to itemDraft.name,
-                        "nameLower" to itemDraft.name.lowercase(),
-                        "defaultSize" to itemDraft.defaultSize,
-                        "defaultBrandType" to itemDraft.defaultBrandType,
-                        "unit" to itemDraft.unit,
-                        "unitPrice" to itemDraft.unitPrice,
-                        "defaultCostPrice" to itemDraft.defaultCostPrice,
-                        "defaultProfitPercent" to itemDraft.defaultProfitPercent,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
+                val createFields = mutableMapOf<String, Any>(
+                    "userId" to uid,
+                    "name" to itemDraft.name,
+                    "nameLower" to itemDraft.name.lowercase(),
+                    "defaultSize" to itemDraft.defaultSize,
+                    "defaultBrandType" to itemDraft.defaultBrandType,
+                    "unit" to itemDraft.unit,
+                    "unitPrice" to itemDraft.unitPrice,
+                    "defaultCostPrice" to itemDraft.defaultCostPrice,
+                    "defaultProfitPercent" to itemDraft.defaultProfitPercent,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
                 )
+                if (!itemDraft.rawMaterialLinks.isNullOrEmpty()) {
+                    createFields["rawMaterialLinks"] = rawMaterialLinksToMaps(itemDraft.rawMaterialLinks)
+                }
+                batch.set(itemRef, createFields)
             }
         }
     }
@@ -1256,6 +1290,8 @@ class DailyOpsRepository(
         paymentStatus: PaymentStatus,
         paymentMethod: String = "Cash",
         collectedBy: String = "",
+        chequeNumber: String = "",
+        chequePersonName: String = "",
         saveCustomerToDirectory: Boolean,
         onDelayedFailure: ((Throwable) -> Unit)? = null
     ): Result<Boolean> {
@@ -1278,6 +1314,9 @@ class DailyOpsRepository(
             val cleanNotes = notes.trim().take(300)
             val cleanPaymentMethod = paymentMethod.trim().ifBlank { "Cash" }.take(60)
             val cleanCollector = collectedBy.trim().take(80)
+            val isChequeOrder = paymentStatus != PaymentStatus.UNPAID && PaymentChannels.isChequeMethod(cleanPaymentMethod)
+            val cleanChequeNumber = if (isChequeOrder) chequeNumber.trim().take(60) else ""
+            val cleanChequePerson = if (isChequeOrder) chequePersonName.trim().take(80) else ""
 
             require(cleanCustomer.isNotEmpty()) { "Customer name is required." }
             require(items.isNotEmpty() && items.size <= 50) { "Order must contain 1 to 50 items." }
@@ -1305,7 +1344,8 @@ class DailyOpsRepository(
                     lineTotal = computedLineTotal,
                     costPrice = line.costPrice.coerceIn(0.0, 10_000_000.0),
                     profitPercent = effectiveLinePct,
-                    gift = line.gift
+                    gift = line.gift,
+                    rawMaterialLinks = Dec2026ProductionRawMaterialSync.sanitizeLinks(line.rawMaterialLinks)
                 )
             }
 
@@ -1338,18 +1378,21 @@ class DailyOpsRepository(
             val dueAmount = (totalAmount - resolvedPaid).coerceAtLeast(0.0)
 
             val itemMapList = sanitizedItems.map { line ->
-                mapOf(
-                    "itemName" to line.itemName,
-                    "itemSize" to line.itemSize,
-                    "brandType" to line.brandType,
-                    "quantity" to line.quantity,
-                    "unit" to line.unit,
-                    "unitPrice" to line.unitPrice,
-                    "costPrice" to line.costPrice,
-                    "profitPercent" to line.profitPercent,
-                    "lineTotal" to line.lineTotal,
-                    "gift" to line.gift
-                )
+                buildMap<String, Any> {
+                    put("itemName", line.itemName)
+                    put("itemSize", line.itemSize)
+                    put("brandType", line.brandType)
+                    put("quantity", line.quantity)
+                    put("unit", line.unit)
+                    put("unitPrice", line.unitPrice)
+                    put("costPrice", line.costPrice)
+                    put("profitPercent", line.profitPercent)
+                    put("lineTotal", line.lineTotal)
+                    put("gift", line.gift)
+                    if (line.rawMaterialLinks.isNotEmpty()) {
+                        put("rawMaterialLinks", rawMaterialLinksToMaps(line.rawMaterialLinks))
+                    }
+                }
             }
 
             val userDoc = db.collection("users").document(uid)
@@ -1379,13 +1422,21 @@ class DailyOpsRepository(
                 val orderRef = ordersCol.document()
                 docPath = orderRef.path
                 val initialHistoryMapList = if (resolvedPaid > 0.0) {
+                    val baseOrderRef = if (paymentStatus == PaymentStatus.PAID) "Full payment on order" else "Advance payment"
+                    val formattedRef = if (isChequeOrder) {
+                        PaymentChannels.formatChequeReference(cleanChequeNumber, baseOrderRef)
+                    } else {
+                        baseOrderRef
+                    }
                     listOf(
                         mapOf(
                             "amount" to resolvedPaid,
                             "paidDate" to normalizedDateKey,
                             "paymentMethod" to cleanPaymentMethod,
                             "collectedBy" to cleanCollector,
-                            "referenceNote" to if (paymentStatus == PaymentStatus.PAID) "Full payment on order" else "Advance payment"
+                            "referenceNote" to formattedRef,
+                            "chequeNumber" to cleanChequeNumber,
+                            "chequePersonName" to cleanChequePerson
                         )
                     )
                 } else {
@@ -1421,6 +1472,8 @@ class DailyOpsRepository(
                     "lastPaidDate" to if (resolvedPaid > 0.0) normalizedDateKey else "",
                     "lastPaymentMethod" to if (resolvedPaid > 0.0) cleanPaymentMethod else "",
                     "lastCollectedBy" to if (resolvedPaid > 0.0) cleanCollector else "",
+                    "lastChequeNumber" to if (resolvedPaid > 0.0) cleanChequeNumber else "",
+                    "lastChequePersonName" to if (resolvedPaid > 0.0) cleanChequePerson else "",
                     "paymentHistory" to initialHistoryMapList,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
@@ -1430,17 +1483,20 @@ class DailyOpsRepository(
                 // Automatically create linked Production entry from new Customer Order (preserving item unit prices, size & gift flag)
                 val prodRef = userDoc.collection("productions").document()
                 val prodItemsMap = sanitizedItems.map { line ->
-                    mapOf(
-                        "itemName" to line.itemName,
-                        "itemSize" to line.itemSize,
-                        "brandType" to line.brandType,
-                        "targetQty" to line.quantity,
-                        "producedQty" to 0.0,
-                        "deliveredQty" to 0.0,
-                        "unit" to line.unit,
-                        "unitPrice" to line.unitPrice,
-                        "gift" to line.gift
-                    )
+                    buildMap<String, Any> {
+                        put("itemName", line.itemName)
+                        put("itemSize", line.itemSize)
+                        put("brandType", line.brandType)
+                        put("targetQty", line.quantity)
+                        put("producedQty", 0.0)
+                        put("deliveredQty", 0.0)
+                        put("unit", line.unit)
+                        put("unitPrice", line.unitPrice)
+                        put("gift", line.gift)
+                        if (line.rawMaterialLinks.isNotEmpty()) {
+                            put("rawMaterialLinks", rawMaterialLinksToMaps(line.rawMaterialLinks))
+                        }
+                    }
                 }
                 val prodBatchCode = "ORD-${orderRef.id.takeLast(4).uppercase()}"
                 val prodPrimaryUnitPrice = sanitizedItems.firstOrNull { !it.gift }?.unitPrice ?: primaryItem.unitPrice
@@ -1490,7 +1546,8 @@ class DailyOpsRepository(
                             it.unit,
                             it.unitPrice,
                             it.costPrice,
-                            it.profitPercent
+                            it.profitPercent,
+                            it.rawMaterialLinks.takeIf { links -> links.isNotEmpty() }
                         )
                     }
                 )
@@ -1514,7 +1571,7 @@ class DailyOpsRepository(
                 val latestSnapshot = getDocumentSafe(docRef)
                 val latestOrder = latestSnapshot?.toObject(CustomerOrder::class.java)
                 val prevPaid = latestOrder?.effectivePaidAmount ?: 0.0
-                val todayKey = DateKeyUtils.todayKey()
+                val resolvedEditPaidDate = normalizedDateKey
 
                 val resolvedCollectorForDelta = cleanCollector.ifBlank {
                     latestOrder?.lastCollectedBy?.trim()?.take(80).orEmpty()
@@ -1523,6 +1580,9 @@ class DailyOpsRepository(
                 val resolvedMethodForDelta = paymentMethod.trim().takeIf { it.isNotBlank() }
                     ?: latestOrder?.lastPaymentMethod?.ifBlank { "Cash" }
                     ?: "Cash"
+                val isDeltaCheque = PaymentChannels.isChequeMethod(resolvedMethodForDelta)
+                val resolvedChequeNumberForDelta = if (isDeltaCheque) cleanChequeNumber else ""
+                val resolvedChequePersonForDelta = if (isDeltaCheque) cleanChequePerson else ""
 
                 val updatedHistoryMaps: List<Map<String, Any>>? = when {
                     resolvedPaid <= 0.0 -> emptyList()
@@ -1536,28 +1596,28 @@ class DailyOpsRepository(
                                     paidDate = DateKeyUtils.normalizeDateKey(latestOrder?.dateKey ?: normalizedDateKey) ?: normalizedDateKey,
                                     paymentMethod = latestOrder?.lastPaymentMethod?.ifBlank { resolvedMethodForDelta } ?: resolvedMethodForDelta,
                                     collectedBy = latestOrder?.lastCollectedBy?.trim()?.take(80).orEmpty(),
-                                    referenceNote = "Prior paid balance"
+                                    referenceNote = "Prior paid balance",
+                                    chequeNumber = latestOrder?.lastChequeNumber?.trim()?.take(60).orEmpty(),
+                                    chequePersonName = latestOrder?.lastChequePersonName?.trim()?.take(80).orEmpty()
                                 )
                             )
                         }
                         list.add(
                             PaymentEntry(
                                 amount = delta,
-                                paidDate = todayKey,
+                                paidDate = resolvedEditPaidDate,
                                 paymentMethod = resolvedMethodForDelta,
                                 collectedBy = resolvedCollectorForDelta,
-                                referenceNote = "Updated via order edit"
+                                referenceNote = if (isDeltaCheque) {
+                                    PaymentChannels.formatChequeReference(resolvedChequeNumberForDelta, "Updated via order edit")
+                                } else {
+                                    "Updated via order edit"
+                                },
+                                chequeNumber = resolvedChequeNumberForDelta,
+                                chequePersonName = resolvedChequePersonForDelta
                             )
                         )
-                        list.takeLast(50).map { entry ->
-                            mapOf(
-                                "amount" to entry.amount.coerceIn(0.01, 100_000_000.0),
-                                "paidDate" to (DateKeyUtils.normalizeDateKey(entry.paidDate) ?: todayKey),
-                                "paymentMethod" to entry.paymentMethod.trim().ifBlank { resolvedMethodForDelta }.take(60),
-                                "collectedBy" to entry.collectedBy.trim().take(80),
-                                "referenceNote" to entry.referenceNote.trim().take(150)
-                            )
-                        }
+                        paymentHistoryToMaps(list, resolvedEditPaidDate, resolvedMethodForDelta)
                     }
                     else -> null
                 }
@@ -1594,18 +1654,69 @@ class DailyOpsRepository(
                     orderUpdateFields["lastPaidDate"] = ""
                     orderUpdateFields["lastPaymentMethod"] = ""
                     orderUpdateFields["lastCollectedBy"] = ""
+                    orderUpdateFields["lastChequeNumber"] = ""
+                    orderUpdateFields["lastChequePersonName"] = ""
                     orderUpdateFields["paymentHistory"] = emptyList<Map<String, Any>>()
                 } else if (updatedHistoryMaps != null) {
-                    orderUpdateFields["lastPaidDate"] = todayKey
+                    orderUpdateFields["lastPaidDate"] = resolvedEditPaidDate
                     orderUpdateFields["lastPaymentMethod"] = resolvedMethodForDelta
                     orderUpdateFields["lastCollectedBy"] = resolvedCollectorForDelta
+                    orderUpdateFields["lastChequeNumber"] = resolvedChequeNumberForDelta
+                    orderUpdateFields["lastChequePersonName"] = resolvedChequePersonForDelta
                     orderUpdateFields["paymentHistory"] = updatedHistoryMaps
                 } else {
+                    var paymentMetaChanged = false
                     if (cleanCollector.isNotBlank() && cleanCollector != latestOrder?.lastCollectedBy) {
                         orderUpdateFields["lastCollectedBy"] = cleanCollector
+                        paymentMetaChanged = true
                     }
                     if (paymentMethod.trim().isNotBlank() && cleanPaymentMethod != latestOrder?.lastPaymentMethod) {
                         orderUpdateFields["lastPaymentMethod"] = cleanPaymentMethod
+                        paymentMetaChanged = true
+                    }
+                    if (resolvedChequeNumberForDelta != latestOrder?.lastChequeNumber.orEmpty()) {
+                        orderUpdateFields["lastChequeNumber"] = resolvedChequeNumberForDelta
+                        paymentMetaChanged = true
+                    }
+                    if (resolvedChequePersonForDelta != latestOrder?.lastChequePersonName.orEmpty()) {
+                        orderUpdateFields["lastChequePersonName"] = resolvedChequePersonForDelta
+                        paymentMetaChanged = true
+                    }
+                    val prevOrderDate = DateKeyUtils.normalizeDateKey(latestOrder?.dateKey.orEmpty()) ?: latestOrder?.dateKey.orEmpty()
+                    val orderDateChanged = latestOrder != null && normalizedDateKey != prevOrderDate
+                    val prevLastPaidNorm = DateKeyUtils.normalizeDateKey(latestOrder?.lastPaidDate.orEmpty()) ?: latestOrder?.lastPaidDate.orEmpty()
+                    val canSyncInitialPaidDate = orderDateChanged &&
+                        latestOrder != null &&
+                        (prevLastPaidNorm.isBlank() || prevLastPaidNorm == prevOrderDate) &&
+                        (latestOrder.paymentHistory.isEmpty() ||
+                            (latestOrder.paymentHistory.size == 1 &&
+                                ((DateKeyUtils.normalizeDateKey(latestOrder.paymentHistory[0].paidDate)
+                                    ?: latestOrder.paymentHistory[0].paidDate) == prevOrderDate ||
+                                    latestOrder.paymentHistory[0].paidDate.isBlank())))
+                    if (canSyncInitialPaidDate) {
+                        orderUpdateFields["lastPaidDate"] = normalizedDateKey
+                    }
+                    if ((paymentMetaChanged || canSyncInitialPaidDate) && latestOrder != null && latestOrder.paymentHistory.isNotEmpty()) {
+                        val updatedExistingHist = latestOrder.paymentHistory.toMutableList()
+                        val lastIdx = updatedExistingHist.lastIndex
+                        val lastEntry = updatedExistingHist[lastIdx]
+                        updatedExistingHist[lastIdx] = lastEntry.copy(
+                            paidDate = if (canSyncInitialPaidDate && lastIdx == 0) normalizedDateKey else lastEntry.paidDate,
+                            paymentMethod = if (paymentMetaChanged) resolvedMethodForDelta else lastEntry.paymentMethod,
+                            collectedBy = if (paymentMetaChanged) resolvedCollectorForDelta else lastEntry.collectedBy,
+                            chequeNumber = if (paymentMetaChanged) resolvedChequeNumberForDelta else lastEntry.chequeNumber,
+                            chequePersonName = if (paymentMetaChanged) resolvedChequePersonForDelta else lastEntry.chequePersonName,
+                            referenceNote = if (paymentMetaChanged && isDeltaCheque) {
+                                PaymentChannels.formatChequeReference(resolvedChequeNumberForDelta, lastEntry.referenceNote)
+                            } else {
+                                lastEntry.referenceNote
+                            }
+                        )
+                        orderUpdateFields["paymentHistory"] = paymentHistoryToMaps(
+                            updatedExistingHist,
+                            normalizedDateKey,
+                            resolvedMethodForDelta
+                        )
                     }
                 }
 
@@ -1616,29 +1727,53 @@ class DailyOpsRepository(
                 val linkedProdsSnap = getQuerySafe(
                     userDoc.collection("productions").whereEqualTo("orderId", existingOrderId)
                 )
+                val updatedOrderModel = CustomerOrder(
+                    id = existingOrderId,
+                    userId = uid,
+                    dateKey = normalizedDateKey,
+                    customerId = customerId.trim().take(128),
+                    customerName = cleanCustomer,
+                    customerPhone = cleanPhone,
+                    itemName = summaryTitle,
+                    items = sanitizedItems,
+                    quantity = totalQty,
+                    unit = primaryItem.unit,
+                    unitPrice = primaryItem.unitPrice,
+                    subtotalAmount = cleanSubtotal,
+                    vatPercent = vatPercent,
+                    vatAmount = vatAmount,
+                    taxPercent = taxPercent,
+                    taxAmount = taxAmount,
+                    totalAmount = totalAmount,
+                    totalCostAmount = cleanTotalCost,
+                    profitPercent = profitPercent,
+                    paidAmount = resolvedPaid,
+                    deliveryAddress = cleanAddress,
+                    estimatedDeliveryDate = normalizedEstDeliveryDate,
+                    urgentDelivery = urgentDelivery,
+                    deliveryWithinDays = cleanWithinDays,
+                    notes = cleanNotes,
+                    status = status.name,
+                    paymentStatus = paymentStatus.name
+                )
+                val needsDec26SyncForEdit = linkedProdsSnap?.documents.orEmpty().any { prodDoc ->
+                    val b = prodDoc.toObject(ProductionBatch::class.java)
+                    Dec2026ProductionRawMaterialSync.isDecember2026DateKey(normalizedDateKey) ||
+                        (b != null && b.linkedRawMaterialIds.isNotEmpty())
+                }
+                val dec26EditCtx = if (needsDec26SyncForEdit) {
+                    loadDec2026SyncContext(userDoc, itemOverrides = sanitizedItems.associate {
+                        ItemCatalogUtils.normalizeItemName(it.itemName).lowercase() to it.rawMaterialLinks
+                    }.filterValues { it.isNotEmpty() })
+                } else null
                 linkedProdsSnap?.documents?.forEach { prodDoc ->
                     val existingBatch = prodDoc.toObject(ProductionBatch::class.java)
                     val existingProdByName = existingBatch?.items?.associateBy {
                         it.itemName.trim().lowercase()
                     }.orEmpty()
-                    val syncedProdItems = sanitizedItems.map { line ->
-                        val prevItem = existingProdByName[line.itemName.trim().lowercase()]
-                        val prevProduced = prevItem?.producedQty ?: 0.0
-                        val prevDelivered = prevItem?.deliveredQty ?: 0.0
-                        mapOf(
-                            "itemName" to line.itemName,
-                            "itemSize" to line.itemSize,
-                            "brandType" to line.brandType,
-                            "targetQty" to line.quantity,
-                            "producedQty" to prevProduced.coerceAtLeast(0.0),
-                            "deliveredQty" to prevDelivered.coerceAtLeast(0.0),
-                            "unit" to line.unit,
-                            "unitPrice" to line.unitPrice,
-                            "gift" to line.gift
-                        )
-                    }
                     val syncedProdLineItems = sanitizedItems.map { line ->
                         val prevItem = existingProdByName[line.itemName.trim().lowercase()]
+                        val resolvedLineLinks = line.rawMaterialLinks.ifEmpty { prevItem?.rawMaterialLinks.orEmpty() }
                         ProductionLineItem(
                             itemName = line.itemName,
                             itemSize = line.itemSize,
@@ -1648,32 +1783,55 @@ class DailyOpsRepository(
                             deliveredQty = (prevItem?.deliveredQty ?: 0.0).coerceAtLeast(0.0),
                             unit = line.unit,
                             unitPrice = line.unitPrice,
-                            gift = line.gift
+                            gift = line.gift,
+                            rawMaterialLinks = resolvedLineLinks
                         )
                     }
+                    val syncedProdItems = productionLineItemsToMaps(syncedProdLineItems)
                     val prodPrimaryUnitPrice = sanitizedItems.firstOrNull { !it.gift }?.unitPrice ?: primaryItem.unitPrice
-                    writeBatch.update(
-                        prodDoc.reference,
-                        mapOf(
-                            "dateKey" to normalizedDateKey,
-                            "customerName" to cleanCustomer,
-                            "customerPhone" to cleanPhone,
-                            "deliveryAddress" to cleanAddress,
-                            "estimatedDeliveryDate" to normalizedEstDeliveryDate,
-                            "urgentDelivery" to urgentDelivery,
-                            "deliveryWithinDays" to cleanWithinDays,
-                            "codAmount" to dueAmount,
-                            "unitPrice" to prodPrimaryUnitPrice,
-                            "orderTotalAmount" to totalAmount,
-                            "orderPaidAmount" to resolvedPaid,
-                            "productName" to summaryTitle,
-                            "items" to syncedProdItems,
-                            "targetQty" to totalQty,
-                            "unit" to primaryItem.unit,
-                            "rawMaterialNotes" to cleanNotes,
-                            "updatedAt" to FieldValue.serverTimestamp()
+                    val dec26LinkedIds = if (existingBatch != null && dec26EditCtx != null) {
+                        val updatedBatchForSync = existingBatch.copy(
+                            id = prodDoc.id,
+                            dateKey = normalizedDateKey,
+                            orderId = existingOrderId,
+                            customerName = cleanCustomer,
+                            productName = summaryTitle,
+                            items = syncedProdLineItems,
+                            targetQty = totalQty,
+                            unit = primaryItem.unit
                         )
+                        syncDec2026BatchRawMaterialsInBatch(
+                            uid = uid,
+                            userDoc = userDoc,
+                            writeBatch = writeBatch,
+                            batch = updatedBatchForSync,
+                            linkedOrder = updatedOrderModel,
+                            context = dec26EditCtx
+                        )
+                    } else {
+                        existingBatch?.linkedRawMaterialIds.orEmpty()
+                    }
+                    val prodUpdateFields = mutableMapOf<String, Any>(
+                        "dateKey" to normalizedDateKey,
+                        "customerName" to cleanCustomer,
+                        "customerPhone" to cleanPhone,
+                        "deliveryAddress" to cleanAddress,
+                        "estimatedDeliveryDate" to normalizedEstDeliveryDate,
+                        "urgentDelivery" to urgentDelivery,
+                        "deliveryWithinDays" to cleanWithinDays,
+                        "codAmount" to dueAmount,
+                        "unitPrice" to prodPrimaryUnitPrice,
+                        "orderTotalAmount" to totalAmount,
+                        "orderPaidAmount" to resolvedPaid,
+                        "productName" to summaryTitle,
+                        "items" to syncedProdItems,
+                        "targetQty" to totalQty,
+                        "unit" to primaryItem.unit,
+                        "rawMaterialNotes" to cleanNotes,
+                        "linkedRawMaterialIds" to dec26LinkedIds,
+                        "updatedAt" to FieldValue.serverTimestamp()
                     )
+                    writeBatch.update(prodDoc.reference, prodUpdateFields)
                     if (existingBatch != null) {
                         syncExcessProductionToDailyPoolInBatch(
                             uid = uid,
@@ -1728,7 +1886,16 @@ class DailyOpsRepository(
                     userDoc = userDoc,
                     batch = writeBatch,
                     entries = billableCatalogItems.map {
-                        CatalogItemDraft(it.itemName, it.itemSize, it.brandType, it.unit, it.unitPrice, it.costPrice, it.profitPercent)
+                        CatalogItemDraft(
+                            it.itemName,
+                            it.itemSize,
+                            it.brandType,
+                            it.unit,
+                            it.unitPrice,
+                            it.costPrice,
+                            it.profitPercent,
+                            it.rawMaterialLinks.takeIf { links -> links.isNotEmpty() }
+                        )
                     }
                 )
                 upsertCustomerItemPresetsInBatch(
@@ -1764,6 +1931,8 @@ class DailyOpsRepository(
         collectedBy: String,
         referenceNote: String,
         markConditionDeliveryIds: List<String> = emptyList(),
+        chequeNumber: String = "",
+        chequePersonName: String = "",
         onDelayedFailure: ((Throwable) -> Unit)? = null
     ): Result<Boolean> {
         var docPath = "users/$userId/orders/${order.id}"
@@ -1776,7 +1945,11 @@ class DailyOpsRepository(
             val cleanMethod = paymentMethod.trim().take(60)
             require(cleanMethod.isNotEmpty()) { "Payment method is required." }
             val cleanCollector = collectedBy.trim().take(80)
-            val cleanRef = referenceNote.trim().take(150)
+            val isCheque = PaymentChannels.isChequeMethod(cleanMethod)
+            val cleanChequeNumber = if (isCheque) chequeNumber.trim().take(60) else ""
+            val cleanChequePerson = if (isCheque) chequePersonName.trim().take(80) else ""
+            val rawRef = referenceNote.trim().take(150)
+            val cleanRef = if (isCheque) PaymentChannels.formatChequeReference(cleanChequeNumber, rawRef) else rawRef
 
             val userDoc = db.collection("users").document(uid)
             val orderRef = userDoc.collection("orders").document(order.id)
@@ -1813,7 +1986,9 @@ class DailyOpsRepository(
                         paidDate = DateKeyUtils.normalizeDateKey(latestOrder.dateKey) ?: normalizedPaidDate,
                         paymentMethod = latestOrder.lastPaymentMethod.ifBlank { "Previous Payment" },
                         collectedBy = latestOrder.lastCollectedBy.trim().take(80),
-                        referenceNote = "Prior paid balance"
+                        referenceNote = "Prior paid balance",
+                        chequeNumber = latestOrder.lastChequeNumber.trim().take(60),
+                        chequePersonName = latestOrder.lastChequePersonName.trim().take(80)
                     )
                 )
             }
@@ -1823,18 +1998,12 @@ class DailyOpsRepository(
                     paidDate = normalizedPaidDate,
                     paymentMethod = cleanMethod,
                     collectedBy = cleanCollector,
-                    referenceNote = cleanRef
+                    referenceNote = cleanRef,
+                    chequeNumber = cleanChequeNumber,
+                    chequePersonName = cleanChequePerson
                 )
             )
-            val boundedHistoryMaps = baseHistory.takeLast(50).map { entry ->
-                mapOf(
-                    "amount" to entry.amount.coerceIn(0.01, 100_000_000.0),
-                    "paidDate" to (DateKeyUtils.normalizeDateKey(entry.paidDate) ?: normalizedPaidDate),
-                    "paymentMethod" to entry.paymentMethod.trim().ifBlank { cleanMethod }.take(60),
-                    "collectedBy" to entry.collectedBy.trim().take(80),
-                    "referenceNote" to entry.referenceNote.trim().take(150)
-                )
-            }
+            val boundedHistoryMaps = paymentHistoryToMaps(baseHistory, normalizedPaidDate, cleanMethod)
 
             val writeBatch = db.batch()
             writeBatch.update(
@@ -1845,6 +2014,8 @@ class DailyOpsRepository(
                     "lastPaidDate" to normalizedPaidDate,
                     "lastPaymentMethod" to cleanMethod,
                     "lastCollectedBy" to cleanCollector,
+                    "lastChequeNumber" to cleanChequeNumber,
+                    "lastChequePersonName" to cleanChequePerson,
                     "paymentHistory" to boundedHistoryMaps,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -1925,6 +2096,7 @@ class DailyOpsRepository(
         status: OrderStatus,
         paymentStatus: PaymentStatus,
         paidAmount: Double,
+        paidDate: String = "",
         onDelayedFailure: ((Throwable) -> Unit)? = null
     ): Result<Boolean> {
         var docPath = "users/$userId/orders/$orderId"
@@ -1944,7 +2116,8 @@ class DailyOpsRepository(
                 PaymentStatus.PARTIAL -> paidAmount.coerceIn(0.0, orderTotal)
             }
             val finalDue = (orderTotal - finalPaid).coerceAtLeast(0.0)
-            val todayKey = DateKeyUtils.todayKey()
+            val fallbackOrderDate = DateKeyUtils.normalizeDateKey(latestOrder?.dateKey.orEmpty()) ?: DateKeyUtils.todayKey()
+            val todayKey = DateKeyUtils.normalizeDateKey(paidDate) ?: fallbackOrderDate
 
             val orderUpdateMap = mutableMapOf<String, Any>(
                 "status" to status.name,
@@ -1956,10 +2129,19 @@ class DailyOpsRepository(
                 orderUpdateMap["lastPaidDate"] = ""
                 orderUpdateMap["lastPaymentMethod"] = ""
                 orderUpdateMap["lastCollectedBy"] = ""
+                orderUpdateMap["lastChequeNumber"] = ""
+                orderUpdateMap["lastChequePersonName"] = ""
                 orderUpdateMap["paymentHistory"] = emptyList<Map<String, Any>>()
             } else if (finalPaid > prevPaid + 0.009) {
                 val delta = finalPaid - prevPaid
                 val existingCollector = latestOrder?.lastCollectedBy?.trim()?.take(80).orEmpty()
+                val existingMethod = latestOrder?.lastPaymentMethod?.ifBlank { "Cash" } ?: "Cash"
+                val existingChequeNum = if (PaymentChannels.isChequeMethod(existingMethod)) {
+                    latestOrder?.lastChequeNumber?.trim()?.take(60).orEmpty()
+                } else ""
+                val existingChequePerson = if (PaymentChannels.isChequeMethod(existingMethod)) {
+                    latestOrder?.lastChequePersonName?.trim()?.take(80).orEmpty()
+                } else ""
                 val historyList = (latestOrder?.paymentHistory ?: emptyList()).toMutableList()
                 if (historyList.isEmpty() && prevPaid > 0.0) {
                     val orderDate = DateKeyUtils.normalizeDateKey(latestOrder?.dateKey ?: todayKey) ?: todayKey
@@ -1967,9 +2149,11 @@ class DailyOpsRepository(
                         PaymentEntry(
                             amount = prevPaid,
                             paidDate = orderDate,
-                            paymentMethod = latestOrder?.lastPaymentMethod?.ifBlank { "Cash" } ?: "Cash",
+                            paymentMethod = existingMethod,
                             collectedBy = existingCollector,
-                            referenceNote = "Prior paid balance"
+                            referenceNote = "Prior paid balance",
+                            chequeNumber = existingChequeNum,
+                            chequePersonName = existingChequePerson
                         )
                     )
                 }
@@ -1977,23 +2161,19 @@ class DailyOpsRepository(
                     PaymentEntry(
                         amount = delta,
                         paidDate = todayKey,
-                        paymentMethod = latestOrder?.lastPaymentMethod?.ifBlank { "Cash" } ?: "Cash",
+                        paymentMethod = existingMethod,
                         collectedBy = existingCollector,
-                        referenceNote = "Marked ${paymentStatus.label}"
+                        referenceNote = "Marked ${paymentStatus.label}",
+                        chequeNumber = existingChequeNum,
+                        chequePersonName = existingChequePerson
                     )
                 )
                 orderUpdateMap["lastPaidDate"] = todayKey
-                orderUpdateMap["lastPaymentMethod"] = latestOrder?.lastPaymentMethod?.ifBlank { "Cash" } ?: "Cash"
+                orderUpdateMap["lastPaymentMethod"] = existingMethod
                 orderUpdateMap["lastCollectedBy"] = existingCollector
-                orderUpdateMap["paymentHistory"] = historyList.takeLast(50).map { entry ->
-                    mapOf(
-                        "amount" to entry.amount.coerceIn(0.01, 100_000_000.0),
-                        "paidDate" to (DateKeyUtils.normalizeDateKey(entry.paidDate) ?: todayKey),
-                        "paymentMethod" to entry.paymentMethod.trim().ifBlank { "Cash" }.take(60),
-                        "collectedBy" to entry.collectedBy.trim().take(80),
-                        "referenceNote" to entry.referenceNote.trim().take(150)
-                    )
-                }
+                orderUpdateMap["lastChequeNumber"] = existingChequeNum
+                orderUpdateMap["lastChequePersonName"] = existingChequePerson
+                orderUpdateMap["paymentHistory"] = paymentHistoryToMaps(historyList, todayKey, "Cash")
             }
 
             val writeBatch = db.batch()
@@ -2003,14 +2183,32 @@ class DailyOpsRepository(
                 userDoc.collection("productions").whereEqualTo("orderId", orderId)
             )
             linkedProds?.documents?.forEach { prodDoc ->
-                writeBatch.update(
-                    prodDoc.reference,
-                    mapOf(
-                        "orderPaidAmount" to finalPaid,
-                        "codAmount" to finalDue,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
+                val prodUpdates = mutableMapOf<String, Any>(
+                    "orderPaidAmount" to finalPaid,
+                    "codAmount" to finalDue,
+                    "updatedAt" to FieldValue.serverTimestamp()
                 )
+                if (status == OrderStatus.CANCELLED) {
+                    val existingProd = prodDoc.toObject(ProductionBatch::class.java)
+                    val linkedRawIds = existingProd?.linkedRawMaterialIds.orEmpty().toMutableSet()
+                    val bySourceSnap = getQuerySafe(
+                        userDoc.collection("rawMaterialEntries").whereEqualTo("sourceId", prodDoc.id)
+                    )
+                    bySourceSnap?.documents?.forEach { rDoc ->
+                        if (rDoc.id.startsWith("auto_dec26_") ||
+                            rDoc.getString("referenceNo") == Dec2026ProductionRawMaterialSync.AUTO_DEC26_REF
+                        ) {
+                            linkedRawIds.add(rDoc.id)
+                        }
+                    }
+                    linkedRawIds.filter { it.isNotBlank() }.forEach { rmId ->
+                        writeBatch.delete(userDoc.collection("rawMaterialEntries").document(rmId))
+                    }
+                    if (existingProd?.linkedRawMaterialIds?.isNotEmpty() == true) {
+                        prodUpdates["linkedRawMaterialIds"] = emptyList<String>()
+                    }
+                }
+                writeBatch.update(prodDoc.reference, prodUpdates)
             }
 
             val linkedDelivs = getQuerySafe(
@@ -2066,17 +2264,21 @@ class DailyOpsRepository(
 
     private fun productionLineItemsToMaps(items: List<ProductionLineItem>): List<Map<String, Any>> =
         items.filter { it.itemName.trim().isNotEmpty() }.take(50).map { line ->
-            mapOf(
-                "itemName" to line.itemName.trim().take(100),
-                "itemSize" to ItemCatalogUtils.normalizeItemSize(line.itemSize),
-                "brandType" to ItemCatalogUtils.normalizeBrandType(line.brandType),
-                "targetQty" to line.targetQty.coerceIn(0.01, 1_000_000.0),
-                "producedQty" to line.producedQty.coerceIn(0.0, 1_000_000.0),
-                "deliveredQty" to line.deliveredQty.coerceIn(0.0, 1_000_000.0),
-                "unit" to line.unit.trim().ifBlank { "pcs" }.take(20),
-                "unitPrice" to if (line.gift) 0.0 else line.unitPrice.coerceIn(0.0, 10_000_000.0),
-                "gift" to line.gift
-            )
+            buildMap {
+                put("itemName", line.itemName.trim().take(100))
+                put("itemSize", ItemCatalogUtils.normalizeItemSize(line.itemSize))
+                put("brandType", ItemCatalogUtils.normalizeBrandType(line.brandType))
+                put("targetQty", line.targetQty.coerceIn(0.01, 1_000_000.0))
+                put("producedQty", line.producedQty.coerceIn(0.0, 1_000_000.0))
+                put("deliveredQty", line.deliveredQty.coerceIn(0.0, 1_000_000.0))
+                put("unit", line.unit.trim().ifBlank { "pcs" }.take(20))
+                put("unitPrice", if (line.gift) 0.0 else line.unitPrice.coerceIn(0.0, 10_000_000.0))
+                put("gift", line.gift)
+                val cleanLinks = Dec2026ProductionRawMaterialSync.sanitizeLinks(line.rawMaterialLinks)
+                if (cleanLinks.isNotEmpty()) {
+                    put("rawMaterialLinks", rawMaterialLinksToMaps(cleanLinks))
+                }
+            }
         }
 
     private fun productionRunsToMaps(
@@ -2112,6 +2314,22 @@ class DailyOpsRepository(
                 "gift" to line.gift
             )
         }
+
+    private fun paymentHistoryToMaps(
+        entries: List<PaymentEntry>,
+        fallbackDateKey: String,
+        fallbackMethod: String
+    ): List<Map<String, Any>> = entries.takeLast(50).map { entry ->
+        mapOf(
+            "amount" to entry.amount.coerceIn(0.01, 100_000_000.0),
+            "paidDate" to (DateKeyUtils.normalizeDateKey(entry.paidDate) ?: fallbackDateKey),
+            "paymentMethod" to entry.paymentMethod.trim().ifBlank { fallbackMethod }.take(60),
+            "collectedBy" to entry.collectedBy.trim().take(80),
+            "referenceNote" to entry.referenceNote.trim().take(150),
+            "chequeNumber" to entry.chequeNumber.trim().take(60),
+            "chequePersonName" to entry.chequePersonName.trim().take(80)
+        )
+    }
 
     // --- Raw Material Auto-Deduction Helpers (Uncountable -> Daily Prod, Countable -> QC) ---
 
@@ -2263,6 +2481,440 @@ class DailyOpsRepository(
             }
 
         return finalLinkMaps to finalIds
+    }
+
+    // --- Dec 2026 Production <-> Raw Material Auto-Balance (Dec 2026 ONLY; Jan 2027+ manual) ---
+
+    data class Dec2026BulkSyncResult(
+        val updatedBatchesCount: Int,
+        val upsertedOutEntriesCount: Int,
+        val deletedOutEntriesCount: Int
+    )
+
+    private data class Dec2026SyncContext(
+        val savedItemsByLower: Map<String, SavedItem>,
+        val historicalRecipesByLower: Map<String, List<RawMaterialLinkSpec>>,
+        val balanceIndex: Map<String, RawMaterialBalanceSummary>,
+        val qcRecordsByBatchId: Map<String, List<QcRecord>> = emptyMap()
+    )
+
+    private suspend fun loadDec2026SyncContext(
+        userDoc: DocumentReference,
+        itemOverrides: Map<String, List<RawMaterialLinkSpec>> = emptyMap()
+    ): Dec2026SyncContext {
+        val itemsSnap = getQuerySafe(userDoc.collection("items"))
+        val savedItems = itemsSnap?.documents?.mapNotNull { doc ->
+            doc.toObject(SavedItem::class.java)?.let { if (it.id.isBlank()) it.copy(id = doc.id) else it }
+        }.orEmpty()
+        val savedMap = savedItems.associateBy {
+            ItemCatalogUtils.normalizeItemName(it.name).lowercase()
+        }.toMutableMap()
+
+        itemOverrides.forEach { (rawKey, rawLinks) ->
+            val key = ItemCatalogUtils.normalizeItemName(rawKey).lowercase()
+            if (key.isNotEmpty()) {
+                val sanitized = Dec2026ProductionRawMaterialSync.sanitizeLinks(rawLinks)
+                val existing = savedMap[key]
+                if (existing != null) {
+                    savedMap[key] = existing.copy(rawMaterialLinks = sanitized)
+                } else if (sanitized.isNotEmpty()) {
+                    savedMap[key] = SavedItem(
+                        name = rawKey.trim().take(100),
+                        nameLower = key,
+                        rawMaterialLinks = sanitized
+                    )
+                }
+            }
+        }
+
+        val dailySnap = getQuerySafe(userDoc.collection("dailyProductions"))
+        val dailyLogs = dailySnap?.documents?.mapNotNull { doc ->
+            doc.toObject(DailyProductionLog::class.java)?.let { if (it.id.isBlank()) it.copy(id = doc.id) else it }
+        }.orEmpty()
+
+        val qcSnap = getQuerySafe(userDoc.collection("qcRecords"))
+        val qcRecords = qcSnap?.documents?.mapNotNull { doc ->
+            doc.toObject(QcRecord::class.java)?.let { if (it.id.isBlank()) it.copy(id = doc.id) else it }
+        }.orEmpty()
+
+        val qcByBatch = mutableMapOf<String, MutableList<QcRecord>>()
+        qcRecords.forEach { rec ->
+            if (rec.id.startsWith(ProductionQcSyncHelper.QC_DOC_PREFIX)) {
+                val body = rec.id.removePrefix(ProductionQcSyncHelper.QC_DOC_PREFIX)
+                val splitIdx = body.lastIndexOf('_')
+                if (splitIdx > 0) {
+                    val bId = body.substring(0, splitIdx)
+                    qcByBatch.getOrPut(bId) { mutableListOf() }.add(rec)
+                }
+            }
+        }
+
+        val historical = Dec2026ProductionRawMaterialSync.buildHistoricalRecipeIndex(dailyLogs, qcRecords)
+        val balanceIndex = loadRawMaterialBalanceIndex(userDoc)
+        return Dec2026SyncContext(
+            savedItemsByLower = savedMap,
+            historicalRecipesByLower = historical,
+            balanceIndex = balanceIndex,
+            qcRecordsByBatchId = qcByBatch
+        )
+    }
+
+    private suspend fun syncDec2026BatchRawMaterialsInBatch(
+        uid: String,
+        userDoc: DocumentReference,
+        writeBatch: com.google.firebase.firestore.WriteBatch,
+        batch: ProductionBatch,
+        linkedOrder: CustomerOrder?,
+        context: Dec2026SyncContext,
+        knownNewBatch: Boolean = false,
+        qcHandledCountableItemsLowerOverride: Set<String>? = null
+    ): List<String> {
+        val rawCol = userDoc.collection("rawMaterialEntries")
+        val existingBySourceSnap = if (knownNewBatch || batch.id.isBlank()) {
+            null
+        } else {
+            getQuerySafe(rawCol.whereEqualTo("sourceId", batch.id))
+        }
+        val existingAutoDocsById = linkedMapOf<String, RawMaterialEntry>()
+        existingBySourceSnap?.documents?.forEach { doc ->
+            if (doc.id.startsWith("auto_dec26_") ||
+                doc.getString("referenceNo") == Dec2026ProductionRawMaterialSync.AUTO_DEC26_REF
+            ) {
+                val parsed = doc.toObject(RawMaterialEntry::class.java)?.let {
+                    if (it.id.isBlank()) it.copy(id = doc.id) else it
+                } ?: RawMaterialEntry(id = doc.id)
+                existingAutoDocsById[doc.id] = parsed
+            }
+        }
+        if (!knownNewBatch) {
+            batch.linkedRawMaterialIds
+                .map { it.trim() }
+                .filter { it.isNotBlank() && it !in existingAutoDocsById }
+                .forEach { legacyId ->
+                    val snap = getDocumentSafe(rawCol.document(legacyId))
+                    if (snap != null && snap.exists()) {
+                        val parsed = snap.toObject(RawMaterialEntry::class.java)?.let {
+                            if (it.id.isBlank()) it.copy(id = snap.id) else it
+                        } ?: RawMaterialEntry(id = snap.id)
+                        existingAutoDocsById[snap.id] = parsed
+                    }
+                }
+        }
+
+        val qcHandledItemsLower = qcHandledCountableItemsLowerOverride
+            ?: context.qcRecordsByBatchId[ProductionQcSyncHelper.sanitizeBatchIdForDoc(batch.id)]
+                .orEmpty()
+                .filter { it.qcPassedQty > 0.0 && it.rawMaterialLinks.isNotEmpty() }
+                .map { ItemCatalogUtils.normalizeItemName(it.itemName).lowercase() }
+                .toSet()
+
+        val deductions = Dec2026ProductionRawMaterialSync.computeBatchDeductions(
+            batch = batch,
+            linkedOrder = linkedOrder,
+            savedItemsByLower = context.savedItemsByLower,
+            historicalRecipesByLower = context.historicalRecipesByLower,
+            qcHandledCountableItemsLower = qcHandledItemsLower
+        )
+
+        val finalIds = mutableListOf<String>()
+        deductions.forEach { ded ->
+            val matchedBalance = context.balanceIndex[ded.materialKey]
+            val avgUnitCost = (matchedBalance?.avgUnitCost ?: 0.0).coerceIn(0.0, 10_000_000.0)
+            val totalCost = (ded.deductedQty * avgUnitCost).coerceIn(0.0, 100_000_000.0)
+            val cleanCategory = matchedBalance?.materialCategory.orEmpty().take(60)
+            val cleanSize = matchedBalance?.materialSize.orEmpty().take(60)
+            val threshold = (matchedBalance?.lowStockThreshold ?: 0.0).coerceIn(0.0, 1_000_000.0)
+
+            val outRef = rawCol.document(ded.docId)
+            val existing = existingAutoDocsById[ded.docId]
+            val payloadCommon = mapOf(
+                "dateKey" to ded.dateKey,
+                "entryType" to RawMaterialEntryType.OUT.name,
+                "materialName" to ded.materialName,
+                "materialNameLower" to ded.materialName.lowercase(),
+                "materialCategory" to cleanCategory,
+                "materialSize" to cleanSize,
+                "materialNature" to ded.materialNature.name,
+                "lowStockThreshold" to threshold,
+                "sourceType" to RawMaterialSourceType.DAILY_PRODUCTION.name,
+                "sourceId" to batch.id.take(128),
+                "quantity" to ded.deductedQty,
+                "unit" to ded.materialUnit,
+                "unitCost" to avgUnitCost,
+                "totalCost" to totalCost,
+                "paidAmount" to 0.0,
+                "supplierName" to "",
+                "referenceNo" to Dec2026ProductionRawMaterialSync.AUTO_DEC26_REF,
+                "usedFor" to ded.usedForLabel,
+                "notes" to ded.notes,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (existing != null) {
+                writeBatch.update(outRef, payloadCommon)
+            } else {
+                writeBatch.set(
+                    outRef,
+                    payloadCommon + mapOf(
+                        "userId" to uid,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            finalIds.add(ded.docId)
+        }
+
+        val finalSet = finalIds.toSet()
+        existingAutoDocsById.keys
+            .filter { it !in finalSet }
+            .forEach { staleId ->
+                writeBatch.delete(rawCol.document(staleId))
+            }
+
+        return finalIds
+    }
+
+    suspend fun syncDecember2026ProductionsToRawMaterials(
+        userId: String,
+        itemRecipes: Map<String, List<RawMaterialLinkSpec>> = emptyMap(),
+        onDelayedFailure: ((Throwable) -> Unit)? = null
+    ): Result<Dec2026BulkSyncResult> {
+        val docPath = "users/$userId/productions"
+        return try {
+            val uid = requireMatchingUser(userId)
+            val userDoc = db.collection("users").document(uid)
+
+            val normalizedOverrides = linkedMapOf<String, List<RawMaterialLinkSpec>>()
+            itemRecipes.forEach { (rawItemName, links) ->
+                val cleanName = ItemCatalogUtils.normalizeItemName(rawItemName)
+                if (cleanName.isNotEmpty()) {
+                    normalizedOverrides[cleanName.lowercase()] = Dec2026ProductionRawMaterialSync.sanitizeLinks(links)
+                }
+            }
+
+            val ctx = loadDec2026SyncContext(userDoc, itemOverrides = normalizedOverrides)
+            val ordersSnap = getQuerySafe(userDoc.collection("orders"))
+            val allOrders = ordersSnap?.documents?.mapNotNull { doc ->
+                doc.toObject(CustomerOrder::class.java)?.let { if (it.id.isBlank()) it.copy(id = doc.id) else it }
+            }.orEmpty()
+            val ordersById = allOrders.associateBy { it.id }
+
+            val prodsSnap = getQuerySafe(userDoc.collection("productions"))
+            val allProds = prodsSnap?.documents?.mapNotNull { doc ->
+                doc.toObject(ProductionBatch::class.java)?.let { if (it.id.isBlank()) it.copy(id = doc.id) else it }
+            }.orEmpty()
+
+            val rawSnap = getQuerySafe(userDoc.collection("rawMaterialEntries"))
+            val existingAutoById = linkedMapOf<String, RawMaterialEntry>()
+            val existingAutoByBatchId = linkedMapOf<String, MutableList<RawMaterialEntry>>()
+            rawSnap?.documents?.forEach { doc ->
+                if (doc.id.startsWith("auto_dec26_") ||
+                    doc.getString("referenceNo") == Dec2026ProductionRawMaterialSync.AUTO_DEC26_REF
+                ) {
+                    val entry = doc.toObject(RawMaterialEntry::class.java)?.let {
+                        if (it.id.isBlank()) it.copy(id = doc.id) else it
+                    } ?: RawMaterialEntry(id = doc.id)
+                    existingAutoById[entry.id] = entry
+                    if (entry.sourceId.isNotBlank()) {
+                        existingAutoByBatchId.getOrPut(entry.sourceId) { mutableListOf() }.add(entry)
+                    }
+                }
+            }
+
+            val writeOps = mutableListOf<(com.google.firebase.firestore.WriteBatch) -> Unit>()
+            val itemsCol = userDoc.collection("items")
+            itemRecipes.forEach { (rawItemName, links) ->
+                val cleanName = ItemCatalogUtils.normalizeItemName(rawItemName)
+                if (cleanName.isNotEmpty()) {
+                    val cleanLinks = Dec2026ProductionRawMaterialSync.sanitizeLinks(links)
+                    val catalogRef = itemsCol.document(ItemCatalogUtils.catalogDocId(cleanName))
+                    val existingCatalog = getDocumentSafe(catalogRef)
+                    val linksMaps = rawMaterialLinksToMaps(cleanLinks)
+                    if (existingCatalog != null && existingCatalog.exists()) {
+                        writeOps.add { wb ->
+                            wb.update(
+                                catalogRef,
+                                mapOf(
+                                    "rawMaterialLinks" to linksMaps,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                        }
+                    } else if (cleanLinks.isNotEmpty()) {
+                        writeOps.add { wb ->
+                            wb.set(
+                                catalogRef,
+                                mapOf(
+                                    "userId" to uid,
+                                    "name" to cleanName,
+                                    "nameLower" to cleanName.lowercase(),
+                                    "defaultSize" to "",
+                                    "defaultBrandType" to "",
+                                    "unit" to "pcs",
+                                    "unitPrice" to 0.0,
+                                    "defaultCostPrice" to 0.0,
+                                    "defaultProfitPercent" to 0.0,
+                                    "rawMaterialLinks" to linksMaps,
+                                    "createdAt" to FieldValue.serverTimestamp(),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+            val prodsCol = userDoc.collection("productions")
+            val rawCol = userDoc.collection("rawMaterialEntries")
+            var updatedBatches = 0
+            var upsertedOuts = 0
+            var deletedOuts = 0
+
+            allProds.forEach { batch ->
+                if (!Dec2026ProductionRawMaterialSync.isDecember2026DateKey(batch.dateKey)) return@forEach
+                val linkedOrder = batch.orderId.takeIf { it.isNotBlank() }?.let { ordersById[it] }
+
+                val updatedLines = if (batch.items.isNotEmpty()) {
+                    batch.items.map { line ->
+                        val lower = ItemCatalogUtils.normalizeItemName(line.itemName).lowercase()
+                        val overrideLinks = normalizedOverrides[lower]
+                        if (overrideLinks != null) line.copy(rawMaterialLinks = overrideLinks) else line
+                    }
+                } else {
+                    batch.items
+                }
+                val batchOverride = if (batch.items.isEmpty()) {
+                    normalizedOverrides[ItemCatalogUtils.normalizeItemName(batch.productName).lowercase()]
+                } else {
+                    null
+                }
+                val effectiveBatch = batch.copy(
+                    items = updatedLines,
+                    rawMaterialLinks = batchOverride ?: batch.rawMaterialLinks
+                )
+
+                val qcHandledItemsLower = ctx.qcRecordsByBatchId[
+                    ProductionQcSyncHelper.sanitizeBatchIdForDoc(effectiveBatch.id)
+                ].orEmpty()
+                    .filter { it.qcPassedQty > 0.0 && it.rawMaterialLinks.isNotEmpty() }
+                    .map { ItemCatalogUtils.normalizeItemName(it.itemName).lowercase() }
+                    .toSet()
+
+                val deductions = Dec2026ProductionRawMaterialSync.computeBatchDeductions(
+                    batch = effectiveBatch,
+                    linkedOrder = linkedOrder,
+                    savedItemsByLower = ctx.savedItemsByLower,
+                    historicalRecipesByLower = ctx.historicalRecipesByLower,
+                    qcHandledCountableItemsLower = qcHandledItemsLower
+                )
+                val targetIds = deductions.map { it.docId }
+                val targetIdSet = targetIds.toSet()
+
+                deductions.forEach { ded ->
+                    val existing = existingAutoById[ded.docId]
+                    val needsWrite = existing == null ||
+                        kotlin.math.abs(existing.quantity - ded.deductedQty) > 0.0005 ||
+                        existing.dateKey != ded.dateKey ||
+                        existing.usedFor != ded.usedForLabel ||
+                        existing.notes != ded.notes
+                    if (needsWrite) {
+                        val matchedBalance = ctx.balanceIndex[ded.materialKey]
+                        val avgUnitCost = (matchedBalance?.avgUnitCost ?: 0.0).coerceIn(0.0, 10_000_000.0)
+                        val totalCost = (ded.deductedQty * avgUnitCost).coerceIn(0.0, 100_000_000.0)
+                        val cleanCategory = matchedBalance?.materialCategory.orEmpty().take(60)
+                        val cleanSize = matchedBalance?.materialSize.orEmpty().take(60)
+                        val threshold = (matchedBalance?.lowStockThreshold ?: 0.0).coerceIn(0.0, 1_000_000.0)
+                        val payloadCommon = mapOf(
+                            "dateKey" to ded.dateKey,
+                            "entryType" to RawMaterialEntryType.OUT.name,
+                            "materialName" to ded.materialName,
+                            "materialNameLower" to ded.materialName.lowercase(),
+                            "materialCategory" to cleanCategory,
+                            "materialSize" to cleanSize,
+                            "materialNature" to ded.materialNature.name,
+                            "lowStockThreshold" to threshold,
+                            "sourceType" to RawMaterialSourceType.DAILY_PRODUCTION.name,
+                            "sourceId" to batch.id.take(128),
+                            "quantity" to ded.deductedQty,
+                            "unit" to ded.materialUnit,
+                            "unitCost" to avgUnitCost,
+                            "totalCost" to totalCost,
+                            "paidAmount" to 0.0,
+                            "supplierName" to "",
+                            "referenceNo" to Dec2026ProductionRawMaterialSync.AUTO_DEC26_REF,
+                            "usedFor" to ded.usedForLabel,
+                            "notes" to ded.notes,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                        val outRef = rawCol.document(ded.docId)
+                        if (existing != null) {
+                            writeOps.add { wb -> wb.update(outRef, payloadCommon) }
+                        } else {
+                            writeOps.add { wb ->
+                                wb.set(
+                                    outRef,
+                                    payloadCommon + mapOf(
+                                        "userId" to uid,
+                                        "createdAt" to FieldValue.serverTimestamp()
+                                    )
+                                )
+                            }
+                        }
+                        upsertedOuts++
+                    }
+                }
+
+                val existingForBatchIds = buildSet {
+                    existingAutoByBatchId[batch.id]?.forEach { add(it.id) }
+                    batch.linkedRawMaterialIds.filter { it.isNotBlank() }.forEach { add(it) }
+                }
+                existingForBatchIds
+                    .filter { it !in targetIdSet }
+                    .forEach { staleId ->
+                        writeOps.add { wb -> wb.delete(rawCol.document(staleId)) }
+                        deletedOuts++
+                    }
+
+                val linesChanged = updatedLines != batch.items
+                val batchLinksChanged = effectiveBatch.rawMaterialLinks != batch.rawMaterialLinks
+                val linkedIdsChanged = targetIds != batch.linkedRawMaterialIds
+                if (linesChanged || batchLinksChanged || linkedIdsChanged) {
+                    val prodRef = prodsCol.document(batch.id)
+                    val updates = mutableMapOf<String, Any>(
+                        "linkedRawMaterialIds" to targetIds,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (linesChanged) {
+                        updates["items"] = productionLineItemsToMaps(updatedLines)
+                    }
+                    if (batchLinksChanged) {
+                        updates["rawMaterialLinks"] = rawMaterialLinksToMaps(effectiveBatch.rawMaterialLinks)
+                    }
+                    writeOps.add { wb -> wb.update(prodRef, updates) }
+                    updatedBatches++
+                }
+            }
+
+            if (writeOps.isNotEmpty()) {
+                writeOps.chunked(350).forEach { chunk ->
+                    val wb = db.batch()
+                    chunk.forEach { op -> op(wb) }
+                    wb.commit().awaitWrite(OperationType.UPDATE, docPath, onDelayedFailure)
+                }
+            }
+
+            Result.success(
+                Dec2026BulkSyncResult(
+                    updatedBatchesCount = updatedBatches,
+                    upsertedOutEntriesCount = upsertedOuts,
+                    deletedOutEntriesCount = deletedOuts
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
     }
 
     // --- Daily Production Pool CRUD & Atomic Consumption ---
@@ -2853,6 +3505,146 @@ class DailyOpsRepository(
         return targets.filter { it.excessQty > 0.001 }
     }
 
+    private suspend fun syncInlineQcForProductionBatchInBatch(
+        uid: String,
+        userDoc: DocumentReference,
+        writeBatch: com.google.firebase.firestore.WriteBatch,
+        batchId: String,
+        dateKey: String,
+        customerName: String,
+        batchCode: String,
+        supervisor: String,
+        notes: String,
+        qcLines: List<ProductionQcLineInput>,
+        balanceIndex: Map<String, RawMaterialBalanceSummary>,
+        knownNewBatch: Boolean = false
+    ) {
+        val qcCol = userDoc.collection("qcRecords")
+        val rawCol = userDoc.collection("rawMaterialEntries")
+        val docPrefix = ProductionQcSyncHelper.buildDeterministicQcDocPrefix(batchId)
+        val existingById = linkedMapOf<String, QcRecord>()
+        if (!knownNewBatch && batchId.isNotBlank()) {
+            val snap = getQuerySafe(
+                qcCol.whereGreaterThanOrEqualTo(FieldPath.documentId(), docPrefix)
+                    .whereLessThan(FieldPath.documentId(), "$docPrefix\uf8ff")
+            )
+            snap?.documents?.forEach { doc ->
+                doc.toObject(QcRecord::class.java)?.let { rec ->
+                    existingById[doc.id] = if (rec.id.isBlank()) rec.copy(id = doc.id) else rec
+                }
+            }
+        }
+
+        val cleanCustomer = DailyProductionPoolCalculator.normalizeCustomerName(customerName)
+        val cleanCustomerLower = DailyProductionPoolCalculator.normalizeCustomerKey(cleanCustomer)
+        val packBatchNo = ProductionQcSyncHelper.buildQcPackBatchNo(batchCode, batchId)
+        val activeIds = mutableSetOf<String>()
+
+        qcLines.forEachIndexed { fallbackIdx, line ->
+            if (line.qcQty <= 0.0) return@forEachIndexed
+            val cleanItem = ItemCatalogUtils.normalizeItemName(line.itemName)
+            if (cleanItem.isEmpty()) return@forEachIndexed
+            val qcPassedQty = line.qcQty.coerceIn(0.001, 1_000_000.0)
+            val lineIdx = line.lineIndex.takeIf { it >= 0 } ?: fallbackIdx
+            val qcDocId = ProductionQcSyncHelper.buildDeterministicQcDocId(batchId, lineIdx)
+            val existingQc = existingById[qcDocId]
+            val existingDispatched = (existingQc?.dispatchedQty ?: 0.0).coerceAtLeast(0.0)
+            val packedQty = maxOf(qcPassedQty, existingDispatched).coerceIn(0.0, 1_000_000.0)
+            val rejectedQty = (line.producedQty - qcPassedQty).coerceIn(0.0, 1_000_000.0)
+            val cleanBrand = ProductionQcSyncHelper.resolveBrandType(line.brandType, cleanCustomer)
+            val cleanUnit = line.unit.trim().ifBlank { "pcs" }.take(20)
+            val cleanSize = ItemCatalogUtils.normalizeItemSize(line.itemSize)
+            val qcRef = qcCol.document(qcDocId)
+
+            val prevLinkedIds = existingQc?.let {
+                (it.linkedRawMaterialIds + it.rawMaterialLinks.mapNotNull { l -> l.outEntryId.takeIf(String::isNotBlank) }).distinct()
+            }.orEmpty()
+            val countableOnlyLinks = line.rawMaterialLinks.filter { link ->
+                val balKey = RawMaterialLedgerCalculator.normalizeMaterialKey(
+                    link.materialName,
+                    link.materialUnit.ifBlank { "pcs" }
+                )
+                val resolvedNature = balanceIndex[balKey]?.materialNature
+                    ?: RawMaterialClassificationHelper.inferNature(
+                        name = link.materialName,
+                        unit = link.materialUnit,
+                        explicitNature = link.materialNature
+                    )
+                resolvedNature == RawMaterialNature.COUNTABLE
+            }
+            val (linkMaps, linkedIds) = syncLinkedRawMaterialOutEntriesInBatch(
+                uid = uid,
+                userDoc = userDoc,
+                writeBatch = writeBatch,
+                sourceType = RawMaterialSourceType.QC,
+                sourceId = qcDocId,
+                dateKey = dateKey,
+                usedForLabel = "QC: $cleanItem (${DateKeyUtils.formatQty(qcPassedQty)} $cleanUnit)",
+                baseQty = qcPassedQty,
+                expectedNature = RawMaterialNature.COUNTABLE,
+                links = countableOnlyLinks,
+                previousLinkedIds = prevLinkedIds,
+                balanceIndex = balanceIndex
+            )
+
+            val commonFields = mapOf(
+                "dateKey" to dateKey,
+                "customerName" to cleanCustomer,
+                "customerNameLower" to cleanCustomerLower,
+                "itemName" to cleanItem,
+                "itemNameLower" to cleanItem.lowercase(),
+                "itemSize" to cleanSize,
+                "brandType" to cleanBrand,
+                "qcPassedQty" to qcPassedQty,
+                "packedQty" to packedQty,
+                "rejectedQty" to rejectedQty,
+                "dispatchedQty" to existingDispatched.coerceIn(0.0, packedQty),
+                "unit" to cleanUnit,
+                "inspectorName" to supervisor.trim().take(60),
+                "packBatchNo" to packBatchNo,
+                "notes" to notes.trim().take(300),
+                "rawMaterialLinks" to linkMaps,
+                "linkedRawMaterialIds" to linkedIds,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (existingQc != null) {
+                writeBatch.update(qcRef, commonFields)
+            } else {
+                writeBatch.set(
+                    qcRef,
+                    commonFields + mapOf(
+                        "userId" to uid,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            activeIds.add(qcDocId)
+        }
+
+        existingById.forEach { (staleQcId, staleRec) ->
+            if (staleQcId !in activeIds) {
+                require(staleRec.dispatchedQty <= 0.001) {
+                    "QC qty for ${staleRec.itemName} cannot be cleared because ${DateKeyUtils.formatQty(staleRec.dispatchedQty)} ${staleRec.unit} is already dispatched."
+                }
+                val staleRmIds = (
+                    staleRec.linkedRawMaterialIds +
+                        staleRec.rawMaterialLinks.mapNotNull { it.outEntryId.takeIf(String::isNotBlank) }
+                    ).filter { it.isNotBlank() }.distinct()
+                staleRmIds.forEach { rmId ->
+                    writeBatch.delete(rawCol.document(rmId))
+                }
+                val extraQuery = getQuerySafe(
+                    rawCol.whereEqualTo("sourceType", RawMaterialSourceType.QC.name)
+                        .whereEqualTo("sourceId", staleQcId)
+                )
+                extraQuery?.documents?.forEach { rDoc ->
+                    writeBatch.delete(rDoc.reference)
+                }
+                writeBatch.delete(qcCol.document(staleQcId))
+            }
+        }
+    }
+
     suspend fun saveProduction(
         userId: String,
         existingBatch: ProductionBatch?,
@@ -2870,6 +3662,9 @@ class DailyOpsRepository(
         unitPrice: Double = existingBatch?.unitPrice ?: 0.0,
         customerName: String = existingBatch?.customerName.orEmpty(),
         dailyProdConsumptions: List<DailyProductionConsumption> = emptyList(),
+        rawMaterialLinks: List<RawMaterialLinkSpec> = existingBatch?.rawMaterialLinks.orEmpty(),
+        syncInlineQc: Boolean = false,
+        qcLines: List<ProductionQcLineInput> = emptyList(),
         onDelayedFailure: ((Throwable) -> Unit)? = null
     ): Result<Boolean> {
         var docPath = "users/$userId/productions"
@@ -2883,6 +3678,7 @@ class DailyOpsRepository(
             val cleanSupervisor = supervisor.trim().take(60)
             val cleanNotes = rawMaterialNotes.trim().take(300)
             val cleanUnitPrice = unitPrice.coerceIn(0.0, 10_000_000.0)
+            val cleanBatchLinks = Dec2026ProductionRawMaterialSync.sanitizeLinks(rawMaterialLinks)
 
             require(cleanProduct.isNotEmpty()) { "Product name is required." }
             require(targetQty > 0.0 && targetQty <= 1_000_000.0) { "Target quantity must be greater than 0." }
@@ -2892,24 +3688,72 @@ class DailyOpsRepository(
                 val prevByName = existingBatch.items.associateBy { it.itemName.trim().lowercase() }
                 items.mapIndexed { idx, line ->
                     val prev = prevByName[line.itemName.trim().lowercase()] ?: existingBatch.items.getOrNull(idx)
-                    line.copy(deliveredQty = prev?.deliveredQty ?: line.deliveredQty)
+                    val resolvedLinks = Dec2026ProductionRawMaterialSync.sanitizeLinks(
+                        line.rawMaterialLinks.ifEmpty { prev?.rawMaterialLinks.orEmpty() }
+                    )
+                    line.copy(
+                        deliveredQty = prev?.deliveredQty ?: line.deliveredQty,
+                        rawMaterialLinks = resolvedLinks
+                    )
                 }
             } else {
-                items
+                items.map { line ->
+                    line.copy(rawMaterialLinks = Dec2026ProductionRawMaterialSync.sanitizeLinks(line.rawMaterialLinks))
+                }
             }
             val itemsMap = productionLineItemsToMaps(preservedItems)
 
             val userDoc = db.collection("users").document(uid)
             val col = userDoc.collection("productions")
             val catalogEntries = buildList {
-                if (items.isNotEmpty()) {
-                    items.filter { !it.gift }.forEach {
-                        add(CatalogItemDraft(it.itemName, it.itemSize, it.brandType, it.unit, it.unitPrice))
+                if (preservedItems.isNotEmpty()) {
+                    preservedItems.filter { !it.gift }.forEach {
+                        val linksForCatalog = it.rawMaterialLinks.ifEmpty {
+                            if (preservedItems.size == 1) cleanBatchLinks else emptyList()
+                        }
+                        add(
+                            CatalogItemDraft(
+                                name = it.itemName,
+                                defaultSize = it.itemSize,
+                                defaultBrandType = it.brandType,
+                                unit = it.unit,
+                                unitPrice = it.unitPrice,
+                                rawMaterialLinks = linksForCatalog.takeIf { l -> l.isNotEmpty() }
+                            )
+                        )
                     }
                 } else {
-                    add(CatalogItemDraft(cleanProduct, "", "", cleanUnit, cleanUnitPrice))
+                    add(
+                        CatalogItemDraft(
+                            name = cleanProduct,
+                            defaultSize = "",
+                            defaultBrandType = "",
+                            unit = cleanUnit,
+                            unitPrice = cleanUnitPrice,
+                            rawMaterialLinks = cleanBatchLinks.takeIf { it.isNotEmpty() }
+                        )
+                    )
                 }
             }
+            val dec26Overrides = buildMap<String, List<RawMaterialLinkSpec>> {
+                preservedItems.forEach { line ->
+                    val links = line.rawMaterialLinks.ifEmpty {
+                        if (preservedItems.size == 1) cleanBatchLinks else emptyList()
+                    }
+                    if (links.isNotEmpty()) {
+                        put(ItemCatalogUtils.normalizeItemName(line.itemName).lowercase(), links)
+                    }
+                }
+                if (preservedItems.isEmpty() && cleanBatchLinks.isNotEmpty()) {
+                    put(ItemCatalogUtils.normalizeItemName(cleanProduct).lowercase(), cleanBatchLinks)
+                }
+            }
+            val isDec26OrHadLinked = Dec2026ProductionRawMaterialSync.isDecember2026DateKey(normalizedDateKey) ||
+                !existingBatch?.linkedRawMaterialIds.isNullOrEmpty()
+            val dec26Ctx = if (isDec26OrHadLinked) {
+                loadDec2026SyncContext(userDoc, itemOverrides = dec26Overrides)
+            } else null
+
             if (existingBatch == null || existingBatch.id.isBlank()) {
                 val initialRuns = buildList {
                     if (preservedItems.isNotEmpty()) {
@@ -2945,40 +3789,101 @@ class DailyOpsRepository(
                 val docRef = col.document()
                 docPath = docRef.path
                 val cleanCustomerName = DailyProductionPoolCalculator.normalizeCustomerName(customerName)
-                val payload = mapOf(
-                    "userId" to uid,
-                    "dateKey" to normalizedDateKey,
-                    "orderId" to "",
-                    "customerName" to cleanCustomerName,
-                    "customerPhone" to "",
-                    "deliveryAddress" to "",
-                    "estimatedDeliveryDate" to "",
-                    "urgentDelivery" to false,
-                    "deliveryWithinDays" to 0,
-                    "codAmount" to 0.0,
-                    "unitPrice" to cleanUnitPrice,
-                    "orderTotalAmount" to (targetQty * cleanUnitPrice),
-                    "orderPaidAmount" to 0.0,
-                    "deliveryId" to "",
-                    "deliveryIds" to emptyList<String>(),
-                    "deliveredQty" to 0.0,
-                    "productName" to cleanProduct,
-                    "items" to itemsMap,
-                    "productionRuns" to productionRunsToMaps(initialRuns, normalizedDateKey),
-                    "batchCode" to cleanBatch,
-                    "targetQty" to targetQty,
-                    "producedQty" to producedQty,
-                    "unit" to cleanUnit,
-                    "shiftOrLine" to cleanShift,
-                    "supervisor" to cleanSupervisor,
-                    "rawMaterialNotes" to cleanNotes,
-                    "status" to status.name,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
                 val writeBatch = db.batch()
+                val newBatchModel = ProductionBatch(
+                    id = docRef.id,
+                    userId = uid,
+                    dateKey = normalizedDateKey,
+                    customerName = cleanCustomerName,
+                    productName = cleanProduct,
+                    items = preservedItems,
+                    productionRuns = initialRuns,
+                    batchCode = cleanBatch,
+                    targetQty = targetQty,
+                    producedQty = producedQty,
+                    unit = cleanUnit,
+                    shiftOrLine = cleanShift,
+                    supervisor = cleanSupervisor,
+                    rawMaterialNotes = cleanNotes,
+                    rawMaterialLinks = cleanBatchLinks,
+                    status = status.name
+                )
+                val qcHandledLower = if (syncInlineQc) {
+                    qcLines
+                        .filter { it.qcQty > 0.0 && it.rawMaterialLinks.isNotEmpty() }
+                        .map { ItemCatalogUtils.normalizeItemName(it.itemName).lowercase() }
+                        .toSet()
+                } else null
+                val dec26LinkedIds = if (dec26Ctx != null &&
+                    Dec2026ProductionRawMaterialSync.isDecember2026DateKey(normalizedDateKey)
+                ) {
+                    syncDec2026BatchRawMaterialsInBatch(
+                        uid = uid,
+                        userDoc = userDoc,
+                        writeBatch = writeBatch,
+                        batch = newBatchModel,
+                        linkedOrder = null,
+                        context = dec26Ctx,
+                        knownNewBatch = true,
+                        qcHandledCountableItemsLowerOverride = qcHandledLower
+                    )
+                } else {
+                    emptyList()
+                }
+                val payload = buildMap<String, Any> {
+                    put("userId", uid)
+                    put("dateKey", normalizedDateKey)
+                    put("orderId", "")
+                    put("customerName", cleanCustomerName)
+                    put("customerPhone", "")
+                    put("deliveryAddress", "")
+                    put("estimatedDeliveryDate", "")
+                    put("urgentDelivery", false)
+                    put("deliveryWithinDays", 0)
+                    put("codAmount", 0.0)
+                    put("unitPrice", cleanUnitPrice)
+                    put("orderTotalAmount", (targetQty * cleanUnitPrice))
+                    put("orderPaidAmount", 0.0)
+                    put("deliveryId", "")
+                    put("deliveryIds", emptyList<String>())
+                    put("deliveredQty", 0.0)
+                    put("productName", cleanProduct)
+                    put("items", itemsMap)
+                    put("productionRuns", productionRunsToMaps(initialRuns, normalizedDateKey))
+                    put("batchCode", cleanBatch)
+                    put("targetQty", targetQty)
+                    put("producedQty", producedQty)
+                    put("unit", cleanUnit)
+                    put("shiftOrLine", cleanShift)
+                    put("supervisor", cleanSupervisor)
+                    put("rawMaterialNotes", cleanNotes)
+                    if (cleanBatchLinks.isNotEmpty()) {
+                        put("rawMaterialLinks", rawMaterialLinksToMaps(cleanBatchLinks))
+                    }
+                    put("linkedRawMaterialIds", dec26LinkedIds)
+                    put("status", status.name)
+                    put("createdAt", FieldValue.serverTimestamp())
+                    put("updatedAt", FieldValue.serverTimestamp())
+                }
                 writeBatch.set(docRef, payload)
                 upsertSavedItemsInBatch(uid, userDoc, writeBatch, catalogEntries)
+                if (syncInlineQc) {
+                    val balanceIdx = dec26Ctx?.balanceIndex ?: loadRawMaterialBalanceIndex(userDoc)
+                    syncInlineQcForProductionBatchInBatch(
+                        uid = uid,
+                        userDoc = userDoc,
+                        writeBatch = writeBatch,
+                        batchId = docRef.id,
+                        dateKey = normalizedDateKey,
+                        customerName = cleanCustomerName,
+                        batchCode = cleanBatch,
+                        supervisor = cleanSupervisor,
+                        notes = cleanNotes,
+                        qcLines = qcLines,
+                        balanceIndex = balanceIdx,
+                        knownNewBatch = true
+                    )
+                }
                 val consumedDocIds = applyDailyProductionConsumptionsInBatch(userDoc, writeBatch, dailyProdConsumptions)
                 syncExcessProductionToDailyPoolInBatch(
                     uid = uid,
@@ -3004,7 +3909,7 @@ class DailyOpsRepository(
             } else {
                 val docRef = col.document(existingBatch.id)
                 docPath = docRef.path
-                val todayRunDate = DateKeyUtils.todayKey()
+                val todayRunDate = normalizedDateKey
                 val baseRuns = existingBatch.productionRuns.toMutableList()
                 if (baseRuns.isEmpty() && existingBatch.producedQty > 0.0) {
                     if (existingBatch.items.isNotEmpty()) {
@@ -3082,39 +3987,97 @@ class DailyOpsRepository(
                         .ifBlank { existingBatch.customerName }
                 }
                 val writeBatch = db.batch()
-                writeBatch.update(
-                    docRef,
-                    mapOf(
-                        "dateKey" to normalizedDateKey,
-                        "orderId" to existingBatch.orderId,
-                        "customerName" to resolvedCustomerName,
-                        "customerPhone" to existingBatch.customerPhone,
-                        "deliveryAddress" to existingBatch.deliveryAddress,
-                        "estimatedDeliveryDate" to existingBatch.estimatedDeliveryDate,
-                        "urgentDelivery" to existingBatch.urgentDelivery,
-                        "deliveryWithinDays" to existingBatch.deliveryWithinDays,
-                        "codAmount" to existingBatch.codAmount,
-                        "unitPrice" to cleanUnitPrice,
-                        "orderTotalAmount" to existingBatch.orderTotalAmount,
-                        "orderPaidAmount" to existingBatch.orderPaidAmount,
-                        "deliveryId" to existingBatch.deliveryId,
-                        "deliveryIds" to existingBatch.effectiveDeliveryIds,
-                        "deliveredQty" to existingBatch.deliveredQty.coerceIn(0.0, 1_000_000.0),
-                        "productName" to cleanProduct,
-                        "items" to itemsMap,
-                        "productionRuns" to runsMap,
-                        "batchCode" to cleanBatch,
-                        "targetQty" to targetQty,
-                        "producedQty" to producedQty,
-                        "unit" to cleanUnit,
-                        "shiftOrLine" to cleanShift,
-                        "supervisor" to cleanSupervisor,
-                        "rawMaterialNotes" to cleanNotes,
-                        "status" to status.name,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
+                val linkedOrder = if (dec26Ctx != null && existingBatch.orderId.isNotBlank()) {
+                    getDocumentSafe(userDoc.collection("orders").document(existingBatch.orderId))
+                        ?.toObject(CustomerOrder::class.java)
+                } else {
+                    null
+                }
+                val editedBatchModel = existingBatch.copy(
+                    dateKey = normalizedDateKey,
+                    customerName = resolvedCustomerName,
+                    productName = cleanProduct,
+                    items = preservedItems,
+                    productionRuns = baseRuns,
+                    batchCode = cleanBatch,
+                    targetQty = targetQty,
+                    producedQty = producedQty,
+                    unit = cleanUnit,
+                    shiftOrLine = cleanShift,
+                    supervisor = cleanSupervisor,
+                    rawMaterialNotes = cleanNotes,
+                    rawMaterialLinks = cleanBatchLinks,
+                    status = status.name
                 )
+                val qcHandledLower = if (syncInlineQc) {
+                    qcLines
+                        .filter { it.qcQty > 0.0 && it.rawMaterialLinks.isNotEmpty() }
+                        .map { ItemCatalogUtils.normalizeItemName(it.itemName).lowercase() }
+                        .toSet()
+                } else null
+                val dec26LinkedIds = if (dec26Ctx != null) {
+                    syncDec2026BatchRawMaterialsInBatch(
+                        uid = uid,
+                        userDoc = userDoc,
+                        writeBatch = writeBatch,
+                        batch = editedBatchModel,
+                        linkedOrder = linkedOrder,
+                        context = dec26Ctx,
+                        qcHandledCountableItemsLowerOverride = qcHandledLower
+                    )
+                } else {
+                    existingBatch.linkedRawMaterialIds
+                }
+                val updateMap = mutableMapOf<String, Any>(
+                    "dateKey" to normalizedDateKey,
+                    "orderId" to existingBatch.orderId,
+                    "customerName" to resolvedCustomerName,
+                    "customerPhone" to existingBatch.customerPhone,
+                    "deliveryAddress" to existingBatch.deliveryAddress,
+                    "estimatedDeliveryDate" to existingBatch.estimatedDeliveryDate,
+                    "urgentDelivery" to existingBatch.urgentDelivery,
+                    "deliveryWithinDays" to existingBatch.deliveryWithinDays,
+                    "codAmount" to existingBatch.codAmount,
+                    "unitPrice" to cleanUnitPrice,
+                    "orderTotalAmount" to existingBatch.orderTotalAmount,
+                    "orderPaidAmount" to existingBatch.orderPaidAmount,
+                    "deliveryId" to existingBatch.deliveryId,
+                    "deliveryIds" to existingBatch.effectiveDeliveryIds,
+                    "deliveredQty" to existingBatch.deliveredQty.coerceIn(0.0, 1_000_000.0),
+                    "productName" to cleanProduct,
+                    "items" to itemsMap,
+                    "productionRuns" to runsMap,
+                    "batchCode" to cleanBatch,
+                    "targetQty" to targetQty,
+                    "producedQty" to producedQty,
+                    "unit" to cleanUnit,
+                    "shiftOrLine" to cleanShift,
+                    "supervisor" to cleanSupervisor,
+                    "rawMaterialNotes" to cleanNotes,
+                    "rawMaterialLinks" to rawMaterialLinksToMaps(cleanBatchLinks),
+                    "linkedRawMaterialIds" to dec26LinkedIds,
+                    "status" to status.name,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                writeBatch.update(docRef, updateMap)
                 upsertSavedItemsInBatch(uid, userDoc, writeBatch, catalogEntries)
+                if (syncInlineQc) {
+                    val balanceIdx = dec26Ctx?.balanceIndex ?: loadRawMaterialBalanceIndex(userDoc)
+                    syncInlineQcForProductionBatchInBatch(
+                        uid = uid,
+                        userDoc = userDoc,
+                        writeBatch = writeBatch,
+                        batchId = existingBatch.id,
+                        dateKey = normalizedDateKey,
+                        customerName = resolvedCustomerName,
+                        batchCode = cleanBatch,
+                        supervisor = cleanSupervisor,
+                        notes = cleanNotes,
+                        qcLines = qcLines,
+                        balanceIndex = balanceIdx,
+                        knownNewBatch = false
+                    )
+                }
                 val ownExcessIds = ExcessProductionCarryoverCalculator.calculateSyncTargets(
                     batchId = existingBatch.id,
                     productName = cleanProduct,
@@ -3163,6 +4126,261 @@ class DailyOpsRepository(
                 if (existingBatch == null) OperationType.CREATE else OperationType.UPDATE,
                 docPath
             )
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveMultiCustomerProductionBatch(
+        userId: String,
+        dateKey: String,
+        groups: List<MultiCustomerProductionGroupInput>,
+        onDelayedFailure: ((Throwable) -> Unit)? = null
+    ): Result<Boolean> {
+        var docPath = "users/$userId/productions"
+        return try {
+            val uid = requireMatchingUser(userId)
+            val normalizedDateKey = validateDateKey(dateKey)
+            require(groups.isNotEmpty()) { "Add at least 1 customer block." }
+            require(groups.size <= 20) { "Maximum 20 customer batches can be saved together." }
+
+            val userDoc = db.collection("users").document(uid)
+            val col = userDoc.collection("productions")
+            val isDec26 = Dec2026ProductionRawMaterialSync.isDecember2026DateKey(normalizedDateKey)
+            val dec26Ctx = if (isDec26) loadDec2026SyncContext(userDoc) else null
+            val balanceIndex = dec26Ctx?.balanceIndex ?: loadRawMaterialBalanceIndex(userDoc)
+
+            val writeBatch = db.batch()
+            val allCatalogEntries = mutableListOf<CatalogItemDraft>()
+
+            groups.forEachIndexed { gIdx, rawGroup ->
+                val cleanCustomer = DailyProductionPoolCalculator.normalizeCustomerName(rawGroup.customerName)
+                val validItems = rawGroup.items.filter { it.itemName.trim().isNotEmpty() }
+                require(validItems.isNotEmpty()) {
+                    val label = cleanCustomer.ifBlank { "Customer #${gIdx + 1}" }
+                    "$label: Add at least 1 item."
+                }
+                require(validItems.size <= 30) {
+                    val label = cleanCustomer.ifBlank { "Customer #${gIdx + 1}" }
+                    "$label: Maximum 30 items per customer."
+                }
+
+                val cleanShift = rawGroup.shiftOrLine.trim().take(60)
+                val cleanSupervisor = rawGroup.supervisor.trim().take(60)
+                val cleanNotes = rawGroup.notes.trim().take(300)
+                val cleanBatchCode = rawGroup.batchCode.trim().take(40)
+
+                val lineItems = mutableListOf<ProductionLineItem>()
+                val qcLines = mutableListOf<ProductionQcLineInput>()
+
+                validItems.forEachIndexed { iIdx, rawItem ->
+                    val cleanItemName = ItemCatalogUtils.normalizeItemName(rawItem.itemName)
+                    val cleanSize = ItemCatalogUtils.normalizeItemSize(rawItem.itemSize)
+                    val cleanUnit = rawItem.unit.trim().ifBlank { "pcs" }.take(20)
+                    val resolvedBrand = ProductionQcSyncHelper.resolveBrandType(
+                        explicitBrand = rawItem.brandType.ifBlank { rawGroup.brandType },
+                        customerName = cleanCustomer
+                    )
+                    val safeProd = rawItem.producedQty.coerceIn(0.0, 1_000_000.0)
+                    val safeQc = rawItem.qcQty.coerceIn(0.0, 1_000_000.0)
+                    val safeTarget = rawItem.targetQty.takeIf { it > 0.0 }
+                        ?: maxOf(safeProd, safeQc, 1.0)
+                    val safePrice = rawItem.unitPrice.coerceIn(0.0, 10_000_000.0)
+                    val sanitizedProdLinks = Dec2026ProductionRawMaterialSync.sanitizeLinks(
+                        rawItem.prodRawMaterialLinks
+                    )
+                    val sanitizedQcLinks = Dec2026ProductionRawMaterialSync.sanitizeLinks(
+                        rawItem.qcRawMaterialLinks
+                    )
+
+                    lineItems.add(
+                        ProductionLineItem(
+                            itemName = cleanItemName,
+                            itemSize = cleanSize,
+                            brandType = resolvedBrand,
+                            targetQty = safeTarget.coerceIn(0.001, 1_000_000.0),
+                            producedQty = safeProd,
+                            deliveredQty = 0.0,
+                            unit = cleanUnit,
+                            unitPrice = safePrice,
+                            gift = false,
+                            rawMaterialLinks = sanitizedProdLinks
+                        )
+                    )
+                    if (safeQc > 0.0) {
+                        qcLines.add(
+                            ProductionQcLineInput(
+                                lineIndex = iIdx,
+                                itemName = cleanItemName,
+                                itemSize = cleanSize,
+                                brandType = resolvedBrand,
+                                producedQty = safeProd,
+                                qcQty = safeQc,
+                                unit = cleanUnit,
+                                rawMaterialLinks = sanitizedQcLinks
+                            )
+                        )
+                    }
+                    allCatalogEntries.add(
+                        CatalogItemDraft(
+                            name = cleanItemName,
+                            defaultSize = cleanSize,
+                            defaultBrandType = resolvedBrand,
+                            unit = cleanUnit,
+                            unitPrice = safePrice,
+                            rawMaterialLinks = (sanitizedProdLinks + sanitizedQcLinks).takeIf { it.isNotEmpty() }
+                        )
+                    )
+                }
+
+                val totalTarget = lineItems.sumOf { it.targetQty }.coerceIn(0.001, 1_000_000.0)
+                val totalProduced = lineItems.sumOf { it.producedQty }.coerceIn(0.0, 1_000_000.0)
+                val primaryUnit = lineItems.first().unit
+                val primaryProduct = lineItems.joinToString(", ") { it.itemName }.take(100)
+                val totalOrderAmount = lineItems.sumOf { it.targetQty * it.unitPrice }.coerceIn(0.0, 100_000_000.0)
+                val avgUnitPrice = if (totalTarget > 0.0) (totalOrderAmount / totalTarget).coerceIn(0.0, 10_000_000.0) else 0.0
+                val batchStatus = when {
+                    totalProduced >= totalTarget - 0.001 -> ProductionStatus.COMPLETED
+                    totalProduced > 0.0 -> ProductionStatus.IN_PROGRESS
+                    else -> ProductionStatus.PLANNED
+                }
+                val initialRuns = lineItems.filter { it.producedQty > 0.0 }.map { line ->
+                    ProductionRunEntry(
+                        runDate = normalizedDateKey,
+                        itemName = line.itemName,
+                        itemSize = line.itemSize,
+                        brandType = line.brandType,
+                        qty = line.producedQty,
+                        unit = line.unit,
+                        shiftOrLine = cleanShift,
+                        supervisor = cleanSupervisor,
+                        notes = "Multi-customer run"
+                    )
+                }
+
+                val docRef = col.document()
+                docPath = docRef.path
+                val batchModel = ProductionBatch(
+                    id = docRef.id,
+                    userId = uid,
+                    dateKey = normalizedDateKey,
+                    customerName = cleanCustomer,
+                    productName = primaryProduct,
+                    items = lineItems,
+                    productionRuns = initialRuns,
+                    batchCode = cleanBatchCode,
+                    targetQty = totalTarget,
+                    producedQty = totalProduced,
+                    unit = primaryUnit,
+                    unitPrice = avgUnitPrice,
+                    orderTotalAmount = totalOrderAmount,
+                    shiftOrLine = cleanShift,
+                    supervisor = cleanSupervisor,
+                    rawMaterialNotes = cleanNotes,
+                    status = batchStatus.name
+                )
+
+                val qcHandledLower = qcLines
+                    .filter { it.qcQty > 0.0 && it.rawMaterialLinks.isNotEmpty() }
+                    .map { ItemCatalogUtils.normalizeItemName(it.itemName).lowercase() }
+                    .toSet()
+
+                val dec26LinkedIds = if (dec26Ctx != null && isDec26) {
+                    syncDec2026BatchRawMaterialsInBatch(
+                        uid = uid,
+                        userDoc = userDoc,
+                        writeBatch = writeBatch,
+                        batch = batchModel,
+                        linkedOrder = null,
+                        context = dec26Ctx,
+                        knownNewBatch = true,
+                        qcHandledCountableItemsLowerOverride = qcHandledLower
+                    )
+                } else {
+                    emptyList()
+                }
+
+                writeBatch.set(
+                    docRef,
+                    mapOf(
+                        "userId" to uid,
+                        "dateKey" to normalizedDateKey,
+                        "orderId" to "",
+                        "customerName" to cleanCustomer,
+                        "customerPhone" to "",
+                        "deliveryAddress" to "",
+                        "estimatedDeliveryDate" to "",
+                        "urgentDelivery" to false,
+                        "deliveryWithinDays" to 0,
+                        "codAmount" to 0.0,
+                        "unitPrice" to avgUnitPrice,
+                        "orderTotalAmount" to totalOrderAmount,
+                        "orderPaidAmount" to 0.0,
+                        "deliveryId" to "",
+                        "deliveryIds" to emptyList<String>(),
+                        "deliveredQty" to 0.0,
+                        "productName" to primaryProduct,
+                        "items" to productionLineItemsToMaps(lineItems),
+                        "productionRuns" to productionRunsToMaps(initialRuns, normalizedDateKey),
+                        "batchCode" to cleanBatchCode,
+                        "targetQty" to totalTarget,
+                        "producedQty" to totalProduced,
+                        "unit" to primaryUnit,
+                        "shiftOrLine" to cleanShift,
+                        "supervisor" to cleanSupervisor,
+                        "rawMaterialNotes" to cleanNotes,
+                        "linkedRawMaterialIds" to dec26LinkedIds,
+                        "status" to batchStatus.name,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+
+                if (qcLines.isNotEmpty()) {
+                    syncInlineQcForProductionBatchInBatch(
+                        uid = uid,
+                        userDoc = userDoc,
+                        writeBatch = writeBatch,
+                        batchId = docRef.id,
+                        dateKey = normalizedDateKey,
+                        customerName = cleanCustomer,
+                        batchCode = cleanBatchCode,
+                        supervisor = cleanSupervisor,
+                        notes = cleanNotes,
+                        qcLines = qcLines,
+                        balanceIndex = balanceIndex,
+                        knownNewBatch = true
+                    )
+                }
+                syncExcessProductionToDailyPoolInBatch(
+                    uid = uid,
+                    userDoc = userDoc,
+                    writeBatch = writeBatch,
+                    batchId = docRef.id,
+                    dateKey = normalizedDateKey,
+                    customerName = cleanCustomer,
+                    productName = primaryProduct,
+                    batchCode = cleanBatchCode,
+                    targetQty = totalTarget,
+                    producedQty = totalProduced,
+                    deliveredQty = 0.0,
+                    unit = primaryUnit,
+                    shiftOrLine = cleanShift,
+                    supervisor = cleanSupervisor,
+                    items = lineItems,
+                    knownNewBatch = true
+                )
+            }
+
+            if (allCatalogEntries.isNotEmpty()) {
+                upsertSavedItemsInBatch(uid, userDoc, writeBatch, allCatalogEntries)
+            }
+
+            val synced = writeBatch.commit().awaitWrite(OperationType.CREATE, docPath, onDelayedFailure)
+            Result.success(synced)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
             Result.failure(e)
         }
     }
@@ -3235,6 +4453,34 @@ class DailyOpsRepository(
             }
 
             val writeBatch = db.batch()
+            val orderDoc = if (latestBatch.orderId.isNotBlank()) {
+                getDocumentSafe(userDoc.collection("orders").document(latestBatch.orderId))
+            } else {
+                null
+            }
+            val linkedOrder = orderDoc?.toObject(CustomerOrder::class.java)
+            val needsDec26Sync = Dec2026ProductionRawMaterialSync.isDecember2026DateKey(latestBatch.dateKey) ||
+                latestBatch.linkedRawMaterialIds.isNotEmpty()
+            val updatedBatchForDec26 = latestBatch.copy(
+                producedQty = newProducedQty,
+                items = updatedItems,
+                productionRuns = allRuns,
+                status = nextStatus.name
+            )
+            val dec26LinkedIds = if (needsDec26Sync) {
+                val dec26Ctx = loadDec2026SyncContext(userDoc)
+                syncDec2026BatchRawMaterialsInBatch(
+                    uid = uid,
+                    userDoc = userDoc,
+                    writeBatch = writeBatch,
+                    batch = updatedBatchForDec26,
+                    linkedOrder = linkedOrder,
+                    context = dec26Ctx
+                )
+            } else {
+                latestBatch.linkedRawMaterialIds
+            }
+
             writeBatch.update(
                 prodRef,
                 mapOf(
@@ -3248,28 +4494,26 @@ class DailyOpsRepository(
                     "customerName" to latestBatch.customerName,
                     "customerPhone" to latestBatch.customerPhone,
                     "deliveryAddress" to latestBatch.deliveryAddress,
+                    "linkedRawMaterialIds" to dec26LinkedIds,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             )
 
-            if (latestBatch.orderId.isNotBlank()) {
-                val orderDoc = getDocumentSafe(userDoc.collection("orders").document(latestBatch.orderId))
-                if (orderDoc != null && orderDoc.exists()) {
-                    val curOrderStatus = orderDoc.getString("status") ?: OrderStatus.PENDING.name
-                    if (curOrderStatus != OrderStatus.CANCELLED.name && curOrderStatus != "DELIVERED") {
-                        val nextOrderStatus = if (nextStatus == ProductionStatus.COMPLETED) {
-                            OrderStatus.READY.name
-                        } else {
-                            OrderStatus.IN_PRODUCTION.name
-                        }
-                        writeBatch.update(
-                            orderDoc.reference,
-                            mapOf(
-                                "status" to nextOrderStatus,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        )
+            if (orderDoc != null && orderDoc.exists()) {
+                val curOrderStatus = orderDoc.getString("status") ?: OrderStatus.PENDING.name
+                if (curOrderStatus != OrderStatus.CANCELLED.name && curOrderStatus != "DELIVERED") {
+                    val nextOrderStatus = if (nextStatus == ProductionStatus.COMPLETED) {
+                        OrderStatus.READY.name
+                    } else {
+                        OrderStatus.IN_PRODUCTION.name
                     }
+                    writeBatch.update(
+                        orderDoc.reference,
+                        mapOf(
+                            "status" to nextOrderStatus,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
                 }
             }
 
@@ -3312,11 +4556,8 @@ class DailyOpsRepository(
             )
             writeBatch.commit().awaitWrite(OperationType.UPDATE, docPath, onDelayedFailure)
             Result.success(
-                latestBatch.copy(
-                    producedQty = newProducedQty,
-                    items = updatedItems,
-                    productionRuns = allRuns,
-                    status = nextStatus.name
+                updatedBatchForDec26.copy(
+                    linkedRawMaterialIds = dec26LinkedIds
                 )
             )
         } catch (e: CancellationException) {
@@ -3333,6 +4574,7 @@ class DailyOpsRepository(
         producedQty: Double,
         status: ProductionStatus,
         updatedItems: List<ProductionLineItem> = batch.items,
+        runDate: String = "",
         onDelayedFailure: ((Throwable) -> Unit)? = null
     ): Result<Boolean> {
         var docPath = "users/$userId/productions/${batch.id}"
@@ -3350,7 +4592,9 @@ class DailyOpsRepository(
             }
             val itemsMap = productionLineItemsToMaps(preservedItems)
 
-            val todayRunDate = DateKeyUtils.todayKey()
+            val todayRunDate = DateKeyUtils.normalizeDateKey(runDate)
+                ?: DateKeyUtils.normalizeDateKey(batch.dateKey)
+                ?: DateKeyUtils.todayKey()
             val updatedRuns = batch.productionRuns.toMutableList()
             if (updatedRuns.isEmpty() && batch.producedQty > 0.0) {
                 updatedRuns.add(
@@ -3385,6 +4629,30 @@ class DailyOpsRepository(
 
             val userDoc = db.collection("users").document(uid)
             val writeBatch = db.batch()
+            val needsDec26Sync = Dec2026ProductionRawMaterialSync.isDecember2026DateKey(batch.dateKey) ||
+                batch.linkedRawMaterialIds.isNotEmpty()
+            val dec26LinkedIds = if (needsDec26Sync) {
+                val linkedOrder = if (batch.orderId.isNotBlank()) {
+                    getDocumentSafe(userDoc.collection("orders").document(batch.orderId))
+                        ?.toObject(CustomerOrder::class.java)
+                } else null
+                val dec26Ctx = loadDec2026SyncContext(userDoc)
+                syncDec2026BatchRawMaterialsInBatch(
+                    uid = uid,
+                    userDoc = userDoc,
+                    writeBatch = writeBatch,
+                    batch = batch.copy(
+                        producedQty = producedQty,
+                        items = preservedItems,
+                        productionRuns = updatedRuns,
+                        status = status.name
+                    ),
+                    linkedOrder = linkedOrder,
+                    context = dec26Ctx
+                )
+            } else {
+                batch.linkedRawMaterialIds
+            }
             writeBatch.update(
                 docRef,
                 mapOf(
@@ -3398,6 +4666,7 @@ class DailyOpsRepository(
                     "customerName" to batch.customerName,
                     "customerPhone" to batch.customerPhone,
                     "deliveryAddress" to batch.deliveryAddress,
+                    "linkedRawMaterialIds" to dec26LinkedIds,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             )
@@ -3462,6 +4731,8 @@ class DailyOpsRepository(
         dueAmount: Double = 0.0,
         paymentMethod: String = "",
         collectedBy: String = "",
+        chequeNumber: String = "",
+        chequePersonName: String = "",
         notes: String,
         dailyProdConsumptions: List<DailyProductionConsumption> = emptyList(),
         onDelayedFailure: ((Throwable) -> Unit)? = null
@@ -3667,17 +4938,46 @@ class DailyOpsRepository(
             }
             val cleanMethod = paymentMethod.trim().take(60)
             val cleanCollector = collectedBy.trim().take(80)
+            val isCheque = resolvedTerm != DeliveryPaymentTerm.COD && PaymentChannels.isChequeMethod(cleanMethod)
+            val cleanChequeNumber = if (isCheque) chequeNumber.trim().take(60) else ""
+            val cleanChequePerson = if (isCheque) chequePersonName.trim().take(80) else ""
             val existingHist = existingDelivery?.paymentHistory.orEmpty()
+            val prevDelivDate = DateKeyUtils.normalizeDateKey(existingDelivery?.dateKey.orEmpty())
+                ?: existingDelivery?.dateKey.orEmpty()
+            val prevDelivLastPaid = DateKeyUtils.normalizeDateKey(existingDelivery?.lastPaidDate.orEmpty())
+                ?: existingDelivery?.lastPaidDate.orEmpty()
+            val canSyncInitialDelivPaidDate = existingDelivery != null &&
+                normalizedDispatchDateKey != prevDelivDate &&
+                existingHist.size <= 1 &&
+                (prevDelivLastPaid.isBlank() || prevDelivLastPaid == prevDelivDate) &&
+                (existingHist.isEmpty() ||
+                    (DateKeyUtils.normalizeDateKey(existingHist[0].paidDate) ?: existingHist[0].paidDate) == prevDelivDate ||
+                    existingHist[0].paidDate.isBlank())
             val resolvedPaymentHistoryMaps = if (existingHist.isNotEmpty()) {
-                existingHist.takeLast(50).map { entry ->
-                    mapOf(
-                        "amount" to entry.amount.coerceIn(0.01, 100_000_000.0),
-                        "paidDate" to (DateKeyUtils.normalizeDateKey(entry.paidDate) ?: normalizedDispatchDateKey),
-                        "paymentMethod" to entry.paymentMethod.trim().ifBlank { "Cash" }.take(60),
-                        "collectedBy" to entry.collectedBy.trim().take(80),
-                        "referenceNote" to entry.referenceNote.trim().take(150)
+                val updatedList = existingHist.toMutableList()
+                if (canSyncInitialDelivPaidDate && updatedList.size == 1) {
+                    updatedList[0] = updatedList[0].copy(paidDate = normalizedDispatchDateKey)
+                }
+                if (isCheque || cleanMethod.isNotBlank() || cleanCollector.isNotBlank()) {
+                    val lastIdx = updatedList.lastIndex
+                    val lastEntry = updatedList[lastIdx]
+                    val nextMethod = cleanMethod.ifBlank { lastEntry.paymentMethod }.ifBlank { "Cash" }
+                    val nextIsCheque = PaymentChannels.isChequeMethod(nextMethod)
+                    val nextChequeNum = if (nextIsCheque) cleanChequeNumber.ifBlank { lastEntry.chequeNumber } else ""
+                    val nextChequePerson = if (nextIsCheque) cleanChequePerson.ifBlank { lastEntry.chequePersonName } else ""
+                    updatedList[lastIdx] = lastEntry.copy(
+                        paymentMethod = nextMethod,
+                        collectedBy = cleanCollector.ifBlank { lastEntry.collectedBy },
+                        chequeNumber = nextChequeNum,
+                        chequePersonName = nextChequePerson,
+                        referenceNote = if (nextIsCheque) {
+                            PaymentChannels.formatChequeReference(nextChequeNum, lastEntry.referenceNote)
+                        } else {
+                            lastEntry.referenceNote
+                        }
                     )
                 }
+                paymentHistoryToMaps(updatedList, normalizedDispatchDateKey, "Cash")
             } else if (resolvedFinalPaid > 0.0 && resolvedTerm != DeliveryPaymentTerm.COD) {
                 listOf(
                     mapOf(
@@ -3685,23 +4985,43 @@ class DailyOpsRepository(
                         "paidDate" to normalizedDispatchDateKey,
                         "paymentMethod" to cleanMethod.ifBlank { "Cash" },
                         "collectedBy" to cleanCollector,
-                        "referenceNote" to "Paid at dispatch"
+                        "referenceNote" to if (isCheque) {
+                            PaymentChannels.formatChequeReference(cleanChequeNumber, "Paid at dispatch")
+                        } else {
+                            "Paid at dispatch"
+                        },
+                        "chequeNumber" to cleanChequeNumber,
+                        "chequePersonName" to cleanChequePerson
                     )
                 )
             } else {
                 emptyList()
             }
+            val hasIncomingPaymentMeta = resolvedTerm != DeliveryPaymentTerm.COD &&
+                (resolvedFinalPaid > 0.0 || cleanChequeNumber.isNotBlank() || cleanChequePerson.isNotBlank())
             val resolvedLastPaidDate = when {
+                canSyncInitialDelivPaidDate && resolvedFinalPaid > 0.0 && resolvedTerm != DeliveryPaymentTerm.COD -> normalizedDispatchDateKey
                 existingDelivery?.lastPaidDate?.isNotBlank() == true -> existingDelivery.lastPaidDate
                 resolvedFinalPaid > 0.0 && resolvedTerm != DeliveryPaymentTerm.COD -> normalizedDispatchDateKey
                 else -> ""
             }
             val resolvedLastMethod = when {
+                hasIncomingPaymentMeta && cleanMethod.isNotBlank() -> cleanMethod
                 existingDelivery?.lastPaymentMethod?.isNotBlank() == true -> existingDelivery.lastPaymentMethod
-                resolvedFinalPaid > 0.0 && resolvedTerm != DeliveryPaymentTerm.COD -> cleanMethod.ifBlank { "Cash" }
+                resolvedFinalPaid > 0.0 && resolvedTerm != DeliveryPaymentTerm.COD -> "Cash"
                 else -> ""
             }
-            val resolvedLastCollector = existingDelivery?.lastCollectedBy?.takeIf { it.isNotBlank() } ?: cleanCollector
+            val resolvedLastCollector = cleanCollector.ifBlank { existingDelivery?.lastCollectedBy.orEmpty() }
+            val resolvedLastChequeNumber = if (PaymentChannels.isChequeMethod(resolvedLastMethod)) {
+                cleanChequeNumber.ifBlank { existingDelivery?.lastChequeNumber.orEmpty() }
+            } else {
+                ""
+            }
+            val resolvedLastChequePerson = if (PaymentChannels.isChequeMethod(resolvedLastMethod)) {
+                cleanChequePerson.ifBlank { existingDelivery?.lastChequePersonName.orEmpty() }
+            } else {
+                ""
+            }
             val cleanFee = deliveryFee.coerceIn(0.0, 1_000_000.0)
 
             val itemsSummary = if (cleanDispatchedItems.isNotEmpty()) {
@@ -3795,6 +5115,8 @@ class DailyOpsRepository(
                         "lastPaidDate" to resolvedLastPaidDate,
                         "lastPaymentMethod" to resolvedLastMethod,
                         "lastCollectedBy" to resolvedLastCollector,
+                        "lastChequeNumber" to resolvedLastChequeNumber,
+                        "lastChequePersonName" to resolvedLastChequePerson,
                         "paymentHistory" to resolvedPaymentHistoryMaps,
                         "codAmount" to cleanCod,
                         "deliveryFee" to cleanFee,
@@ -3837,6 +5159,8 @@ class DailyOpsRepository(
                         "lastPaidDate" to resolvedLastPaidDate,
                         "lastPaymentMethod" to resolvedLastMethod,
                         "lastCollectedBy" to resolvedLastCollector,
+                        "lastChequeNumber" to resolvedLastChequeNumber,
+                        "lastChequePersonName" to resolvedLastChequePerson,
                         "paymentHistory" to resolvedPaymentHistoryMaps,
                         "codAmount" to cleanCod,
                         "deliveryFee" to cleanFee,
@@ -3850,6 +5174,48 @@ class DailyOpsRepository(
             }
 
             val allRuns = (latestBatch.productionRuns + extraRuns).takeLast(100)
+            val linkedOrder = orderDoc?.toObject(CustomerOrder::class.java)
+            val resolvedBatchLinks = Dec2026ProductionRawMaterialSync.sanitizeLinks(
+                batch.rawMaterialLinks.ifEmpty { latestBatch.rawMaterialLinks }
+            )
+            val needsDec26Sync = Dec2026ProductionRawMaterialSync.isDecember2026DateKey(normalizedBatchDateKey) ||
+                latestBatch.linkedRawMaterialIds.isNotEmpty()
+            val dec26LinkedIds = if (needsDec26Sync) {
+                val dec26Overrides = buildMap<String, List<RawMaterialLinkSpec>> {
+                    finalMergedProdItems.forEach { line ->
+                        val links = line.rawMaterialLinks.ifEmpty {
+                            if (finalMergedProdItems.size == 1) resolvedBatchLinks else emptyList()
+                        }
+                        if (links.isNotEmpty()) {
+                            put(ItemCatalogUtils.normalizeItemName(line.itemName).lowercase(), links)
+                        }
+                    }
+                    if (finalMergedProdItems.isEmpty() && resolvedBatchLinks.isNotEmpty()) {
+                        put(ItemCatalogUtils.normalizeItemName(resolvedBatchProductName).lowercase(), resolvedBatchLinks)
+                    }
+                }
+                val dec26Ctx = loadDec2026SyncContext(userDoc, itemOverrides = dec26Overrides)
+                syncDec2026BatchRawMaterialsInBatch(
+                    uid = uid,
+                    userDoc = userDoc,
+                    writeBatch = writeBatch,
+                    batch = latestBatch.copy(
+                        dateKey = normalizedBatchDateKey,
+                        productName = resolvedBatchProductName,
+                        targetQty = resolvedBatchTargetQty,
+                        producedQty = nextTotalProduced,
+                        deliveredQty = nextTotalDelivered,
+                        items = finalMergedProdItems,
+                        productionRuns = allRuns,
+                        rawMaterialLinks = resolvedBatchLinks,
+                        status = newProdStatus.name
+                    ),
+                    linkedOrder = linkedOrder,
+                    context = dec26Ctx
+                )
+            } else {
+                latestBatch.linkedRawMaterialIds
+            }
             writeBatch.update(
                 prodRef,
                 mapOf(
@@ -3862,6 +5228,7 @@ class DailyOpsRepository(
                     "shiftOrLine" to batch.shiftOrLine.trim().take(60),
                     "supervisor" to batch.supervisor.trim().take(60),
                     "rawMaterialNotes" to batch.rawMaterialNotes.trim().take(300),
+                    "rawMaterialLinks" to rawMaterialLinksToMaps(resolvedBatchLinks),
                     "producedQty" to nextTotalProduced,
                     "deliveredQty" to nextTotalDelivered,
                     "items" to productionLineItemsToMaps(finalMergedProdItems),
@@ -3872,6 +5239,7 @@ class DailyOpsRepository(
                     "customerName" to cleanCustomer,
                     "customerPhone" to cleanPhone,
                     "deliveryAddress" to cleanAddress,
+                    "linkedRawMaterialIds" to dec26LinkedIds,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             )
@@ -3973,6 +5341,36 @@ class DailyOpsRepository(
                     previousBatchHadExcess = true
                 )
             }
+            val rmIdsToDelete = existingBatch?.linkedRawMaterialIds.orEmpty().toMutableSet()
+            val bySourceRmSnap = getQuerySafe(
+                userDoc.collection("rawMaterialEntries").whereEqualTo("sourceId", productionId)
+            )
+            bySourceRmSnap?.documents?.forEach { rDoc ->
+                if (rDoc.id.startsWith("auto_dec26_") ||
+                    rDoc.getString("referenceNo") == Dec2026ProductionRawMaterialSync.AUTO_DEC26_REF
+                ) {
+                    rmIdsToDelete.add(rDoc.id)
+                }
+            }
+            val qcPrefix = ProductionQcSyncHelper.buildDeterministicQcDocPrefix(productionId)
+            val linkedQcSnap = getQuerySafe(
+                userDoc.collection("qcRecords")
+                    .whereGreaterThanOrEqualTo(FieldPath.documentId(), qcPrefix)
+                    .whereLessThan(FieldPath.documentId(), "$qcPrefix\uf8ff")
+            )
+            linkedQcSnap?.documents?.forEach { qDoc ->
+                val qcObj = qDoc.toObject(QcRecord::class.java)
+                qcObj?.linkedRawMaterialIds.orEmpty().forEach { rmId ->
+                    if (rmId.isNotBlank()) rmIdsToDelete.add(rmId)
+                }
+                qcObj?.rawMaterialLinks.orEmpty().forEach { link ->
+                    if (link.outEntryId.isNotBlank()) rmIdsToDelete.add(link.outEntryId)
+                }
+                writeBatch.delete(qDoc.reference)
+            }
+            rmIdsToDelete.filter { it.isNotBlank() }.forEach { rmId ->
+                writeBatch.delete(userDoc.collection("rawMaterialEntries").document(rmId))
+            }
             writeBatch.delete(docRef)
             writeBatch.commit().await()
             Result.success(Unit)
@@ -4014,6 +5412,10 @@ class DailyOpsRepository(
         courierChargePayer: com.example.data.model.CourierChargePayer = com.example.data.model.CourierChargePayer.COMPANY,
         notes: String,
         status: DeliveryStatus,
+        paymentMethod: String = delivery.lastPaymentMethod,
+        collectedBy: String = delivery.lastCollectedBy,
+        chequeNumber: String = delivery.lastChequeNumber,
+        chequePersonName: String = delivery.lastChequePersonName,
         onDelayedFailure: ((Throwable) -> Unit)? = null
     ): Result<Boolean> {
         var docPath = "users/$userId/deliveries/${delivery.id}"
@@ -4028,7 +5430,7 @@ class DailyOpsRepository(
             val cleanConditionAmt = if (conditionEnabled) conditionAmount.coerceIn(0.0, 100_000_000.0) else 0.0
             val cleanConditionReceived = conditionEnabled && conditionReceived
             val cleanConditionReceivedDate = if (cleanConditionReceived) {
-                validateDateKey(conditionReceivedDate.ifBlank { DateKeyUtils.todayKey() })
+                validateDateKey(conditionReceivedDate.ifBlank { normalizedDateKey })
             } else {
                 ""
             }
@@ -4060,6 +5462,70 @@ class DailyOpsRepository(
                 else -> cleanDue
             }
 
+            val cleanMethod = paymentMethod.trim().take(60)
+            val cleanCollector = collectedBy.trim().take(80)
+            val isCheque = resolvedTerm != DeliveryPaymentTerm.COD && PaymentChannels.isChequeMethod(cleanMethod)
+            val cleanChequeNumber = if (isCheque) chequeNumber.trim().take(60) else ""
+            val cleanChequePerson = if (isCheque) chequePersonName.trim().take(80) else ""
+            val hasPaymentMeta = resolvedTerm != DeliveryPaymentTerm.COD &&
+                (cleanPaid > 0.0 || cleanChequeNumber.isNotBlank() || cleanChequePerson.isNotBlank())
+            val resolvedLastMethod = if (hasPaymentMeta) cleanMethod.ifBlank { "Cash" } else ""
+            val resolvedLastCollector = if (hasPaymentMeta) cleanCollector else ""
+            val prevDeliveryDate = DateKeyUtils.normalizeDateKey(delivery.dateKey) ?: delivery.dateKey
+            val prevLastPaidDate = DateKeyUtils.normalizeDateKey(delivery.lastPaidDate) ?: delivery.lastPaidDate
+            val existingHist = delivery.paymentHistory.toMutableList()
+            val canSyncInitialPaidDate = normalizedDateKey != prevDeliveryDate &&
+                existingHist.size <= 1 &&
+                (prevLastPaidDate.isBlank() || prevLastPaidDate == prevDeliveryDate) &&
+                (existingHist.isEmpty() ||
+                    (DateKeyUtils.normalizeDateKey(existingHist[0].paidDate) ?: existingHist[0].paidDate) == prevDeliveryDate ||
+                    existingHist[0].paidDate.isBlank())
+            val resolvedLastPaidDate = when {
+                !hasPaymentMeta -> ""
+                canSyncInitialPaidDate -> normalizedDateKey
+                delivery.lastPaidDate.isNotBlank() -> delivery.lastPaidDate
+                else -> normalizedDateKey
+            }
+            val resolvedHistMaps = when {
+                cleanPaid <= 0.0 -> emptyList()
+                existingHist.isEmpty() -> listOf(
+                    mapOf(
+                        "amount" to cleanPaid.coerceIn(0.01, 100_000_000.0),
+                        "paidDate" to normalizedDateKey,
+                        "paymentMethod" to resolvedLastMethod.ifBlank { "Cash" },
+                        "collectedBy" to resolvedLastCollector,
+                        "referenceNote" to if (isCheque) {
+                            PaymentChannels.formatChequeReference(cleanChequeNumber, "Delivery payment")
+                        } else {
+                            "Delivery payment"
+                        },
+                        "chequeNumber" to cleanChequeNumber,
+                        "chequePersonName" to cleanChequePerson
+                    )
+                )
+                else -> {
+                    if (canSyncInitialPaidDate && existingHist.size == 1) {
+                        existingHist[0] = existingHist[0].copy(paidDate = normalizedDateKey)
+                    }
+                    if (hasPaymentMeta) {
+                        val lastIdx = existingHist.lastIndex
+                        val lastEntry = existingHist[lastIdx]
+                        existingHist[lastIdx] = lastEntry.copy(
+                            paymentMethod = resolvedLastMethod.ifBlank { lastEntry.paymentMethod },
+                            collectedBy = resolvedLastCollector.ifBlank { lastEntry.collectedBy },
+                            chequeNumber = cleanChequeNumber,
+                            chequePersonName = cleanChequePerson,
+                            referenceNote = if (isCheque) {
+                                PaymentChannels.formatChequeReference(cleanChequeNumber, lastEntry.referenceNote)
+                            } else {
+                                lastEntry.referenceNote
+                            }
+                        )
+                    }
+                    paymentHistoryToMaps(existingHist, normalizedDateKey, resolvedLastMethod.ifBlank { "Cash" })
+                }
+            }
+
             val docRef = db.collection("users").document(uid).collection("deliveries").document(delivery.id)
             docPath = docRef.path
             val synced = docRef.update(
@@ -4086,6 +5552,12 @@ class DailyOpsRepository(
                     "paymentTerm" to resolvedTerm.name,
                     "paidAmount" to cleanPaid,
                     "dueAmount" to finalDue,
+                    "lastPaidDate" to resolvedLastPaidDate,
+                    "lastPaymentMethod" to resolvedLastMethod,
+                    "lastCollectedBy" to resolvedLastCollector,
+                    "lastChequeNumber" to cleanChequeNumber,
+                    "lastChequePersonName" to cleanChequePerson,
+                    "paymentHistory" to resolvedHistMaps,
                     "codAmount" to finalCod,
                     "deliveryFee" to deliveryFee.coerceIn(0.0, 1_000_000.0),
                     "courierChargePayer" to courierChargePayer.name,
@@ -4112,6 +5584,8 @@ class DailyOpsRepository(
         collectedBy: String,
         referenceNote: String,
         alsoSyncLinkedOrder: Boolean = true,
+        chequeNumber: String = "",
+        chequePersonName: String = "",
         onDelayedFailure: ((Throwable) -> Unit)? = null
     ): Result<Boolean> {
         var docPath = "users/$userId/deliveries/${delivery.id}"
@@ -4121,7 +5595,11 @@ class DailyOpsRepository(
             val normalizedPaidDate = validateDateKey(paidDate)
             val cleanMethod = paymentMethod.trim().ifBlank { "Cash" }.take(60)
             val cleanCollector = collectedBy.trim().take(80)
-            val cleanRef = referenceNote.trim().take(150)
+            val isCheque = PaymentChannels.isChequeMethod(cleanMethod)
+            val cleanChequeNumber = if (isCheque) chequeNumber.trim().take(60) else ""
+            val cleanChequePerson = if (isCheque) chequePersonName.trim().take(80) else ""
+            val rawRef = referenceNote.trim().take(150)
+            val cleanRef = if (isCheque) PaymentChannels.formatChequeReference(cleanChequeNumber, rawRef) else rawRef
 
             val userDoc = db.collection("users").document(uid)
             val delivRef = userDoc.collection("deliveries").document(delivery.id)
@@ -4155,7 +5633,9 @@ class DailyOpsRepository(
                             ?: normalizedPaidDate,
                         paymentMethod = latestDeliv.lastPaymentMethod.ifBlank { "Previous Payment" },
                         collectedBy = latestDeliv.lastCollectedBy.trim().take(80),
-                        referenceNote = "Prior paid balance"
+                        referenceNote = "Prior paid balance",
+                        chequeNumber = latestDeliv.lastChequeNumber.trim().take(60),
+                        chequePersonName = latestDeliv.lastChequePersonName.trim().take(80)
                     )
                 )
             }
@@ -4165,18 +5645,12 @@ class DailyOpsRepository(
                     paidDate = normalizedPaidDate,
                     paymentMethod = cleanMethod,
                     collectedBy = cleanCollector,
-                    referenceNote = cleanRef
+                    referenceNote = cleanRef,
+                    chequeNumber = cleanChequeNumber,
+                    chequePersonName = cleanChequePerson
                 )
             )
-            val boundedHistoryMaps = baseHistory.takeLast(50).map { entry ->
-                mapOf(
-                    "amount" to entry.amount.coerceIn(0.01, 100_000_000.0),
-                    "paidDate" to (DateKeyUtils.normalizeDateKey(entry.paidDate) ?: normalizedPaidDate),
-                    "paymentMethod" to entry.paymentMethod.trim().ifBlank { cleanMethod }.take(60),
-                    "collectedBy" to entry.collectedBy.trim().take(80),
-                    "referenceNote" to entry.referenceNote.trim().take(150)
-                )
-            }
+            val boundedHistoryMaps = paymentHistoryToMaps(baseHistory, normalizedPaidDate, cleanMethod)
 
             val writeBatch = db.batch()
             writeBatch.update(
@@ -4189,6 +5663,8 @@ class DailyOpsRepository(
                     "lastPaidDate" to normalizedPaidDate,
                     "lastPaymentMethod" to cleanMethod,
                     "lastCollectedBy" to cleanCollector,
+                    "lastChequeNumber" to cleanChequeNumber,
+                    "lastChequePersonName" to cleanChequePerson,
                     "paymentHistory" to boundedHistoryMaps,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -4223,9 +5699,17 @@ class DailyOpsRepository(
                                     paidDate = DateKeyUtils.normalizeDateKey(latestOrder.dateKey) ?: normalizedPaidDate,
                                     paymentMethod = latestOrder.lastPaymentMethod.ifBlank { "Previous Payment" },
                                     collectedBy = latestOrder.lastCollectedBy.trim().take(80),
-                                    referenceNote = "Prior paid balance"
+                                    referenceNote = "Prior paid balance",
+                                    chequeNumber = latestOrder.lastChequeNumber.trim().take(60),
+                                    chequePersonName = latestOrder.lastChequePersonName.trim().take(80)
                                 )
                             )
+                        }
+                        val fallbackOrderNote = "Delivery #${latestDeliv.dispatchNumber} payment"
+                        val orderEntryRef = if (isCheque) {
+                            PaymentChannels.formatChequeReference(cleanChequeNumber, rawRef.ifBlank { fallbackOrderNote })
+                        } else {
+                            cleanRef.ifBlank { fallbackOrderNote }
                         }
                         orderHistory.add(
                             PaymentEntry(
@@ -4233,18 +5717,12 @@ class DailyOpsRepository(
                                 paidDate = normalizedPaidDate,
                                 paymentMethod = cleanMethod,
                                 collectedBy = cleanCollector,
-                                referenceNote = cleanRef.ifBlank { "Delivery #${latestDeliv.dispatchNumber} payment" }
+                                referenceNote = orderEntryRef,
+                                chequeNumber = cleanChequeNumber,
+                                chequePersonName = cleanChequePerson
                             )
                         )
-                        val orderHistMaps = orderHistory.takeLast(50).map { entry ->
-                            mapOf(
-                                "amount" to entry.amount.coerceIn(0.01, 100_000_000.0),
-                                "paidDate" to (DateKeyUtils.normalizeDateKey(entry.paidDate) ?: normalizedPaidDate),
-                                "paymentMethod" to entry.paymentMethod.trim().ifBlank { cleanMethod }.take(60),
-                                "collectedBy" to entry.collectedBy.trim().take(80),
-                                "referenceNote" to entry.referenceNote.trim().take(150)
-                            )
-                        }
+                        val orderHistMaps = paymentHistoryToMaps(orderHistory, normalizedPaidDate, cleanMethod)
                         writeBatch.update(
                             orderRef,
                             mapOf(
@@ -4253,6 +5731,8 @@ class DailyOpsRepository(
                                 "lastPaidDate" to normalizedPaidDate,
                                 "lastPaymentMethod" to cleanMethod,
                                 "lastCollectedBy" to cleanCollector,
+                                "lastChequeNumber" to cleanChequeNumber,
+                                "lastChequePersonName" to cleanChequePerson,
                                 "paymentHistory" to orderHistMaps,
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
@@ -4357,7 +5837,9 @@ class DailyOpsRepository(
                                     paidDate = DateKeyUtils.normalizeDateKey(latestOrder.dateKey) ?: normalizedReceivedDate,
                                     paymentMethod = latestOrder.lastPaymentMethod.ifBlank { "Previous Payment" },
                                     collectedBy = latestOrder.lastCollectedBy.trim().take(80),
-                                    referenceNote = "Prior paid balance"
+                                    referenceNote = "Prior paid balance",
+                                    chequeNumber = latestOrder.lastChequeNumber.trim().take(60),
+                                    chequePersonName = latestOrder.lastChequePersonName.trim().take(80)
                                 )
                             )
                         }
@@ -4370,15 +5852,7 @@ class DailyOpsRepository(
                                 referenceNote = challanRef
                             )
                         )
-                        val boundedHistoryMaps = baseHistory.takeLast(50).map { entry ->
-                            mapOf(
-                                "amount" to entry.amount.coerceIn(0.01, 100_000_000.0),
-                                "paidDate" to (DateKeyUtils.normalizeDateKey(entry.paidDate) ?: normalizedReceivedDate),
-                                "paymentMethod" to entry.paymentMethod.trim().ifBlank { methodStr }.take(60),
-                                "collectedBy" to entry.collectedBy.trim().take(80),
-                                "referenceNote" to entry.referenceNote.trim().take(150)
-                            )
-                        }
+                        val boundedHistoryMaps = paymentHistoryToMaps(baseHistory, normalizedReceivedDate, methodStr)
 
                         writeBatch.update(
                             orderRef,
@@ -4388,6 +5862,8 @@ class DailyOpsRepository(
                                 "lastPaidDate" to normalizedReceivedDate,
                                 "lastPaymentMethod" to methodStr,
                                 "lastCollectedBy" to cleanCollector,
+                                "lastChequeNumber" to "",
+                                "lastChequePersonName" to "",
                                 "paymentHistory" to boundedHistoryMaps,
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )

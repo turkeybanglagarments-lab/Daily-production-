@@ -93,6 +93,13 @@ class DailyOpsAiViewModel : ViewModel() {
     private val _uiState = MutableStateFlow<AiUiState>(AiUiState.Idle)
     val uiState: StateFlow<AiUiState> = _uiState.asStateFlow()
 
+    private val _searchAiState = MutableStateFlow<AiUiState>(AiUiState.Idle)
+    val searchAiState: StateFlow<AiUiState> = _searchAiState.asStateFlow()
+
+    fun clearSearchAiState() {
+        _searchAiState.value = AiUiState.Idle
+    }
+
     private fun isTransientAiFailure(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) {
             return true
@@ -153,6 +160,59 @@ class DailyOpsAiViewModel : ViewModel() {
             toolTitle = "AI Assistant",
             prompt = "User question: $clean\n\nLive DailyOps Data:\n$contextBlock"
         )
+    }
+
+    fun searchAndFormat(
+        userQuery: String,
+        dashboard: DailyOpsDashboardUi,
+        matchedContext: String
+    ) {
+        val clean = userQuery.trim()
+        if (clean.isEmpty()) return
+        val contextBlock = buildOpsContext(dashboard)
+        val prompt = """
+            The user searched or gave a voice command from the DailyOps ERP Dashboard:
+            "$clean"
+
+            Follow the user's requested language (Bangla / Banglish / English) and requested output style EXACTLY (e.g., if they ask for a table, return a clean Markdown table; if they ask for totals/summary, list clear totals and breakdown; if they ask for specific customer/item/date/raw-material/QC/delivery/expense/bank data, focus strictly on the matching live numbers). Never invent numbers not present in the data.
+
+            --- Matched Cross-Section Records Across Full App ---
+            $matchedContext
+
+            --- Live Operations Snapshot ---
+            $contextBlock
+        """.trimIndent()
+
+        viewModelScope.launch {
+            _searchAiState.value = AiUiState.Loading
+            try {
+                val fullText = runWithFallback { model ->
+                    _searchAiState.value = AiUiState.Loading
+                    val accumulatedText = StringBuilder()
+                    model.generateContentStream(prompt).collect { chunk ->
+                        val delta = chunk.text
+                        if (!delta.isNullOrEmpty()) {
+                            accumulatedText.append(delta)
+                            _searchAiState.value = AiUiState.Streaming("Custom AI View", accumulatedText.toString())
+                        }
+                    }
+                    accumulatedText.toString()
+                }
+                if (fullText.isNotBlank()) {
+                    _searchAiState.value = AiUiState.Success("Custom AI View", fullText)
+                } else {
+                    _searchAiState.value = AiUiState.Error("No AI summary returned for this query.")
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Search AI timed out", e)
+                _searchAiState.value = AiUiState.Error("AI request timed out. Please try again.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Search AI failed", e)
+                _searchAiState.value = AiUiState.Error(e.localizedMessage ?: "AI formatting failed.")
+            }
+        }
     }
 
     private fun generateStream(toolTitle: String, prompt: String) {

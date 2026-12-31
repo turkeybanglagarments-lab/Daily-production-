@@ -6,8 +6,10 @@ import com.example.data.model.CustomerItemPreset
 import com.example.data.model.CustomerOrder
 import com.example.data.model.CustomerProfile
 import com.example.data.model.DailyExpense
+import com.example.data.model.DashboardCollectionCalculator
 import com.example.data.model.DateKeyUtils
 import com.example.data.model.DeliveryMedia
+import com.example.data.model.DeliveryPaymentTerm
 import com.example.data.model.DeliveryRecord
 import com.example.data.model.DeliveryStatus
 import com.example.data.model.ItemCatalogUtils
@@ -691,6 +693,7 @@ object ReportDataBuilder {
         allOrders: List<CustomerOrder>,
         allProductions: List<ProductionBatch>,
         allDeliveries: List<DeliveryRecord>,
+        showAllDates: Boolean = false,
         selectedCustomerKey: String? = null,
         selectedCustomerOption: ReportCustomerOption? = null,
         customerUseDateRange: Boolean = false,
@@ -768,6 +771,7 @@ object ReportDataBuilder {
         val doc = when (mode) {
             ReportMode.DAILY_WISE -> buildDailyWise(
                 dateKey = selectedDateKey,
+                showAllDates = showAllDates,
                 generatedAt = generatedAt,
                 stamp = stamp,
                 filterQuery = cleanQuery,
@@ -1286,7 +1290,11 @@ object ReportDataBuilder {
         val totalBilled = custDelivList.sumOf { it.effectiveDeliveryAmount }
         val totalDue = custDelivList.sumOf { it.effectiveReceivableDue }
         val delivCollectedTotal = custDelivList.sumOf { d ->
-            val condAmt = if (d.conditionEnabled && d.conditionReceived) {
+            val condAmt = if (d.effectivePaidAmount <= 0.009 &&
+                d.paymentTermType == DeliveryPaymentTerm.COD &&
+                d.conditionEnabled &&
+                d.conditionReceived
+            ) {
                 if (d.conditionAmount > 0.0) d.conditionAmount else d.codAmount
             } else 0.0
             d.effectivePaidAmount + condAmt
@@ -1384,15 +1392,31 @@ object ReportDataBuilder {
         val paymentLines = sortedOrders.flatMap { o ->
             if (o.paymentHistory.isNotEmpty()) {
                 o.paymentHistory.map { p ->
+                    val chqNumPart = if (p.chequeNumber.isNotBlank()) " • Cheque #${p.chequeNumber}" else ""
                     val byPart = if (p.collectedBy.isNotBlank()) " • by ${p.collectedBy}" else ""
+                    val chqPersonPart = if (p.chequePersonName.isNotBlank() &&
+                        !p.chequePersonName.equals(p.collectedBy, ignoreCase = true)
+                    ) {
+                        " • Dep: ${p.chequePersonName}"
+                    } else {
+                        ""
+                    }
                     val dateLabel = DateKeyUtils.formatDisplay(p.paidDate.ifBlank { o.dateKey })
-                    p.paidDate to "• $dateLabel: ${DateKeyUtils.formatCurrency(p.amount)} (${p.paymentMethod}$byPart)"
+                    p.paidDate to "• $dateLabel: ${DateKeyUtils.formatCurrency(p.amount)} (${p.paymentMethod}$chqNumPart$byPart$chqPersonPart)"
                 }
             } else if (o.effectivePaidAmount > 0.0) {
                 val pDate = o.lastPaidDate.ifBlank { o.dateKey }
+                val chqNumPart = if (o.lastChequeNumber.isNotBlank()) " • Cheque #${o.lastChequeNumber}" else ""
                 val byPart = if (o.lastCollectedBy.isNotBlank()) " • by ${o.lastCollectedBy}" else ""
+                val chqPersonPart = if (o.lastChequePersonName.isNotBlank() &&
+                    !o.lastChequePersonName.equals(o.lastCollectedBy, ignoreCase = true)
+                ) {
+                    " • Dep: ${o.lastChequePersonName}"
+                } else {
+                    ""
+                }
                 val method = o.lastPaymentMethod.ifBlank { "Paid" }
-                listOf(pDate to "• ${DateKeyUtils.formatDisplay(pDate)}: ${DateKeyUtils.formatCurrency(o.effectivePaidAmount)} ($method$byPart)")
+                listOf(pDate to "• ${DateKeyUtils.formatDisplay(pDate)}: ${DateKeyUtils.formatCurrency(o.effectivePaidAmount)} ($method$chqNumPart$byPart$chqPersonPart)")
             } else {
                 emptyList()
             }
@@ -1481,6 +1505,7 @@ object ReportDataBuilder {
 
     private fun buildDailyWise(
         dateKey: String,
+        showAllDates: Boolean = false,
         generatedAt: String,
         stamp: String,
         filterQuery: String,
@@ -1495,33 +1520,40 @@ object ReportDataBuilder {
         val delivsByProdId = allDeliveries.filter { it.productionId.isNotBlank() }.groupBy { it.productionId }
         val ordersById = allOrders.filter { it.orderStatus != OrderStatus.CANCELLED }.associateBy { it.id }
 
-        val dayOrders = allOrders.filter { it.dateKey == dateKey && it.orderStatus != OrderStatus.CANCELLED }
-            .filter { o ->
-                val linkedDelivs = delivsByOrderId[o.id].orEmpty()
-                filterQuery.isEmpty() ||
-                    o.customerName.lowercase().contains(filterQuery) ||
-                    o.itemName.lowercase().contains(filterQuery) ||
-                    o.items.any {
-                        it.itemName.lowercase().contains(filterQuery) ||
-                            it.brandType.lowercase().contains(filterQuery)
-                    } ||
-                    o.customerPhone.lowercase().contains(filterQuery) ||
-                    (o.urgentDelivery && "urgent".contains(filterQuery)) ||
-                    linkedDelivs.any { matchesDeliveryQuery(it, filterQuery) }
-            }
+        val dayOrders = allOrders.filter { o ->
+            o.orderStatus != OrderStatus.CANCELLED &&
+                (showAllDates || (DateKeyUtils.normalizeDateKey(o.dateKey) ?: o.dateKey) == dateKey)
+        }.filter { o ->
+            val linkedDelivs = delivsByOrderId[o.id].orEmpty()
+            filterQuery.isEmpty() ||
+                o.customerName.lowercase().contains(filterQuery) ||
+                o.itemName.lowercase().contains(filterQuery) ||
+                o.items.any {
+                    it.itemName.lowercase().contains(filterQuery) ||
+                        it.brandType.lowercase().contains(filterQuery)
+                } ||
+                o.customerPhone.lowercase().contains(filterQuery) ||
+                (o.urgentDelivery && "urgent".contains(filterQuery)) ||
+                linkedDelivs.any { matchesDeliveryQuery(it, filterQuery) }
+        }
 
-        val dayDelivs = allDeliveries.filter { it.dateKey == dateKey }
+        val dayDelivs = if (showAllDates) {
+            allDeliveries
+        } else {
+            allDeliveries.filter { (DateKeyUtils.normalizeDateKey(it.dateKey) ?: it.dateKey) == dateKey }
+        }
         val dayConditionReceipts = allDeliveries.filter {
             it.conditionEnabled &&
                 it.conditionReceived &&
-                (DateKeyUtils.normalizeDateKey(it.conditionReceivedDate) ?: it.conditionReceivedDate) == dateKey
+                (showAllDates || (DateKeyUtils.normalizeDateKey(it.conditionReceivedDate) ?: it.conditionReceivedDate) == dateKey)
         }
         val activityDelivs = (dayDelivs + dayConditionReceipts).distinctBy { it.id }
         val dayDelivProdIds = activityDelivs.mapNotNull { it.productionId.takeIf { id -> id.isNotBlank() } }.toSet()
         val dayDelivOrderIds = activityDelivs.mapNotNull { it.orderId.takeIf { id -> id.isNotBlank() } }.toSet()
 
         val dayProds = allProductions.filter { batch ->
-            batch.dateKey == dateKey ||
+            showAllDates ||
+                (DateKeyUtils.normalizeDateKey(batch.dateKey) ?: batch.dateKey) == dateKey ||
                 batch.productionRuns.any { (DateKeyUtils.normalizeDateKey(it.runDate) ?: it.runDate) == dateKey } ||
                 batch.id in dayDelivProdIds ||
                 (batch.orderId.isNotBlank() && batch.orderId in dayDelivOrderIds)
@@ -1615,86 +1647,123 @@ object ReportDataBuilder {
                 delivsById = delivsById,
                 delivsByOrderId = delivsByOrderId,
                 delivsByProdId = delivsByProdId,
-                highlightDateKey = dateKey,
+                highlightDateKey = if (showAllDates) null else dateKey,
                 profitLookupIndex = profitLookupIndex
             ).row
         }
 
+        val allActiveOrders = allOrders.filter { it.orderStatus != OrderStatus.CANCELLED }
+        val allActiveOrdersById = allActiveOrders.associateBy { it.id }
+        val activeOrderIds = allActiveOrdersById.keys
         val cancelledOrderIds = allOrders.filter { it.orderStatus == OrderStatus.CANCELLED }.map { it.id }.toSet()
         val dayActiveDelivs = dayDelivs.filter { it.orderId !in cancelledOrderIds }
         val totalOrderAmt = dayOrders.sumOf { it.totalAmount }
         val dayDelivSell = dayActiveDelivs.sumOf { it.effectiveDeliveryAmount }
         val dayDelivDue = dayActiveDelivs.sumOf { it.effectiveReceivableDue }
-        val dayRevenueExclTax = dayOrders.sumOf { it.effectiveSubtotalAmount }
-        val dayProfitResolutions = dayOrders.map { OrderProfitResolver.resolveOrderWithIndex(it, profitLookupIndex) }
+        val dayProfitResolutions = dayActiveDelivs.map { delivery ->
+            OrderProfitResolver.resolveDeliveryWithIndex(
+                delivery = delivery,
+                linkedOrder = allActiveOrdersById[delivery.orderId],
+                index = profitLookupIndex
+            )
+        }
+        val dayRevenueExclTax = dayProfitResolutions.sumOf { it.revenueExclTax }
         val dayItemCost = dayProfitResolutions.sumOf { it.explicitCostAmount }
         val dayGrossProfit = dayProfitResolutions.sumOf { it.grossProfitAmount }
         val dayPercentProfit = dayProfitResolutions.sumOf { it.percentBasedGrossProfit }
         val orderAdvancePaid = dayOrders.sumOf { it.effectivePaidAmount }
         val dayDelivPaid = dayActiveDelivs.sumOf { d ->
-            val condAmt = if (d.conditionEnabled && d.conditionReceived) {
+            val condAmt = if (d.effectivePaidAmount <= 0.009 &&
+                d.paymentTermType == DeliveryPaymentTerm.COD &&
+                d.conditionEnabled &&
+                d.conditionReceived
+            ) {
                 if (d.conditionAmount > 0.0) d.conditionAmount else d.codAmount
             } else 0.0
             d.effectivePaidAmount + condAmt
         }
         val totalPaid = orderAdvancePaid + (dayDelivPaid - orderAdvancePaid).coerceAtLeast(0.0)
-        val orderCollectedOnDate = allOrders
-            .filter { it.orderStatus != OrderStatus.CANCELLED }
-            .sumOf { it.collectedAmountOnDate(dateKey) }
+        val orderCollectedOnDate = if (showAllDates) {
+            allActiveOrders.sumOf { it.effectivePaidAmount }
+        } else {
+            allActiveOrders.sumOf { it.collectedAmountOnDate(dateKey) }
+        }
         val unlinkedDelivCollectedOnDate = allDeliveries
-            .filter { it.orderId !in cancelledOrderIds && it.orderId.isBlank() }
+            .filter { it.orderId !in cancelledOrderIds && (it.orderId.isBlank() || it.orderId !in activeOrderIds) }
             .sumOf { d ->
-                var s = 0.0
-                if (d.paymentHistory.isNotEmpty()) {
-                    s += d.paymentHistory.filter { (DateKeyUtils.normalizeDateKey(it.paidDate) ?: it.paidDate) == dateKey }
-                        .sumOf { it.amount }
-                } else if (d.effectivePaidAmount > 0.0 && (DateKeyUtils.normalizeDateKey(d.lastPaidDate.ifBlank { d.dateKey }) ?: d.dateKey) == dateKey) {
-                    s += d.effectivePaidAmount
+                if (showAllDates) {
+                    val paid = d.effectivePaidAmount
+                    val codCond = if (paid <= 0.009 &&
+                        d.paymentTermType == DeliveryPaymentTerm.COD &&
+                        d.conditionEnabled &&
+                        d.conditionReceived
+                    ) {
+                        (if (d.conditionAmount > 0.0) d.conditionAmount else d.codAmount)
+                    } else 0.0
+                    paid + codCond
+                } else {
+                    val paidOnDate = DashboardCollectionCalculator.deliveryCollectedOnDate(d, dateKey)
+                    val codCond = if (d.effectivePaidAmount <= 0.009 &&
+                        d.paymentTermType == DeliveryPaymentTerm.COD &&
+                        d.conditionEnabled &&
+                        d.conditionReceived &&
+                        (DateKeyUtils.normalizeDateKey(d.conditionReceivedDate) ?: d.conditionReceivedDate) == dateKey
+                    ) {
+                        (if (d.conditionAmount > 0.0) d.conditionAmount else d.codAmount)
+                    } else 0.0
+                    paidOnDate + codCond
                 }
-                if (d.conditionEnabled && d.conditionReceived &&
-                    (DateKeyUtils.normalizeDateKey(d.conditionReceivedDate) ?: d.conditionReceivedDate) == dateKey
-                ) {
-                    s += (if (d.conditionAmount > 0.0) d.conditionAmount else d.codAmount)
-                }
-                s
             }
         val collectedOnDate = orderCollectedOnDate + unlinkedDelivCollectedOnDate
         val totalTarget = dayProds.sumOf { it.targetQty }
-        val totalProducedToday = dayProds.sumOf { it.producedQtyOnDate(dateKey) }
+        val totalProducedToday = if (showAllDates) {
+            dayProds.sumOf { it.producedQty }
+        } else {
+            dayProds.sumOf { it.producedQtyOnDate(dateKey) }
+        }
         val deliveredCount = dayDelivs.count { it.deliveryStatus == DeliveryStatus.DELIVERED }
         val dispatchedTodayQty = dayDelivs.sumOf { it.totalDispatchedQty }
         val conditionReceivedAmtOnDate = dayConditionReceipts.sumOf {
             if (it.conditionAmount > 0.0) it.conditionAmount else it.codAmount
         }
         val dayCompanyCourier = dayDelivs.sumOf { it.companyCourierCharge }
+        val dayProfitCompanyCourier = dayActiveDelivs.sumOf { it.companyCourierCharge.coerceAtLeast(0.0) }
         val dayCustomerCourier = dayDelivs.sumOf { it.customerCourierCharge }
         val netDayAccountBalance = collectedOnDate - dayCompanyCourier
-        val dayExpenses = allExpenses.filter { (DateKeyUtils.normalizeDateKey(it.dateKey) ?: it.dateKey) == dateKey }
+        val dayExpenses = if (showAllDates) {
+            allExpenses
+        } else {
+            allExpenses.filter { (DateKeyUtils.normalizeDateKey(it.dateKey) ?: it.dateKey) == dateKey }
+        }
         val dayDailyExpensesTotal = dayExpenses.sumOf { it.amount.coerceAtLeast(0.0) }
-        val dayNetProfit = dayGrossProfit - dayCompanyCourier - dayDailyExpensesTotal
+        val dayNetProfit = dayGrossProfit - dayProfitCompanyCourier - dayDailyExpensesTotal
+        val periodTag = if (showAllDates) "All Dates" else dateKey
 
         val summaryText = buildString {
-            appendLine("*DailyOps - Daily Report*")
-            appendLine("Date: ${DateKeyUtils.formatDisplay(dateKey)} ($dateKey)")
+            appendLine(if (showAllDates) "*DailyOps - All Dates Operations Report*" else "*DailyOps - Daily Report*")
+            appendLine(if (showAllDates) "Scope: All Dates (Complete Ledger)" else "Date: ${DateKeyUtils.formatDisplay(dateKey)} ($dateKey)")
             appendLine("Customers: ${rows.size} | Orders: ${dayOrders.size} (Ord Value: ${DateKeyUtils.formatCurrency(totalOrderAmt)}) | Delivered Sell: ${DateKeyUtils.formatCurrency(dayDelivSell)}")
             val pctNote = if (dayPercentProfit > 0.009) " (incl. Sell %: ${DateKeyUtils.formatCurrency(dayPercentProfit)})" else ""
-            appendLine("Order Subtotal (Excl. Tax): ${DateKeyUtils.formatCurrency(dayRevenueExclTax)} | Item Cost: ${DateKeyUtils.formatCurrency(dayItemCost)} | Gross Profit: ${DateKeyUtils.formatCurrency(dayGrossProfit)}$pctNote")
+            appendLine("Delivered Sell (Excl. Tax): ${DateKeyUtils.formatCurrency(dayRevenueExclTax)} | Item Cost: ${DateKeyUtils.formatCurrency(dayItemCost)} | Gross Profit: ${DateKeyUtils.formatCurrency(dayGrossProfit)}$pctNote")
             appendLine("Paid: ${DateKeyUtils.formatCurrency(totalPaid)} | Deliv Due: ${DateKeyUtils.formatCurrency(dayDelivDue)}")
-            appendLine("Cash Collected ($dateKey): ${DateKeyUtils.formatCurrency(collectedOnDate)}")
+            appendLine("Cash Collected ($periodTag): ${DateKeyUtils.formatCurrency(collectedOnDate)}")
             appendLine("Courier Charge — Own Paid: ${DateKeyUtils.formatCurrency(dayCompanyCourier)} | Customer Pays: ${DateKeyUtils.formatCurrency(dayCustomerCourier)}")
-            appendLine("Daily Operating Expenses (${dayExpenses.size}): ${DateKeyUtils.formatCurrency(dayDailyExpensesTotal)}")
-            appendLine("Net Profit ($dateKey): ${DateKeyUtils.formatCurrency(dayNetProfit)} | Net Cash Balance: ${DateKeyUtils.formatCurrency(netDayAccountBalance)}")
+            appendLine("Operating Expenses (${dayExpenses.size}): ${DateKeyUtils.formatCurrency(dayDailyExpensesTotal)}")
+            appendLine("Net Profit ($periodTag): ${DateKeyUtils.formatCurrency(dayNetProfit)} | Net Cash Balance: ${DateKeyUtils.formatCurrency(netDayAccountBalance)}")
             if (dayExpenses.isNotEmpty()) {
                 appendLine("Expense Breakdown:")
                 dayExpenses.take(10).forEach { exp ->
-                    appendLine("• ${exp.title.ifBlank { exp.category }} (${exp.category}): ${DateKeyUtils.formatCurrency(exp.amount)}")
+                    val methodTag = if (exp.paymentMethod.isNotBlank()) " via ${exp.paymentMethod}" else ""
+                    val chqNumTag = if (exp.chequeNumber.isNotBlank()) " • Cheque #${exp.chequeNumber}" else ""
+                    val chqPersonTag = if (exp.chequePersonName.isNotBlank()) " • Withdrawn by ${exp.chequePersonName}" else ""
+                    appendLine("• ${exp.title.ifBlank { exp.category }} (${exp.category})$methodTag$chqNumTag$chqPersonTag: ${DateKeyUtils.formatCurrency(exp.amount)}")
                 }
             }
             if (dayConditionReceipts.isNotEmpty()) {
-                appendLine("Condition Received ($dateKey): ${dayConditionReceipts.size} dispatch(es) • ${DateKeyUtils.formatCurrency(conditionReceivedAmtOnDate)}")
+                appendLine("Condition Received ($periodTag): ${dayConditionReceipts.size} dispatch(es) • ${DateKeyUtils.formatCurrency(conditionReceivedAmtOnDate)}")
             }
-            appendLine("Today Produced: ${DateKeyUtils.formatQty(totalProducedToday)} qty (Target Pool: ${DateKeyUtils.formatQty(totalTarget)})")
-            appendLine("Dispatched Today: ${DateKeyUtils.formatQty(dispatchedTodayQty)} qty • Delivered: $deliveredCount / ${dayDelivs.size}")
+            appendLine("${if (showAllDates) "Total Produced" else "Today Produced"}: ${DateKeyUtils.formatQty(totalProducedToday)} qty (Target Pool: ${DateKeyUtils.formatQty(totalTarget)})")
+            appendLine("${if (showAllDates) "Dispatched (All)" else "Dispatched Today"}: ${DateKeyUtils.formatQty(dispatchedTodayQty)} qty • Delivered: $deliveredCount / ${dayDelivs.size}")
             if (rows.isNotEmpty()) {
                 appendLine()
                 appendLine("Customer Breakdown (${rows.size}):")
@@ -1708,8 +1777,8 @@ object ReportDataBuilder {
 
         return ReportDocument(
             mode = ReportMode.DAILY_WISE,
-            title = "Daily Operations Report",
-            scopeLabel = "Date: ${DateKeyUtils.formatDisplay(dateKey)} ($dateKey)",
+            title = if (showAllDates) "All-Dates Operations Report" else "Daily Operations Report",
+            scopeLabel = if (showAllDates) "All Dates (Complete Ledger)" else "Date: ${DateKeyUtils.formatDisplay(dateKey)} ($dateKey)",
             generatedAtLabel = "Generated $generatedAt",
             kpis = listOf(
                 ReportMetricKpi("Orders", "${dayOrders.size}"),
@@ -1717,12 +1786,12 @@ object ReportDataBuilder {
                 ReportMetricKpi("Deliv Sell", DateKeyUtils.formatCurrency(dayDelivSell)),
                 ReportMetricKpi("Item Cost", DateKeyUtils.formatCurrency(dayItemCost)),
                 ReportMetricKpi("Gross Profit", DateKeyUtils.formatCurrency(dayGrossProfit)),
-                ReportMetricKpi("Daily Exp", DateKeyUtils.formatCurrency(dayDailyExpensesTotal)),
+                ReportMetricKpi(if (showAllDates) "Total Exp" else "Daily Exp", DateKeyUtils.formatCurrency(dayDailyExpensesTotal)),
                 ReportMetricKpi("Courier (Own)", DateKeyUtils.formatCurrency(dayCompanyCourier)),
                 ReportMetricKpi("Net Profit", DateKeyUtils.formatCurrency(dayNetProfit)),
-                ReportMetricKpi("Collected ($dateKey)", DateKeyUtils.formatCurrency(collectedOnDate)),
+                ReportMetricKpi("Collected ($periodTag)", DateKeyUtils.formatCurrency(collectedOnDate)),
                 ReportMetricKpi("Deliv Due", DateKeyUtils.formatCurrency(dayDelivDue)),
-                ReportMetricKpi("Today Prod", DateKeyUtils.formatQty(totalProducedToday)),
+                ReportMetricKpi(if (showAllDates) "Total Prod" else "Today Prod", DateKeyUtils.formatQty(totalProducedToday)),
                 ReportMetricKpi("Delivered", "$deliveredCount / ${dayDelivs.size}")
             ),
             columnHeaders = listOf("Customer", "All Items & Orders", "Order Qty", "Deliv Sell", "Paid (Details)", "Deliv Due", "Prod & Delivery Details"),
@@ -1738,7 +1807,7 @@ object ReportDataBuilder {
                 "Profit ${DateKeyUtils.formatCurrency(dayNetProfit)} • Net ${DateKeyUtils.formatCurrency(netDayAccountBalance)}"
             ),
             textSummary = summaryText,
-            fileBaseName = "DailyOps_Daily_${dateKey}_$stamp"
+            fileBaseName = if (showAllDates) "DailyOps_AllDates_$stamp" else "DailyOps_Daily_${dateKey}_$stamp"
         )
     }
 
@@ -1756,9 +1825,11 @@ object ReportDataBuilder {
         val (fromDate, toDate) = if (rawStart <= rawEnd) rawStart to rawEnd else rawEnd to rawStart
 
         val allActiveOrders = allOrders.filter { it.orderStatus != OrderStatus.CANCELLED }
-        val rangeOrders = allActiveOrders.filter { it.dateKey in fromDate..toDate }
-        val rangeProds = allProductions.filter { it.dateKey in fromDate..toDate }
-        val rangeDelivs = allDeliveries.filter { it.dateKey in fromDate..toDate }
+        val allActiveOrdersById = allActiveOrders.associateBy { it.id }
+        val activeOrderIds = allActiveOrdersById.keys
+        val rangeOrders = allActiveOrders.filter { (DateKeyUtils.normalizeDateKey(it.dateKey) ?: it.dateKey) in fromDate..toDate }
+        val rangeProds = allProductions.filter { (DateKeyUtils.normalizeDateKey(it.dateKey) ?: it.dateKey) in fromDate..toDate }
+        val rangeDelivs = allDeliveries.filter { (DateKeyUtils.normalizeDateKey(it.dateKey) ?: it.dateKey) in fromDate..toDate }
         val rangeExpenses = allExpenses.filter {
             val dk = DateKeyUtils.normalizeDateKey(it.dateKey) ?: it.dateKey
             dk in fromDate..toDate
@@ -1783,31 +1854,47 @@ object ReportDataBuilder {
 
         val expenseDates = rangeExpenses.mapNotNull { DateKeyUtils.normalizeDateKey(it.dateKey) ?: it.dateKey.takeIf { d -> d.isNotBlank() } }
 
-        val dateKeys = (rangeOrders.map { it.dateKey } + rangeProds.map { it.dateKey } + rangeDelivs.map { it.dateKey } + runDates + collectionDates + conditionReceiptDates + expenseDates)
+        val dateKeys = (
+            rangeOrders.map { DateKeyUtils.normalizeDateKey(it.dateKey) ?: it.dateKey } +
+                rangeProds.map { DateKeyUtils.normalizeDateKey(it.dateKey) ?: it.dateKey } +
+                rangeDelivs.map { DateKeyUtils.normalizeDateKey(it.dateKey) ?: it.dateKey } +
+                runDates +
+                collectionDates +
+                conditionReceiptDates +
+                expenseDates
+            )
+            .filter { it.isNotBlank() }
             .distinct()
             .sortedDescending()
 
         fun producedOnDay(batch: ProductionBatch, dk: String): Double {
+            val batchDate = DateKeyUtils.normalizeDateKey(batch.dateKey) ?: batch.dateKey
             if (batch.productionRuns.isEmpty()) {
-                return if (batch.dateKey == dk) batch.producedQty else 0.0
+                return if (batchDate == dk) batch.producedQty else 0.0
             }
             val runsQty = batch.productionRuns
                 .filter { (DateKeyUtils.normalizeDateKey(it.runDate) ?: it.runDate) == dk }
                 .sumOf { it.qty }
             val loggedTotal = batch.productionRuns.sumOf { it.qty }
-            val unloggedDelta = if (batch.dateKey == dk) (batch.producedQty - loggedTotal).coerceAtLeast(0.0) else 0.0
+            val unloggedDelta = if (batchDate == dk) (batch.producedQty - loggedTotal).coerceAtLeast(0.0) else 0.0
             return runsQty + unloggedDelta
         }
 
-        val ordersByDate = rangeOrders.groupBy { it.dateKey }
-        val prodsByDate = rangeProds.groupBy { it.dateKey }
-        val delivsByDate = rangeDelivs.groupBy { it.dateKey }
+        val ordersByDate = rangeOrders.groupBy { DateKeyUtils.normalizeDateKey(it.dateKey) ?: it.dateKey }
+        val prodsByDate = rangeProds.groupBy { DateKeyUtils.normalizeDateKey(it.dateKey) ?: it.dateKey }
+        val delivsByDate = rangeDelivs.groupBy { DateKeyUtils.normalizeDateKey(it.dateKey) ?: it.dateKey }
         val expensesByDate = rangeExpenses.groupBy { DateKeyUtils.normalizeDateKey(it.dateKey) ?: it.dateKey }
-        val resolutionsByOrderId = rangeOrders.associate { order ->
-            order.id to OrderProfitResolver.resolveOrderWithIndex(order, profitLookupIndex)
-        }
 
         val cancelledOrderIds = allOrders.filter { it.orderStatus == OrderStatus.CANCELLED }.map { it.id }.toSet()
+        val resolutionsByDeliveryId = rangeDelivs
+            .filter { it.orderId !in cancelledOrderIds }
+            .associate { delivery ->
+                delivery.id to OrderProfitResolver.resolveDeliveryWithIndex(
+                    delivery = delivery,
+                    linkedOrder = allActiveOrdersById[delivery.orderId],
+                    index = profitLookupIndex
+                )
+            }
         var grandCollected = 0.0
         var grandProduced = 0.0
         val rows = dateKeys.map { dk ->
@@ -1818,31 +1905,29 @@ object ReportDataBuilder {
             val dExpenses = expensesByDate[dk].orEmpty()
             val orderAmt = dOrders.sumOf { it.totalAmount }
             val delivSell = dActiveDelivs.sumOf { it.effectiveDeliveryAmount }
-            val dResolutions = dOrders.mapNotNull { resolutionsByOrderId[it.id] }
+            val dResolutions = dActiveDelivs.mapNotNull { resolutionsByDeliveryId[it.id] }
             val dayCost = dResolutions.sumOf { it.explicitCostAmount }
             val dayGross = dResolutions.sumOf { it.grossProfitAmount }
             val dayPercentGross = dResolutions.sumOf { it.percentBasedGrossProfit }
             val dayHasBasis = dResolutions.any { it.hasProfitBasis }
             val dayOwnCourier = dDelivs.sumOf { it.companyCourierCharge }
+            val dayProfitOwnCourier = dActiveDelivs.sumOf { it.companyCourierCharge.coerceAtLeast(0.0) }
             val dayExpAmt = dExpenses.sumOf { it.amount.coerceAtLeast(0.0) }
-            val dayNetProfit = dayGross - dayOwnCourier - dayExpAmt
+            val dayNetProfit = dayGross - dayProfitOwnCourier - dayExpAmt
             val orderCollectedOnDay = allActiveOrders.sumOf { it.collectedAmountOnDate(dk) }
             val unlinkedDelivCollectedOnDay = allDeliveries
-                .filter { it.orderId !in cancelledOrderIds && it.orderId.isBlank() }
+                .filter { it.orderId !in cancelledOrderIds && (it.orderId.isBlank() || it.orderId !in activeOrderIds) }
                 .sumOf { d ->
-                    var s = 0.0
-                    if (d.paymentHistory.isNotEmpty()) {
-                        s += d.paymentHistory.filter { (DateKeyUtils.normalizeDateKey(it.paidDate) ?: it.paidDate) == dk }
-                            .sumOf { it.amount }
-                    } else if (d.effectivePaidAmount > 0.0 && (DateKeyUtils.normalizeDateKey(d.lastPaidDate.ifBlank { d.dateKey }) ?: d.dateKey) == dk) {
-                        s += d.effectivePaidAmount
-                    }
-                    if (d.conditionEnabled && d.conditionReceived &&
+                    val paidOnDay = DashboardCollectionCalculator.deliveryCollectedOnDate(d, dk)
+                    val codCond = if (d.effectivePaidAmount <= 0.009 &&
+                        d.paymentTermType == DeliveryPaymentTerm.COD &&
+                        d.conditionEnabled &&
+                        d.conditionReceived &&
                         (DateKeyUtils.normalizeDateKey(d.conditionReceivedDate) ?: d.conditionReceivedDate) == dk
                     ) {
-                        s += (if (d.conditionAmount > 0.0) d.conditionAmount else d.codAmount)
-                    }
-                    s
+                        (if (d.conditionAmount > 0.0) d.conditionAmount else d.codAmount)
+                    } else 0.0
+                    paidOnDay + codCond
                 }
             val collectedOnDay = orderCollectedOnDay + unlinkedDelivCollectedOnDay
             grandCollected += collectedOnDay
@@ -1866,7 +1951,7 @@ object ReportDataBuilder {
                 if (orderAmt > 0.0) {
                     append("\nOrd: ${DateKeyUtils.formatCurrency(orderAmt)}")
                 }
-                if (dayCost > 0.01 || dayPercentGross > 0.009 || dayHasBasis || dayExpAmt > 0.01 || dayOwnCourier > 0.01) {
+                if (dayCost > 0.01 || dayPercentGross > 0.009 || dayHasBasis || dayExpAmt > 0.01 || dayProfitOwnCourier > 0.01) {
                     if (dayCost > 0.01 || dayExpAmt > 0.01) {
                         append("\nCost ${DateKeyUtils.formatCurrency(dayCost)} • Exp ${DateKeyUtils.formatCurrency(dayExpAmt)}")
                     }
@@ -1896,17 +1981,18 @@ object ReportDataBuilder {
         val rangeActiveDelivs = rangeDelivs.filter { it.orderId !in cancelledOrderIds }
         val grandOrderAmt = rangeOrders.sumOf { it.totalAmount }
         val grandDelivSell = rangeActiveDelivs.sumOf { it.effectiveDeliveryAmount }
-        val grandRevenueExclTax = rangeOrders.sumOf { it.effectiveSubtotalAmount }
-        val grandItemCost = resolutionsByOrderId.values.sumOf { it.explicitCostAmount }
-        val grandGrossProfit = resolutionsByOrderId.values.sumOf { it.grossProfitAmount }
-        val grandPercentProfit = resolutionsByOrderId.values.sumOf { it.percentBasedGrossProfit }
+        val grandRevenueExclTax = resolutionsByDeliveryId.values.sumOf { it.revenueExclTax }
+        val grandItemCost = resolutionsByDeliveryId.values.sumOf { it.explicitCostAmount }
+        val grandGrossProfit = resolutionsByDeliveryId.values.sumOf { it.grossProfitAmount }
+        val grandPercentProfit = resolutionsByDeliveryId.values.sumOf { it.percentBasedGrossProfit }
         val grandDue = rangeActiveDelivs.sumOf { it.effectiveReceivableDue }
         val grandTarget = rangeProds.sumOf { it.targetQty }
         val grandDelivDone = rangeDelivs.count { it.deliveryStatus == DeliveryStatus.DELIVERED }
         val grandCompanyCourier = rangeDelivs.sumOf { it.companyCourierCharge }
+        val grandProfitCompanyCourier = rangeActiveDelivs.sumOf { it.companyCourierCharge.coerceAtLeast(0.0) }
         val grandCustomerCourier = rangeDelivs.sumOf { it.customerCourierCharge }
         val grandDailyExpenses = rangeExpenses.sumOf { it.amount.coerceAtLeast(0.0) }
-        val grandNetProfit = grandGrossProfit - grandCompanyCourier - grandDailyExpenses
+        val grandNetProfit = grandGrossProfit - grandProfitCompanyCourier - grandDailyExpenses
         val grandNetBalance = grandCollected - grandCompanyCourier
 
         val summaryText = buildString {
@@ -1914,7 +2000,7 @@ object ReportDataBuilder {
             appendLine("Period: $fromDate to $toDate (${dateKeys.size} active day(s))")
             appendLine("Orders: ${rangeOrders.size} (Order Amt: ${DateKeyUtils.formatCurrency(grandOrderAmt)}) | Delivered Sell: ${DateKeyUtils.formatCurrency(grandDelivSell)}")
             val pctNote = if (grandPercentProfit > 0.009) " (incl. Sell %: ${DateKeyUtils.formatCurrency(grandPercentProfit)})" else ""
-            appendLine("Order Subtotal (Excl. Tax): ${DateKeyUtils.formatCurrency(grandRevenueExclTax)} | Item Cost: ${DateKeyUtils.formatCurrency(grandItemCost)} | Gross Profit: ${DateKeyUtils.formatCurrency(grandGrossProfit)}$pctNote")
+            appendLine("Delivered Sell (Excl. Tax): ${DateKeyUtils.formatCurrency(grandRevenueExclTax)} | Item Cost: ${DateKeyUtils.formatCurrency(grandItemCost)} | Gross Profit: ${DateKeyUtils.formatCurrency(grandGrossProfit)}$pctNote")
             appendLine("Daily Operating Expenses (${rangeExpenses.size}): ${DateKeyUtils.formatCurrency(grandDailyExpenses)}")
             appendLine("Courier Charge — Own Paid: ${DateKeyUtils.formatCurrency(grandCompanyCourier)} | Customer Pays: ${DateKeyUtils.formatCurrency(grandCustomerCourier)}")
             appendLine("Net Profit: ${DateKeyUtils.formatCurrency(grandNetProfit)}")
@@ -2585,9 +2671,17 @@ object ReportDataBuilder {
             val delivSellSplit = orderDelivSell / matchedLines.size
             val delivDueSplit = orderDelivDue / matchedLines.size
 
+            val chqNumPart = if (order.lastChequeNumber.isNotBlank()) " • Cheque #${order.lastChequeNumber}" else ""
             val byPart = if (order.lastCollectedBy.isNotBlank()) " • by ${order.lastCollectedBy}" else ""
-            val payInfo = if (order.lastPaymentMethod.isNotBlank() || order.lastPaidDate.isNotBlank()) {
-                "\n${listOfNotNull(order.lastPaidDate.takeIf { it.isNotBlank() }, order.lastPaymentMethod.takeIf { it.isNotBlank() }).joinToString(" • ")}$byPart"
+            val chqPersonPart = if (order.lastChequePersonName.isNotBlank() &&
+                !order.lastChequePersonName.equals(order.lastCollectedBy, ignoreCase = true)
+            ) {
+                " • Dep: ${order.lastChequePersonName}"
+            } else {
+                ""
+            }
+            val payInfo = if (order.lastPaymentMethod.isNotBlank() || order.lastPaidDate.isNotBlank() || order.lastChequeNumber.isNotBlank()) {
+                "\n${listOfNotNull(order.lastPaidDate.takeIf { it.isNotBlank() }, order.lastPaymentMethod.takeIf { it.isNotBlank() }).joinToString(" • ")}$chqNumPart$byPart$chqPersonPart"
             } else ""
 
             matchedLines.forEach { (idx, line) ->
@@ -2777,7 +2871,7 @@ object ReportDataBuilder {
         val netAccountBalance = totalCollected - totalOwnCourier
         val itemGrossProfit = totalGrossProfit
         val itemNetProfit = itemGrossProfit - totalOwnCourier
-        val periodLabel = if (useDateRange) "$fromDate to $toDate" else "All Time"
+        val periodLabel = if (useDateRange) "$fromDate to $toDate" else "All Dates"
 
         val summaryText = buildString {
             appendLine("*DailyOps - Item Accounting Statement*")
@@ -2939,9 +3033,23 @@ object ReportDataBuilder {
         val paymentHistoryEntries = activeOrders
             .flatMap { o ->
                 o.paymentHistory.map { entry ->
+                    val chqNumPart = if (entry.chequeNumber.isNotBlank() &&
+                        !entry.referenceNote.contains(entry.chequeNumber, ignoreCase = true)
+                    ) {
+                        " • Cheque #${entry.chequeNumber}"
+                    } else {
+                        ""
+                    }
                     val byPart = if (entry.collectedBy.isNotBlank()) " • by ${entry.collectedBy}" else ""
+                    val chqPersonPart = if (entry.chequePersonName.isNotBlank() &&
+                        !entry.chequePersonName.equals(entry.collectedBy, ignoreCase = true)
+                    ) {
+                        " • Dep: ${entry.chequePersonName}"
+                    } else {
+                        ""
+                    }
                     val refPart = if (entry.referenceNote.isNotBlank()) " • ${entry.referenceNote}" else ""
-                    Triple(entry.paidDate, entry.amount, "${entry.paymentMethod}$byPart$refPart")
+                    Triple(entry.paidDate, entry.amount, "${entry.paymentMethod}$chqNumPart$byPart$chqPersonPart$refPart")
                 }
             }
             .sortedByDescending { it.first }
@@ -2949,7 +3057,7 @@ object ReportDataBuilder {
         val scopeDetails = buildList {
             if (customer.businessType.isNotBlank()) add(customer.businessType)
             if (customer.phone.isNotBlank()) add(customer.phone)
-            if (useDateRange) add("$fromDate to $toDate") else add("All Time")
+            if (useDateRange) add("$fromDate to $toDate") else add("All Dates")
         }.joinToString(" • ")
 
         val summaryText = buildString {
@@ -2958,7 +3066,7 @@ object ReportDataBuilder {
             if (customer.businessType.isNotBlank()) appendLine("Business Type: ${customer.businessType}")
             if (customer.phone.isNotBlank()) appendLine("Phone: ${customer.phone}")
             if (customer.address.isNotBlank()) appendLine("Address: ${customer.address}")
-            appendLine("Period: ${if (useDateRange) "$fromDate to $toDate" else "All Time"}")
+            appendLine("Period: ${if (useDateRange) "$fromDate to $toDate" else "All Dates"}")
             appendLine("Orders: ${activeOrders.size} | Items: ${consolidated.itemsCount} | Total Billed: ${DateKeyUtils.formatCurrency(totalBilled)}")
             val pctNote = if (consolidated.percentBasedGrossProfit > 0.009) " (incl. Sell %: ${DateKeyUtils.formatCurrency(consolidated.percentBasedGrossProfit)})" else ""
             appendLine("Sales (Excl. Tax): ${DateKeyUtils.formatCurrency(totalSubtotal)} | Item Cost: ${DateKeyUtils.formatCurrency(totalCost)} | Gross Profit: ${DateKeyUtils.formatCurrency(grossProfit)}$pctNote | Net Profit (After Courier): ${DateKeyUtils.formatCurrency(custNetProfit)}")

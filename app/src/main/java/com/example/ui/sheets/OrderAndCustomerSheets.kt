@@ -1,5 +1,6 @@
 package com.example.ui.sheets
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -30,6 +31,9 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.PersonSearch
 import androidx.compose.material.icons.outlined.PriorityHigh
 import androidx.compose.material.icons.outlined.ReceiptLong
@@ -81,7 +85,9 @@ import com.example.data.model.CustomerItemPresetLookup
 import com.example.data.model.CustomerOrder
 import com.example.data.model.CustomerProfile
 import com.example.data.model.CustomerSuggestionLookup
+import com.example.data.model.DailyProductionLog
 import com.example.data.model.DateKeyUtils
+import com.example.data.model.Dec2026ProductionRawMaterialSync
 import com.example.data.model.ItemCatalogSuggestionBuilder
 import com.example.data.model.ItemCatalogUtils
 import com.example.data.model.OrderDuplicateLookup
@@ -92,6 +98,11 @@ import com.example.data.model.OrderStatus
 import com.example.data.model.PaymentChannels
 import com.example.data.model.PaymentStatus
 import com.example.data.model.ProfitSettings
+import com.example.data.model.QcRecord
+import com.example.data.model.RawMaterialBalanceSummary
+import com.example.data.model.RawMaterialLinkSpec
+import com.example.data.model.RawMaterialNature
+import com.example.data.model.RawMaterialUnitConverter
 import com.example.data.model.RegularPriceItem
 import com.example.data.model.SavedItem
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -129,6 +140,9 @@ fun OrderEditorSheet(
     existingOrders: List<CustomerOrder> = emptyList(),
     collectorSuggestions: List<String> = emptyList(),
     globalSellProfitPercent: Double = 0.0,
+    rawMaterialBalances: List<RawMaterialBalanceSummary> = emptyList(),
+    historicalDailyProductions: List<DailyProductionLog> = emptyList(),
+    historicalQcRecords: List<QcRecord> = emptyList(),
     defaultDateKey: String,
     isSaving: Boolean,
     saveError: String? = null,
@@ -178,6 +192,8 @@ fun OrderEditorSheet(
         paymentStatus: PaymentStatus,
         paymentMethod: String,
         collectedBy: String,
+        chequeNumber: String,
+        chequePersonName: String,
         saveCustomerToDirectory: Boolean
     ) -> Unit
 ) {
@@ -243,6 +259,12 @@ fun OrderEditorSheet(
     var showItemPicker by remember { mutableStateOf(false) }
     var presetBannerText by remember { mutableStateOf<String?>(null) }
     var lastAutoFilledPair by remember { mutableStateOf<String?>(null) }
+    val draftRawMaterialLinks = remember(existingOrder) { mutableStateListOf<DraftMaterialLinkRow>() }
+    var nextOrderMatLinkId by remember(existingOrder) { mutableStateOf(1L) }
+    var expandOrderMatLinks by remember(existingOrder) { mutableStateOf(false) }
+    val isDec26Date = Dec2026ProductionRawMaterialSync.isDecember2026DateKey(
+        DateKeyUtils.normalizeDateKey(dateKey) ?: dateKey
+    )
 
     val itemFieldInteraction = remember { MutableInteractionSource() }
     LaunchedEffect(itemFieldInteraction, isCancelled) {
@@ -338,6 +360,23 @@ fun OrderEditorSheet(
     }
     var paymentMethod by remember(existingOrder) {
         mutableStateOf(existingOrder?.lastPaymentMethod?.trim()?.ifBlank { "Cash" } ?: "Cash")
+    }
+    val lastChequeEntry = remember(existingOrder) {
+        existingOrder?.paymentHistory?.lastOrNull {
+            it.chequeNumber.isNotBlank() || it.chequePersonName.isNotBlank()
+        }
+    }
+    var chequeNumber by remember(existingOrder) {
+        mutableStateOf(
+            (existingOrder?.lastChequeNumber?.takeIf { it.isNotBlank() }
+                ?: lastChequeEntry?.chequeNumber.orEmpty()).trim().take(60)
+        )
+    }
+    var chequePersonName by remember(existingOrder) {
+        mutableStateOf(
+            (existingOrder?.lastChequePersonName?.takeIf { it.isNotBlank() }
+                ?: lastChequeEntry?.chequePersonName.orEmpty()).trim().take(80)
+        )
     }
     val quickCollectors = remember(collectorSuggestions) {
         val defaults = listOf("Owner", "Manager", "Rider", "Cashier")
@@ -586,6 +625,36 @@ fun OrderEditorSheet(
         }
     }
 
+    val savedItemsByLower = remember(savedItems) {
+        savedItems.associateBy { ItemCatalogUtils.normalizeItemName(it.name).lowercase() }
+    }
+    val histRecipesByLower = remember(historicalDailyProductions, historicalQcRecords) {
+        Dec2026ProductionRawMaterialSync.buildHistoricalRecipeIndex(
+            dailyProductions = historicalDailyProductions,
+            qcRecords = historicalQcRecords
+        )
+    }
+
+    fun prefillDraftMaterialsForItem(
+        itemName: String,
+        explicitLinks: List<RawMaterialLinkSpec> = emptyList()
+    ) {
+        if (!isDec26Date) return
+        val resolved = if (explicitLinks.isNotEmpty()) {
+            explicitLinks
+        } else {
+            Dec2026ProductionRawMaterialSync.resolveLinksForItem(
+                itemName = itemName,
+                savedItemsByLower = savedItemsByLower,
+                historicalRecipesByLower = histRecipesByLower
+            )
+        }
+        val (rows, nextId) = specsToDraftLinks(resolved, nextOrderMatLinkId)
+        draftRawMaterialLinks.clear()
+        draftRawMaterialLinks.addAll(rows)
+        nextOrderMatLinkId = nextId
+    }
+
     fun applyExactCatalogSelection(suggestion: CatalogItemSuggestion) {
         val cleanName = ItemCatalogUtils.normalizeItemName(suggestion.itemName)
         val resolvedBrand = ItemCatalogUtils.normalizeBrandType(suggestion.brandType)
@@ -617,6 +686,7 @@ fun OrderEditorSheet(
         suppressSuggestionsForName = cleanName
         showItemPicker = false
         validationError = null
+        prefillDraftMaterialsForItem(cleanName)
 
         val custKey = CustomerIdentityUtils.normalizeKey(customerName, customerPhone)
         lastAutoFilledPair = "$custKey||${cleanName.lowercase()}"
@@ -692,6 +762,7 @@ fun OrderEditorSheet(
         suppressSuggestionsForName = cleanName
         showItemPicker = false
         validationError = null
+        prefillDraftMaterialsForItem(cleanName)
 
         val custKey = CustomerIdentityUtils.normalizeKey(customerName, customerPhone)
         lastAutoFilledPair = "$custKey||${cleanName.lowercase()}"
@@ -865,6 +936,8 @@ fun OrderEditorSheet(
         showItemPicker = false
         presetBannerText = null
         lastAutoFilledPair = null
+        draftRawMaterialLinks.clear()
+        expandOrderMatLinks = false
     }
 
     fun addOrUpdateDraftItemInList(): Boolean {
@@ -905,6 +978,15 @@ fun OrderEditorSheet(
                 val finalSize = ItemCatalogUtils.normalizeItemSize(draftItemSize)
                 val finalBrandType = ItemCatalogUtils.normalizeBrandType(draftBrandType)
                 val finalUnit = draftUnit.trim().ifBlank { "pcs" }.take(20)
+                val resolvedMatLinks = if (isDec26Date) {
+                    draftLinksToSpecs(
+                        links = draftRawMaterialLinks,
+                        baseQty = qty,
+                        expectedNature = null
+                    )
+                } else {
+                    currentEditIdx?.let { orderItems.getOrNull(it)?.rawMaterialLinks }.orEmpty()
+                }
                 val lineItem = OrderLineItem(
                     itemName = finalName,
                     itemSize = finalSize,
@@ -915,7 +997,8 @@ fun OrderEditorSheet(
                     costPrice = costPrice,
                     profitPercent = lineProfitPct,
                     lineTotal = if (draftIsGift) 0.0 else qty * price,
-                    gift = draftIsGift
+                    gift = draftIsGift,
+                    rawMaterialLinks = resolvedMatLinks
                 )
                 if (currentEditIdx != null) {
                     orderItems[currentEditIdx] = lineItem
@@ -2110,6 +2193,97 @@ fun OrderEditorSheet(
                 }
             }
 
+            if (isDec26Date && !isCancelled) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = NeonEmerald.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, NeonEmerald.copy(alpha = 0.42f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable { expandOrderMatLinks = !expandOrderMatLinks },
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Inventory2,
+                                    contentDescription = null,
+                                    tint = NeonEmerald,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "Dec 2026 Raw Material Requirements (${draftRawMaterialLinks.size})",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = NeonEmerald
+                                    )
+                                    Text(
+                                        text = "Auto-balances stock when produced in Dec 2026",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Icon(
+                                imageVector = if (expandOrderMatLinks) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                contentDescription = if (expandOrderMatLinks) "Collapse raw material requirements" else "Expand raw material requirements",
+                                tint = NeonEmerald
+                            )
+                        }
+                        AnimatedVisibility(visible = expandOrderMatLinks) {
+                            RawMaterialLinksEditorSection(
+                                expectedNature = null,
+                                links = draftRawMaterialLinks,
+                                availableBalances = rawMaterialBalances,
+                                baseQty = draftQty,
+                                baseUnitLabel = draftUnit.ifBlank { "pcs" },
+                                sectionTitle = "Materials per 1 ${draftUnit.ifBlank { "pcs" }} (Dec 2026 Auto Balance)",
+                                onAddLink = { bal ->
+                                    val targetNature = bal?.materialNature ?: RawMaterialNature.UNCOUNTABLE
+                                    val matUnit = bal?.unit?.ifBlank { if (targetNature == RawMaterialNature.COUNTABLE) "pcs" else "kg" }
+                                        ?: if (targetNature == RawMaterialNature.COUNTABLE) "pcs" else "kg"
+                                    val inUnit = RawMaterialUnitConverter.defaultInputUnit(matUnit, targetNature)
+                                    draftRawMaterialLinks.add(
+                                        DraftMaterialLinkRow(
+                                            linkId = nextOrderMatLinkId++,
+                                            materialName = bal?.materialName.orEmpty(),
+                                            materialUnit = matUnit,
+                                            materialNature = targetNature,
+                                            qtyPerPieceText = if (targetNature == RawMaterialNature.COUNTABLE) "1" else "",
+                                            inputUnit = inUnit
+                                        )
+                                    )
+                                },
+                                onUpdateLink = { linkIdx, updated ->
+                                    if (linkIdx in draftRawMaterialLinks.indices) {
+                                        draftRawMaterialLinks[linkIdx] = updated
+                                    }
+                                },
+                                onRemoveLink = { linkIdx ->
+                                    if (linkIdx in draftRawMaterialLinks.indices) {
+                                        draftRawMaterialLinks.removeAt(linkIdx)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
             FilledTonalButton(
                 onClick = { addOrUpdateDraftItemInList() },
                 enabled = !isCancelled,
@@ -2250,6 +2424,18 @@ fun OrderEditorSheet(
                                             color = if (lineProfit >= 0.0) NeonEmerald else NeonRose
                                         )
                                     }
+                                    if (item.rawMaterialLinks.isNotEmpty()) {
+                                        Text(
+                                            text = "Dec 26 RM (${item.rawMaterialLinks.size}): ${
+                                                item.rawMaterialLinks.joinToString(", ") {
+                                                    "${it.materialName} ${DateKeyUtils.formatQty(it.qtyPerPiece)} ${it.inputUnit}"
+                                                }
+                                            }",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            color = NeonEmerald
+                                        )
+                                    }
                                 }
                                 if (!isCancelled) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2267,6 +2453,8 @@ fun OrderEditorSheet(
                                                 draftCostPriceText = if (item.costPrice > 0.0) DateKeyUtils.formatQty(item.costPrice) else ""
                                                 draftProfitPercentText = if (!item.gift && item.profitPercent > 0.0) DateKeyUtils.formatQty(item.profitPercent) else ""
                                                 suppressSuggestionsForName = item.itemName
+                                                prefillDraftMaterialsForItem(item.itemName, item.rawMaterialLinks)
+                                                expandOrderMatLinks = item.rawMaterialLinks.isNotEmpty()
                                                 presetBannerText = "Editing item #${index + 1} — updated details will be saved"
                                                 validationError = null
                                             },
@@ -2764,6 +2952,49 @@ fun OrderEditorSheet(
                             )
                         }
                     }
+                    if (PaymentChannels.isChequeMethod(paymentMethod)) {
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.2f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("order_editor_cheque_section")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "Cheque Details (জমা / Deposit)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                OutlinedTextField(
+                                    value = chequeNumber,
+                                    onValueChange = { chequeNumber = it.take(60) },
+                                    label = { Text("Cheque Number (চেক নম্বর)") },
+                                    placeholder = { Text("e.g., CHQ-458921") },
+                                    enabled = !isCancelled,
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("order_cheque_number_input")
+                                )
+                                OutlinedTextField(
+                                    value = chequePersonName,
+                                    onValueChange = { chequePersonName = it.take(80) },
+                                    label = { Text("Deposited / Submitted By (জমাকারীর নাম)") },
+                                    placeholder = { Text("Name of person depositing/handing over cheque") },
+                                    enabled = !isCancelled,
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("order_cheque_person_input")
+                                )
+                            }
+                        }
+                    }
                     OutlinedTextField(
                         value = collectedBy,
                         onValueChange = { collectedBy = it.take(80) },
@@ -3167,6 +3398,16 @@ fun OrderEditorSheet(
                                 validationError = "Check your pending item quantity, unit price, cost price, and profit %."
                                 return@Button
                             }
+                            val editIdx = editingItemIndex?.takeIf { it in finalItems.indices }
+                            val pendingMatLinks = if (isDec26Date) {
+                                draftLinksToSpecs(
+                                    links = draftRawMaterialLinks,
+                                    baseQty = qty,
+                                    expectedNature = null
+                                )
+                            } else {
+                                editIdx?.let { finalItems.getOrNull(it)?.rawMaterialLinks }.orEmpty()
+                            }
                             val pendingLine = OrderLineItem(
                                 itemName = ItemCatalogUtils.normalizeItemName(draftItemName),
                                 itemSize = ItemCatalogUtils.normalizeItemSize(draftItemSize),
@@ -3177,9 +3418,9 @@ fun OrderEditorSheet(
                                 costPrice = costPrice,
                                 profitPercent = linePct,
                                 lineTotal = if (draftIsGift) 0.0 else qty * price,
-                                gift = draftIsGift
+                                gift = draftIsGift,
+                                rawMaterialLinks = pendingMatLinks
                             )
-                            val editIdx = editingItemIndex?.takeIf { it in finalItems.indices }
                             if (editIdx != null) {
                                 finalItems[editIdx] = pendingLine
                             } else {
@@ -3288,6 +3529,8 @@ fun OrderEditorSheet(
                                     PaymentStatus.UNPAID -> 0.0
                                     PaymentStatus.PARTIAL -> partialPaid ?: 0.0
                                 }
+                                val resolvedChannel = if (paymentStatus == PaymentStatus.UNPAID) "" else paymentMethod.trim().ifBlank { "Cash" }
+                                val isCheque = paymentStatus != PaymentStatus.UNPAID && PaymentChannels.isChequeMethod(resolvedChannel)
                                 onSave(
                                     activeTargetOrder,
                                     normalizedDate,
@@ -3311,8 +3554,10 @@ fun OrderEditorSheet(
                                     notes,
                                     status,
                                     paymentStatus,
-                                    if (paymentStatus == PaymentStatus.UNPAID) "" else paymentMethod.trim().ifBlank { "Cash" },
+                                    resolvedChannel,
                                     if (paymentStatus == PaymentStatus.UNPAID) "" else collectedBy.trim(),
+                                    if (isCheque) chequeNumber.trim().take(60) else "",
+                                    if (isCheque) chequePersonName.trim().take(80) else "",
                                     saveCustomerChecked
                                 )
                             }

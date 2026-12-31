@@ -31,6 +31,8 @@ data class BankMobileStatementEntry(
     val particulars: String,
     val referenceNote: String,
     val collectedBy: String,
+    val chequeNumber: String = "",
+    val chequePersonName: String = "",
     val amount: Double,
     val runningBalance: Double = 0.0,
     val runningChannelBalance: Double = 0.0,
@@ -140,6 +142,10 @@ object BankMobileStatementCalculator {
                     if (channelType != null) {
                         val pDate = DateKeyUtils.normalizeDateKey(order.lastPaidDate.ifBlank { order.dateKey })
                             ?: order.dateKey
+                        val chequeNum = if (PaymentChannels.isChequeMethod(methodRaw)) order.lastChequeNumber.trim() else ""
+                        val chequePerson = if (PaymentChannels.isChequeMethod(methodRaw)) {
+                            order.lastChequePersonName.trim().ifBlank { order.lastCollectedBy.trim() }
+                        } else ""
                         rawRows.add(
                             BankMobileStatementEntry(
                                 id = "ord_${order.id}_single",
@@ -151,8 +157,10 @@ object BankMobileStatementCalculator {
                                 sourceId = order.id,
                                 customerOrPayee = order.customerName.ifBlank { "Customer" },
                                 particulars = particulars,
-                                referenceNote = "",
-                                collectedBy = order.lastCollectedBy.trim(),
+                                referenceNote = PaymentChannels.formatChequeReference(chequeNum, ""),
+                                collectedBy = order.lastCollectedBy.trim().ifBlank { chequePerson },
+                                chequeNumber = chequeNum,
+                                chequePersonName = chequePerson,
                                 amount = effectivePaid,
                                 sortOrderHint = sequenceCounter++
                             )
@@ -176,6 +184,16 @@ object BankMobileStatementCalculator {
                         val channelType = toChannelType(methodRaw) ?: return@forEachIndexed
                         val pDate = DateKeyUtils.normalizeDateKey(hist.paidDate.ifBlank { order.dateKey })
                             ?: order.dateKey
+                        val chequeNum = hist.chequeNumber.trim().ifBlank {
+                            if (PaymentChannels.isChequeMethod(methodRaw) && order.paymentHistory.size == 1) {
+                                order.lastChequeNumber.trim()
+                            } else ""
+                        }
+                        val chequePerson = hist.chequePersonName.trim().ifBlank {
+                            if (PaymentChannels.isChequeMethod(methodRaw)) {
+                                hist.collectedBy.trim().ifBlank { order.lastChequePersonName.trim() }
+                            } else ""
+                        }
                         rawRows.add(
                             BankMobileStatementEntry(
                                 id = "ord_${order.id}_$idx",
@@ -187,8 +205,10 @@ object BankMobileStatementCalculator {
                                 sourceId = order.id,
                                 customerOrPayee = order.customerName.ifBlank { "Customer" },
                                 particulars = particulars,
-                                referenceNote = hist.referenceNote.trim(),
-                                collectedBy = hist.collectedBy.trim(),
+                                referenceNote = PaymentChannels.formatChequeReference(chequeNum, hist.referenceNote),
+                                collectedBy = hist.collectedBy.trim().ifBlank { chequePerson },
+                                chequeNumber = chequeNum,
+                                chequePersonName = chequePerson,
                                 amount = amt,
                                 sortOrderHint = sequenceCounter++
                             )
@@ -209,6 +229,10 @@ object BankMobileStatementCalculator {
                         if (channelType != null) {
                             val pDate = DateKeyUtils.normalizeDateKey(order.lastPaidDate.ifBlank { order.dateKey })
                                 ?: order.dateKey
+                            val chequeNum = if (PaymentChannels.isChequeMethod(methodRaw)) order.lastChequeNumber.trim() else ""
+                            val chequePerson = if (PaymentChannels.isChequeMethod(methodRaw)) {
+                                order.lastChequePersonName.trim().ifBlank { order.lastCollectedBy.trim() }
+                            } else ""
                             rawRows.add(
                                 BankMobileStatementEntry(
                                     id = "ord_${order.id}_delta",
@@ -220,8 +244,10 @@ object BankMobileStatementCalculator {
                                     sourceId = order.id,
                                     customerOrPayee = order.customerName.ifBlank { "Customer" },
                                     particulars = particulars,
-                                    referenceNote = "Balance adjustment",
-                                    collectedBy = order.lastCollectedBy.trim(),
+                                    referenceNote = PaymentChannels.formatChequeReference(chequeNum, "Balance adjustment"),
+                                    collectedBy = order.lastCollectedBy.trim().ifBlank { chequePerson },
+                                    chequeNumber = chequeNum,
+                                    chequePersonName = chequePerson,
                                     amount = unrecordedDelta,
                                     sortOrderHint = sequenceCounter++
                                 )
@@ -283,6 +309,10 @@ object BankMobileStatementCalculator {
                                 amount = effectivePaid
                             )
                             if (!alreadyCountedOnOrder) {
+                                val chequeNum = if (PaymentChannels.isChequeMethod(methodRaw)) deliv.lastChequeNumber.trim() else ""
+                                val chequePerson = if (PaymentChannels.isChequeMethod(methodRaw)) {
+                                    deliv.lastChequePersonName.trim().ifBlank { deliv.lastCollectedBy.trim() }
+                                } else ""
                                 rawRows.add(
                                     BankMobileStatementEntry(
                                         id = "del_${deliv.id}_single",
@@ -294,8 +324,10 @@ object BankMobileStatementCalculator {
                                         sourceId = deliv.id,
                                         customerOrPayee = deliv.customerName.ifBlank { "Customer" },
                                         particulars = delivParticulars,
-                                        referenceNote = challanTag,
-                                        collectedBy = deliv.lastCollectedBy.ifBlank { deliv.driverName }.trim(),
+                                        referenceNote = PaymentChannels.formatChequeReference(chequeNum, challanTag),
+                                        collectedBy = deliv.lastCollectedBy.ifBlank { chequePerson.ifBlank { deliv.driverName } }.trim(),
+                                        chequeNumber = chequeNum,
+                                        chequePersonName = chequePerson,
                                         amount = effectivePaid,
                                         sortOrderHint = sequenceCounter++
                                     )
@@ -318,7 +350,17 @@ object BankMobileStatementCalculator {
                             amount = amt
                         )
                         if (!alreadyCountedOnOrder) {
-                            val combinedRef = listOfNotNull(
+                            val chequeNum = hist.chequeNumber.trim().ifBlank {
+                                if (PaymentChannels.isChequeMethod(methodRaw) && deliv.paymentHistory.size == 1) {
+                                    deliv.lastChequeNumber.trim()
+                                } else ""
+                            }
+                            val chequePerson = hist.chequePersonName.trim().ifBlank {
+                                if (PaymentChannels.isChequeMethod(methodRaw)) {
+                                    hist.collectedBy.trim().ifBlank { deliv.lastChequePersonName.trim() }
+                                } else ""
+                            }
+                            val combinedBaseRef = listOfNotNull(
                                 hist.referenceNote.trim().takeIf { it.isNotBlank() },
                                 challanTag.takeIf { it.isNotBlank() && !hist.referenceNote.contains(deliv.companyChallanNo) }
                             ).joinToString(" • ")
@@ -333,8 +375,10 @@ object BankMobileStatementCalculator {
                                     sourceId = deliv.id,
                                     customerOrPayee = deliv.customerName.ifBlank { "Customer" },
                                     particulars = delivParticulars,
-                                    referenceNote = combinedRef,
-                                    collectedBy = hist.collectedBy.trim(),
+                                    referenceNote = PaymentChannels.formatChequeReference(chequeNum, combinedBaseRef),
+                                    collectedBy = hist.collectedBy.trim().ifBlank { chequePerson },
+                                    chequeNumber = chequeNum,
+                                    chequePersonName = chequePerson,
                                     amount = amt,
                                     sortOrderHint = sequenceCounter++
                                 )
@@ -344,12 +388,14 @@ object BankMobileStatementCalculator {
                 }
             }
 
-        // 3. Debits from Daily Expenses paid via Bank or Mobile Banking
+        // 3. Debits from Daily Expenses paid via Bank, Cheque, or Mobile Banking
         allExpenses.forEach { expense ->
             val amt = expense.amount.coerceAtLeast(0.0)
             if (amt <= 0.009) return@forEach
             val channelType = toChannelType(expense.paymentMethod) ?: return@forEach
             val eDate = DateKeyUtils.normalizeDateKey(expense.dateKey) ?: expense.dateKey
+            val chequeNum = if (PaymentChannels.isChequeMethod(expense.paymentMethod)) expense.chequeNumber.trim() else ""
+            val chequePerson = if (PaymentChannels.isChequeMethod(expense.paymentMethod)) expense.chequePersonName.trim() else ""
             rawRows.add(
                 BankMobileStatementEntry(
                     id = "exp_${expense.id}",
@@ -361,8 +407,10 @@ object BankMobileStatementCalculator {
                     sourceId = expense.id,
                     customerOrPayee = expense.title.ifBlank { expense.category },
                     particulars = "${expense.category} Expense",
-                    referenceNote = expense.notes.trim(),
-                    collectedBy = "",
+                    referenceNote = PaymentChannels.formatChequeReference(chequeNum, expense.notes),
+                    collectedBy = chequePerson,
+                    chequeNumber = chequeNum,
+                    chequePersonName = chequePerson,
                     amount = amt,
                     sortOrderHint = sequenceCounter++
                 )
