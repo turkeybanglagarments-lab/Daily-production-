@@ -890,8 +890,12 @@ data class DailyProductionBatchItemInput(
     val itemSize: String = "",
     val brandType: String = ItemCatalogUtils.BRANDED,
     val producedQty: Double = 0.0,
+    val qcPassedQty: Double = 0.0,
+    val packedQty: Double? = null,
+    val rejectedQty: Double? = null,
     val unit: String = "pcs",
-    val rawMaterialLinks: List<RawMaterialLinkSpec> = emptyList()
+    val rawMaterialLinks: List<RawMaterialLinkSpec> = emptyList(),
+    val qcRawMaterialLinks: List<RawMaterialLinkSpec> = emptyList()
 )
 
 data class DailyProductionLedgerSummary(

@@ -44,13 +44,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.ai.AiUiState
 import com.example.data.model.CustomerOrder
 import com.example.data.model.CustomerProfile
 import com.example.data.model.DailyExpense
 import com.example.data.model.DailyProductionLog
-import com.example.data.model.DashboardSearchAction
-import com.example.data.model.DashboardSearchSection
 import com.example.data.model.DateKeyUtils
 import com.example.data.model.DeliveryPaymentTerm
 import com.example.data.model.DeliveryRecord
@@ -59,7 +56,6 @@ import com.example.data.model.OrderStatus
 import com.example.data.model.ProductionBatch
 import com.example.data.model.QcRecord
 import com.example.data.model.RawMaterialEntry
-import com.example.ui.components.DashboardUniversalSearchSection
 import com.example.ui.components.EmptyLedgerCard
 import com.example.ui.components.ErpCollectedAmountCard
 import com.example.ui.components.ErpCompactModulePulseGrid
@@ -91,16 +87,12 @@ import com.example.ui.viewmodel.DailyOpsDashboardUi
 @Composable
 fun OverviewScreen(
     dashboard: DailyOpsDashboardUi,
-    searchAiState: AiUiState = AiUiState.Idle,
-    onAskSearchAiFormat: (query: String, matchedContext: String) -> Unit = { _, _ -> },
-    onClearSearchAi: () -> Unit = {},
     onToggleAllDates: () -> Unit,
     onAddOrderClick: () -> Unit,
     onAddProductionClick: () -> Unit,
     onAddDailyProductionClick: () -> Unit = {},
     onAddRawMaterialInClick: () -> Unit = {},
     onAddRawMaterialOutClick: () -> Unit = {},
-    onAddQcClick: () -> Unit = {},
     onAddCustomerClick: () -> Unit,
     onAddExpenseClick: () -> Unit = {},
     onEditProfitSettingsClick: () -> Unit = {},
@@ -112,7 +104,6 @@ fun OverviewScreen(
     onNavigateProduction: () -> Unit,
     onNavigateDailyProduction: () -> Unit = {},
     onNavigateRawMaterial: () -> Unit = {},
-    onNavigateQc: () -> Unit = {},
     onNavigateDelivery: () -> Unit,
     onNavigateBankMobile: () -> Unit = {},
     onNavigateCustomers: () -> Unit,
@@ -122,7 +113,6 @@ fun OverviewScreen(
     onEditProduction: (ProductionBatch) -> Unit,
     onEditDailyProduction: (DailyProductionLog) -> Unit = {},
     onEditRawMaterial: (RawMaterialEntry) -> Unit = {},
-    onEditQc: (QcRecord) -> Unit = {},
     onSubmitProductionToDelivery: (ProductionBatch) -> Unit,
     onStepProduction: (ProductionBatch, Double) -> Unit,
     onEditDelivery: (DeliveryRecord) -> Unit,
@@ -161,40 +151,6 @@ fun OverviewScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 0. Universal Full-App Text & Voice Command Search
-        item(key = "dashboard_universal_search") {
-            DashboardUniversalSearchSection(
-                dashboard = dashboard,
-                searchAiState = searchAiState,
-                onAskAiFormat = onAskSearchAiFormat,
-                onClearAiState = onClearSearchAi,
-                onExecuteAction = { action ->
-                    when (action) {
-                        is DashboardSearchAction.EditOrder -> onEditOrder(action.order)
-                        is DashboardSearchAction.EditProduction -> onEditProduction(action.batch)
-                        is DashboardSearchAction.EditDailyProduction -> onEditDailyProduction(action.log)
-                        is DashboardSearchAction.EditQc -> onEditQc(action.record)
-                        is DashboardSearchAction.EditRawMaterial -> onEditRawMaterial(action.entry)
-                        is DashboardSearchAction.EditDelivery -> onEditDelivery(action.delivery)
-                        is DashboardSearchAction.EditExpense -> onEditExpense(action.expense)
-                        is DashboardSearchAction.CreateOrderForCustomer -> onCreateOrderForCustomer(action.customer)
-                        is DashboardSearchAction.OpenSection -> when (action.section) {
-                            DashboardSearchSection.ORDER -> onNavigateOrders()
-                            DashboardSearchSection.PRODUCTION -> onNavigateProduction()
-                            DashboardSearchSection.DAILY_PROD -> onNavigateDailyProduction()
-                            DashboardSearchSection.QC -> onNavigateQc()
-                            DashboardSearchSection.RAW_MATERIAL -> onNavigateRawMaterial()
-                            DashboardSearchSection.DELIVERY -> onNavigateDelivery()
-                            DashboardSearchSection.EXPENSE -> onNavigateBankMobile()
-                            DashboardSearchSection.CUSTOMER -> onNavigateCustomers()
-                            DashboardSearchSection.ITEM_CATALOG -> onNavigateItems()
-                            DashboardSearchSection.BANK_MOBILE -> onNavigateBankMobile()
-                        }
-                    }
-                }
-            )
-        }
-
         // 1. Executive Command Banner (Primary Snapshot)
         item {
             Box(
@@ -358,15 +314,13 @@ fun OverviewScreen(
             }
         }
 
-        // 6. Compact 2x2 Factory & Stock Pulse (Daily Prod, QC, Raw Material, Items & Clients)
+        // 6. Compact Factory & Stock Pulse (Daily Prod & QC, Raw Material, Items & Clients)
         item {
             ErpCompactModulePulseGrid(
                 metrics = metrics,
                 dashboard = dashboard,
                 onAddDailyProductionClick = onAddDailyProductionClick,
                 onNavigateDailyProduction = onNavigateDailyProduction,
-                onAddQcClick = onAddQcClick,
-                onNavigateQc = onNavigateQc,
                 onAddRawMaterialInClick = onAddRawMaterialInClick,
                 onAddRawMaterialOutClick = onAddRawMaterialOutClick,
                 onNavigateRawMaterial = onNavigateRawMaterial,

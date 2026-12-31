@@ -2919,6 +2919,147 @@ class DailyOpsRepository(
 
     // --- Daily Production Pool CRUD & Atomic Consumption ---
 
+    private suspend fun syncInlineQcForDailyProductionInBatch(
+        uid: String,
+        userDoc: DocumentReference,
+        writeBatch: com.google.firebase.firestore.WriteBatch,
+        logId: String,
+        dateKey: String,
+        customerName: String,
+        itemName: String,
+        itemSize: String,
+        brandType: String,
+        producedQty: Double,
+        qcPassedQty: Double,
+        packedQty: Double?,
+        rejectedQty: Double?,
+        unit: String,
+        inspectorName: String,
+        packBatchNo: String,
+        notes: String,
+        qcRawMaterialLinks: List<RawMaterialLinkSpec>,
+        balanceIndex: Map<String, RawMaterialBalanceSummary>,
+        knownNewLog: Boolean = false
+    ) {
+        val qcDocId = ProductionQcSyncHelper.buildDeterministicDailyProdQcDocId(logId)
+        val qcCol = userDoc.collection("qcRecords")
+        val rawCol = userDoc.collection("rawMaterialEntries")
+        val qcRef = qcCol.document(qcDocId)
+        val existingQc = if (!knownNewLog && logId.isNotBlank()) {
+            getDocumentSafe(qcRef)?.toObject(QcRecord::class.java)?.let { rec ->
+                if (rec.id.isBlank()) rec.copy(id = qcDocId) else rec
+            }
+        } else {
+            null
+        }
+        val existingDispatched = (existingQc?.dispatchedQty ?: 0.0).coerceAtLeast(0.0)
+
+        if (qcPassedQty <= 0.0) {
+            if (existingQc != null) {
+                require(existingDispatched <= 0.001) {
+                    "QC qty for ${existingQc.itemName} cannot be cleared because ${DateKeyUtils.formatQty(existingDispatched)} ${existingQc.unit} is already dispatched."
+                }
+                val staleRmIds = (
+                    existingQc.linkedRawMaterialIds +
+                        existingQc.rawMaterialLinks.mapNotNull { it.outEntryId.takeIf(String::isNotBlank) }
+                    ).filter { it.isNotBlank() }.distinct()
+                staleRmIds.forEach { outId -> writeBatch.delete(rawCol.document(outId)) }
+                val extraQuery = getQuerySafe(
+                    rawCol.whereEqualTo("sourceType", RawMaterialSourceType.QC.name)
+                        .whereEqualTo("sourceId", qcDocId)
+                )
+                extraQuery?.documents?.forEach { rDoc -> writeBatch.delete(rDoc.reference) }
+                writeBatch.delete(qcRef)
+            }
+            return
+        }
+
+        val cleanQcPassed = qcPassedQty.coerceIn(0.001, 1_000_000.0)
+        val resolvedPacked = (packedQty ?: cleanQcPassed).coerceIn(0.0, 1_000_000.0)
+        require(resolvedPacked >= existingDispatched - 0.001) {
+            "Packed qty (${DateKeyUtils.formatQty(resolvedPacked)}) cannot be less than already dispatched qty (${DateKeyUtils.formatQty(existingDispatched)})."
+        }
+        val safePacked = resolvedPacked.coerceAtLeast(existingDispatched)
+        val safeDispatched = existingDispatched.coerceIn(0.0, safePacked)
+        val resolvedRejected = (rejectedQty ?: (producedQty - cleanQcPassed).coerceAtLeast(0.0))
+            .coerceIn(0.0, 1_000_000.0)
+        val cleanCustomer = DailyProductionPoolCalculator.normalizeCustomerName(customerName)
+        val cleanCustomerLower = DailyProductionPoolCalculator.normalizeCustomerKey(cleanCustomer)
+        val cleanItem = ItemCatalogUtils.normalizeItemName(itemName)
+        val cleanSize = ItemCatalogUtils.normalizeItemSize(itemSize)
+        val cleanUnit = unit.trim().ifBlank { "pcs" }.take(20)
+        val cleanBrand = ItemCatalogUtils.normalizeBrandType(brandType).ifBlank {
+            if (cleanCustomer.isNotEmpty()) ItemCatalogUtils.BRANDED else ItemCatalogUtils.NON_BRANDED
+        }
+
+        val prevLinkedIds = existingQc?.let {
+            (it.linkedRawMaterialIds + it.rawMaterialLinks.mapNotNull { l -> l.outEntryId.takeIf(String::isNotBlank) }).distinct()
+        }.orEmpty()
+        val countableOnlyLinks = qcRawMaterialLinks.filter { link ->
+            val balKey = RawMaterialLedgerCalculator.normalizeMaterialKey(
+                link.materialName,
+                link.materialUnit.ifBlank { "pcs" }
+            )
+            val resolvedNature = balanceIndex[balKey]?.materialNature
+                ?: RawMaterialClassificationHelper.inferNature(
+                    name = link.materialName,
+                    unit = link.materialUnit,
+                    explicitNature = link.materialNature
+                )
+            resolvedNature == RawMaterialNature.COUNTABLE
+        }
+        val (linkMaps, linkedIds) = syncLinkedRawMaterialOutEntriesInBatch(
+            uid = uid,
+            userDoc = userDoc,
+            writeBatch = writeBatch,
+            sourceType = RawMaterialSourceType.QC,
+            sourceId = qcDocId,
+            dateKey = dateKey,
+            usedForLabel = "QC: $cleanItem (${DateKeyUtils.formatQty(cleanQcPassed)} $cleanUnit)",
+            baseQty = cleanQcPassed,
+            expectedNature = RawMaterialNature.COUNTABLE,
+            links = countableOnlyLinks,
+            previousLinkedIds = prevLinkedIds,
+            balanceIndex = balanceIndex
+        )
+
+        val commonFields = mapOf(
+            "dateKey" to dateKey,
+            "customerName" to cleanCustomer,
+            "customerNameLower" to cleanCustomerLower,
+            "itemName" to cleanItem,
+            "itemNameLower" to cleanItem.lowercase(),
+            "itemSize" to cleanSize,
+            "brandType" to cleanBrand,
+            "qcPassedQty" to cleanQcPassed,
+            "packedQty" to safePacked,
+            "rejectedQty" to resolvedRejected,
+            "dispatchedQty" to safeDispatched,
+            "unit" to cleanUnit,
+            "inspectorName" to inspectorName.trim().take(60),
+            "packBatchNo" to packBatchNo.trim().ifBlank {
+                existingQc?.packBatchNo.orEmpty().ifBlank {
+                    ProductionQcSyncHelper.buildQcPackBatchNo("", logId)
+                }
+            }.take(60),
+            "notes" to notes.trim().take(300),
+            "rawMaterialLinks" to linkMaps,
+            "linkedRawMaterialIds" to linkedIds,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (existingQc != null) {
+            writeBatch.update(qcRef, commonFields)
+        } else {
+            writeBatch.set(
+                qcRef,
+                commonFields + mapOf(
+                    "userId" to uid,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+        }
+    }
+
     suspend fun saveDailyProduction(
         userId: String,
         existingLog: DailyProductionLog?,
@@ -2929,11 +3070,16 @@ class DailyOpsRepository(
         brandType: String,
         producedQty: Double,
         usedQty: Double = existingLog?.usedQty ?: 0.0,
+        qcPassedQty: Double = 0.0,
+        packedQty: Double? = null,
+        rejectedQty: Double? = null,
         unit: String,
         shiftOrLine: String,
         supervisor: String,
+        packBatchNo: String = "",
         notes: String,
         rawMaterialLinks: List<RawMaterialLinkSpec> = emptyList(),
+        qcRawMaterialLinks: List<RawMaterialLinkSpec> = emptyList(),
         onDelayedFailure: ((Throwable) -> Unit)? = null
     ): Result<Boolean> {
         var docPath = "users/$userId/dailyProductions"
@@ -2963,6 +3109,9 @@ class DailyOpsRepository(
 
             require(producedQty > 0.0 && producedQty <= 1_000_000.0) {
                 "Produced quantity must be greater than 0."
+            }
+            require(qcPassedQty >= 0.0 && qcPassedQty <= 1_000_000.0) {
+                "QC quantity must be between 0 and 1,000,000."
             }
             if (existingLog != null && existingLog.id.isNotBlank()) {
                 require(producedQty >= existingLog.usedQty - 0.001) {
@@ -2997,7 +3146,11 @@ class DailyOpsRepository(
             val prevLinkedIds = existingLog?.let {
                 (it.linkedRawMaterialIds + it.rawMaterialLinks.mapNotNull { l -> l.outEntryId.takeIf(String::isNotBlank) }).distinct()
             }.orEmpty()
-            val balanceIndex = if (rawMaterialLinks.isNotEmpty() || prevLinkedIds.isNotEmpty()) {
+            val needsBalanceIndex = rawMaterialLinks.isNotEmpty() ||
+                qcRawMaterialLinks.isNotEmpty() ||
+                prevLinkedIds.isNotEmpty() ||
+                (existingLog != null)
+            val balanceIndex = if (needsBalanceIndex) {
                 loadRawMaterialBalanceIndex(userDoc)
             } else {
                 emptyMap()
@@ -3016,6 +3169,29 @@ class DailyOpsRepository(
                 links = rawMaterialLinks,
                 previousLinkedIds = prevLinkedIds,
                 balanceIndex = balanceIndex
+            )
+
+            syncInlineQcForDailyProductionInBatch(
+                uid = uid,
+                userDoc = userDoc,
+                writeBatch = writeBatch,
+                logId = docRef.id,
+                dateKey = normalizedDateKey,
+                customerName = cleanCustomer,
+                itemName = cleanItem,
+                itemSize = cleanSize,
+                brandType = cleanBrand,
+                producedQty = producedQty,
+                qcPassedQty = qcPassedQty,
+                packedQty = packedQty,
+                rejectedQty = rejectedQty,
+                unit = cleanUnit,
+                inspectorName = cleanSupervisor,
+                packBatchNo = packBatchNo,
+                notes = cleanNotes,
+                qcRawMaterialLinks = qcRawMaterialLinks,
+                balanceIndex = balanceIndex,
+                knownNewLog = existingLog == null || existingLog.id.isBlank()
             )
 
             val synced = if (existingLog == null || existingLog.id.isBlank()) {
@@ -3086,6 +3262,7 @@ class DailyOpsRepository(
         items: List<DailyProductionBatchItemInput>,
         shiftOrLine: String,
         supervisor: String,
+        packBatchNo: String = "",
         notes: String,
         onDelayedFailure: ((Throwable) -> Unit)? = null
     ): Result<Boolean> {
@@ -3098,6 +3275,7 @@ class DailyOpsRepository(
 
             val cleanShift = shiftOrLine.trim().take(60)
             val cleanSupervisor = supervisor.trim().take(60)
+            val cleanPackBatchNo = packBatchNo.trim().take(60)
             val cleanNotes = notes.trim().take(300)
 
             data class SanitizedDailyItem(
@@ -3108,8 +3286,12 @@ class DailyOpsRepository(
                 val cleanSize: String,
                 val cleanBrand: String,
                 val producedQty: Double,
+                val qcPassedQty: Double,
+                val packedQty: Double?,
+                val rejectedQty: Double?,
                 val cleanUnit: String,
-                val rawMaterialLinks: List<RawMaterialLinkSpec>
+                val rawMaterialLinks: List<RawMaterialLinkSpec>,
+                val qcRawMaterialLinks: List<RawMaterialLinkSpec>
             )
 
             val sanitized = items.mapIndexed { idx, raw ->
@@ -3132,6 +3314,9 @@ class DailyOpsRepository(
                 require(raw.producedQty > 0.0 && raw.producedQty <= 1_000_000.0) {
                     "Item #${idx + 1}: Produced quantity must be greater than 0."
                 }
+                require(raw.qcPassedQty >= 0.0 && raw.qcPassedQty <= 1_000_000.0) {
+                    "Item #${idx + 1}: QC quantity must be 0 or more."
+                }
                 SanitizedDailyItem(
                     cleanCustomer = cleanCustomer,
                     cleanCustomerLower = cleanCustomerLower,
@@ -3140,8 +3325,12 @@ class DailyOpsRepository(
                     cleanSize = ItemCatalogUtils.normalizeItemSize(raw.itemSize),
                     cleanBrand = cleanBrand,
                     producedQty = raw.producedQty,
+                    qcPassedQty = raw.qcPassedQty,
+                    packedQty = raw.packedQty,
+                    rejectedQty = raw.rejectedQty,
                     cleanUnit = raw.unit.trim().ifBlank { "pcs" }.take(20),
-                    rawMaterialLinks = raw.rawMaterialLinks
+                    rawMaterialLinks = raw.rawMaterialLinks,
+                    qcRawMaterialLinks = raw.qcRawMaterialLinks
                 )
             }
 
@@ -3179,7 +3368,7 @@ class DailyOpsRepository(
                 )
             }
 
-            val hasAnyLinks = sanitized.any { it.rawMaterialLinks.isNotEmpty() }
+            val hasAnyLinks = sanitized.any { it.rawMaterialLinks.isNotEmpty() || it.qcRawMaterialLinks.isNotEmpty() }
             val balanceIndex = if (hasAnyLinks) loadRawMaterialBalanceIndex(userDoc) else emptyMap()
 
             for (entry in sanitized) {
@@ -3223,6 +3412,30 @@ class DailyOpsRepository(
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
+                if (entry.qcPassedQty > 0.0) {
+                    syncInlineQcForDailyProductionInBatch(
+                        uid = uid,
+                        userDoc = userDoc,
+                        writeBatch = writeBatch,
+                        logId = docRef.id,
+                        dateKey = normalizedDateKey,
+                        customerName = entry.cleanCustomer,
+                        itemName = entry.cleanItem,
+                        itemSize = entry.cleanSize,
+                        brandType = entry.cleanBrand,
+                        producedQty = entry.producedQty,
+                        qcPassedQty = entry.qcPassedQty,
+                        packedQty = entry.packedQty,
+                        rejectedQty = entry.rejectedQty,
+                        unit = entry.cleanUnit,
+                        inspectorName = cleanSupervisor,
+                        packBatchNo = cleanPackBatchNo,
+                        notes = cleanNotes,
+                        qcRawMaterialLinks = entry.qcRawMaterialLinks,
+                        balanceIndex = balanceIndex,
+                        knownNewLog = true
+                    )
+                }
             }
 
             val synced = writeBatch.commit().awaitWrite(OperationType.CREATE, docPath, onDelayedFailure)
@@ -3244,6 +3457,15 @@ class DailyOpsRepository(
             val docRef = userDoc.collection("dailyProductions").document(logId)
             docPath = docRef.path
             val existingLog = getDocumentSafe(docRef)?.toObject(DailyProductionLog::class.java)
+            val qcDocId = ProductionQcSyncHelper.buildDeterministicDailyProdQcDocId(logId)
+            val qcRef = userDoc.collection("qcRecords").document(qcDocId)
+            val existingQc = getDocumentSafe(qcRef)?.toObject(QcRecord::class.java)
+            if (existingQc != null && existingQc.dispatchedQty > 0.001) {
+                throw IllegalArgumentException(
+                    "Cannot delete: ${DateKeyUtils.formatQty(existingQc.dispatchedQty)} ${existingQc.unit} from linked QC stock is already dispatched."
+                )
+            }
+
             val writeBatch = db.batch()
             val rawCol = userDoc.collection("rawMaterialEntries")
             val linkedIds = (
@@ -3255,6 +3477,18 @@ class DailyOpsRepository(
                     .whereEqualTo("sourceId", logId)
             )
             queriedLinked?.documents?.forEach { linkedIds.add(it.id) }
+
+            if (existingQc != null) {
+                existingQc.linkedRawMaterialIds.filter { it.isNotBlank() }.forEach { linkedIds.add(it) }
+                existingQc.rawMaterialLinks.mapNotNull { it.outEntryId.takeIf(String::isNotBlank) }.forEach { linkedIds.add(it) }
+                val queriedQcLinked = getQuerySafe(
+                    rawCol.whereEqualTo("sourceType", RawMaterialSourceType.QC.name)
+                        .whereEqualTo("sourceId", qcDocId)
+                )
+                queriedQcLinked?.documents?.forEach { linkedIds.add(it.id) }
+                writeBatch.delete(qcRef)
+            }
+
             linkedIds.forEach { outId -> writeBatch.delete(rawCol.document(outId)) }
             writeBatch.delete(docRef)
             writeBatch.commit().await()

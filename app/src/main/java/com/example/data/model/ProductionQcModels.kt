@@ -201,6 +201,57 @@ object ProductionQcSyncHelper {
         return byKey.values.sortedBy { it.name.lowercase() }
     }
 
+    const val DAILY_PROD_QC_DOC_PREFIX = "dprodqc_"
+
+    fun buildDeterministicDailyProdQcDocId(logId: String): String {
+        val cleanLog = sanitizeBatchIdForDoc(logId)
+        return "$DAILY_PROD_QC_DOC_PREFIX$cleanLog"
+    }
+
+    fun isLinkedToDailyProdLog(record: QcRecord, logId: String): Boolean {
+        if (logId.isBlank()) return false
+        return record.id == buildDeterministicDailyProdQcDocId(logId)
+    }
+
+    fun findLinkedQcRecordForDailyLog(
+        logId: String,
+        allQcRecords: List<QcRecord>
+    ): QcRecord? {
+        if (logId.isBlank()) return null
+        val targetId = buildDeterministicDailyProdQcDocId(logId)
+        return allQcRecords.firstOrNull { it.id == targetId }
+    }
+
+    fun buildQcRecordByDailyLogId(allQcRecords: List<QcRecord>): Map<String, QcRecord> {
+        if (allQcRecords.isEmpty()) return emptyMap()
+        val result = linkedMapOf<String, QcRecord>()
+        allQcRecords.forEach { rec ->
+            if (rec.id.startsWith(DAILY_PROD_QC_DOC_PREFIX)) {
+                val logKey = rec.id.removePrefix(DAILY_PROD_QC_DOC_PREFIX)
+                if (logKey.isNotEmpty()) {
+                    result[logKey] = rec
+                }
+            }
+        }
+        return result
+    }
+
+    fun extractDailyLogIdFromQcDoc(qcRecordId: String): String? {
+        if (!qcRecordId.startsWith(DAILY_PROD_QC_DOC_PREFIX)) return null
+        return qcRecordId.removePrefix(DAILY_PROD_QC_DOC_PREFIX).takeIf { it.isNotBlank() }
+    }
+
+    fun extractBatchIdFromQcDoc(qcRecordId: String): String? {
+        if (!qcRecordId.startsWith(QC_DOC_PREFIX)) return null
+        val body = qcRecordId.removePrefix(QC_DOC_PREFIX)
+        val lastUnderscore = body.lastIndexOf('_')
+        if (lastUnderscore <= 0) return null
+        return body.substring(0, lastUnderscore).takeIf { it.isNotBlank() }
+    }
+
+    fun isStandaloneLegacyQcRecord(record: QcRecord): Boolean =
+        !record.id.startsWith(QC_DOC_PREFIX) && !record.id.startsWith(DAILY_PROD_QC_DOC_PREFIX)
+
     fun filterCustomersByFirstLetterOrPrefix(
         customers: List<CustomerProfile>,
         query: String

@@ -23,14 +23,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Inventory2
+import androidx.compose.material.icons.outlined.LocalShipping
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.PrecisionManufacturing
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -41,6 +44,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -62,6 +66,11 @@ import com.example.data.model.DailyProductionPoolSummary
 import com.example.data.model.DateKeyUtils
 import com.example.data.model.ExcessProductionCarryoverCalculator
 import com.example.data.model.ItemCatalogUtils
+import com.example.data.model.ProductionQcSyncHelper
+import com.example.data.model.QcItemReadySummary
+import com.example.data.model.QcLedgerCalculator
+import com.example.data.model.QcLedgerSummary
+import com.example.data.model.QcRecord
 import com.example.ui.components.EmptyLedgerCard
 import com.example.ui.components.GlassNeonCard
 import com.example.ui.components.StatusBadge
@@ -70,6 +79,7 @@ import com.example.ui.theme.CyberPurple
 import com.example.ui.theme.GlassNavyElevated
 import com.example.ui.theme.GlassNavySurface
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.NeonBlue
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonEmerald
 import com.example.ui.theme.NeonRose
@@ -86,6 +96,8 @@ import com.example.ui.theme.TextNebulaMuted
 private enum class DailyProdFilter(val label: String) {
     ALL("All"),
     DUE_ONLY("Due Available"),
+    QC_READY("QC Ready"),
+    PENDING_PACK("Pending Pack"),
     USED_UP("Fully Used"),
     BRANDED("Branded"),
     NON_BRANDED("Non Branded")
@@ -94,19 +106,39 @@ private enum class DailyProdFilter(val label: String) {
 @Composable
 fun DailyProductionScreen(
     logs: List<DailyProductionLog>,
+    allLogs: List<DailyProductionLog> = logs,
     allPools: List<DailyProductionPoolSummary>,
+    qcRecords: List<QcRecord> = emptyList(),
+    allQcRecords: List<QcRecord> = qcRecords,
+    qcSummary: QcLedgerSummary = QcLedgerSummary(),
     searchQuery: String = "",
     showDateBadge: Boolean,
     onAddLog: () -> Unit,
     onAddToPool: (DailyProductionPoolSummary) -> Unit,
+    onAddQcForSummary: (QcItemReadySummary) -> Unit = {},
     onEditLog: (DailyProductionLog) -> Unit,
+    onEditQcRecord: (QcRecord) -> Unit = {},
+    onDispatchQcRecord: (QcRecord) -> Unit = {},
     onDeleteLog: (String) -> Unit,
+    onDeleteQcRecord: (String) -> Unit = {},
+    onShowAllDates: () -> Unit = {},
     onOpenProductionTab: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var activeFilter by remember { mutableStateOf(DailyProdFilter.ALL) }
     var expandPools by remember { mutableStateOf(true) }
+    var expandQcTotals by remember { mutableStateOf(true) }
     var logPendingDelete by remember { mutableStateOf<DailyProductionLog?>(null) }
+    var qcPendingDelete by remember { mutableStateOf<QcRecord?>(null) }
+    var itemPendingEditSelection by remember { mutableStateOf<Pair<QcItemReadySummary, List<QcRecord>>?>(null) }
+
+    val qcByDailyLogId = remember(allQcRecords) {
+        ProductionQcSyncHelper.buildQcRecordByDailyLogId(allQcRecords)
+    }
+
+    val legacyQcRecords = remember(qcRecords) {
+        qcRecords.filter { ProductionQcSyncHelper.isStandaloneLegacyQcRecord(it) }
+    }
 
     val availablePools = remember(allPools, searchQuery) {
         val q = searchQuery.trim().lowercase()
@@ -120,11 +152,25 @@ fun DailyProductionScreen(
         }
     }
 
-    val filteredLogs = remember(logs, activeFilter) {
+    val filteredItemSummaries = remember(qcSummary.itemSummaries, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) qcSummary.itemSummaries
+        else qcSummary.itemSummaries.filter { item ->
+            item.itemNameLower.contains(q) ||
+                item.customerNameLower.contains(q) ||
+                item.brandType.lowercase().contains(q) ||
+                item.itemSize.lowercase().contains(q)
+        }
+    }
+
+    val filteredLogs = remember(logs, activeFilter, qcByDailyLogId) {
         logs.filter { log ->
+            val linkedQc = qcByDailyLogId[ProductionQcSyncHelper.sanitizeBatchIdForDoc(log.id)]
             when (activeFilter) {
                 DailyProdFilter.ALL -> true
                 DailyProdFilter.DUE_ONLY -> log.remainingQty > 0.001
+                DailyProdFilter.QC_READY -> (linkedQc?.readyAvailableQty ?: 0.0) > 0.001
+                DailyProdFilter.PENDING_PACK -> (linkedQc?.pendingPackQty ?: 0.0) > 0.001
                 DailyProdFilter.USED_UP -> log.isDepleted
                 DailyProdFilter.BRANDED -> !log.isNonBranded
                 DailyProdFilter.NON_BRANDED -> log.isNonBranded
@@ -132,14 +178,38 @@ fun DailyProductionScreen(
         }
     }
 
+    val filteredLegacyQcRecords = remember(legacyQcRecords, activeFilter) {
+        legacyQcRecords.filter { rec ->
+            when (activeFilter) {
+                DailyProdFilter.ALL -> true
+                DailyProdFilter.DUE_ONLY -> rec.readyAvailableQty > 0.001
+                DailyProdFilter.QC_READY -> rec.readyAvailableQty > 0.001
+                DailyProdFilter.PENDING_PACK -> rec.pendingPackQty > 0.001
+                DailyProdFilter.USED_UP -> rec.isFullyDispatched
+                DailyProdFilter.BRANDED -> !rec.isNonBranded
+                DailyProdFilter.NON_BRANDED -> rec.isNonBranded
+            }
+        }
+    }
+
     val periodProduced = remember(logs) { logs.sumOf { it.producedQty } }
-    val periodBrandedProduced = remember(logs) { logs.filter { !it.isNonBranded }.sumOf { it.producedQty } }
-    val periodNonBrandedProduced = remember(logs) { logs.filter { it.isNonBranded }.sumOf { it.producedQty } }
     val periodUsed = remember(logs) { logs.sumOf { it.usedQty } }
     val totalPoolAvailable = remember(allPools) { allPools.sumOf { it.totalAvailableQty } }
 
+    fun openSmartEditorForQcRecord(rec: QcRecord) {
+        val logId = ProductionQcSyncHelper.extractDailyLogIdFromQcDoc(rec.id)
+        val matchedLog = if (logId != null) {
+            allLogs.firstOrNull { ProductionQcSyncHelper.sanitizeBatchIdForDoc(it.id) == logId || it.id == logId }
+        } else null
+        if (matchedLog != null) {
+            onEditLog(matchedLog)
+        } else {
+            onEditQcRecord(rec)
+        }
+    }
+
     Column(modifier = modifier.fillMaxSize()) {
-        // Summary Strip (Separate Daily Production Ledger)
+        // Row 1: Daily Production Metrics
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -165,6 +235,7 @@ fun DailyProductionScreen(
                 modifier = Modifier.weight(1f)
             )
         }
+        // Row 2: Integrated QC & Pack Metrics
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -172,26 +243,38 @@ fun DailyProductionScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             DailyProdMetricPill(
-                label = "Branded (${logs.count { !it.isNonBranded }})",
-                value = DateKeyUtils.formatQty(periodBrandedProduced),
+                label = "QC Passed",
+                value = DateKeyUtils.formatQty(qcSummary.periodQcPassedQty),
                 accent = NeonCyan,
                 modifier = Modifier.weight(1f)
             )
             DailyProdMetricPill(
-                label = "Non Branded (${logs.count { it.isNonBranded }})",
-                value = DateKeyUtils.formatQty(periodNonBrandedProduced),
-                accent = CyberPurple,
+                label = "Packed",
+                value = DateKeyUtils.formatQty(qcSummary.periodPackedQty),
+                accent = NeonEmerald,
                 modifier = Modifier.weight(1f)
+            )
+            DailyProdMetricPill(
+                label = "QC Ready",
+                value = DateKeyUtils.formatQty(qcSummary.allTimeReadyAvailableQty),
+                accent = PrestigeGold,
+                modifier = Modifier.weight(1f)
+            )
+            DailyProdMetricPill(
+                label = "Rejected",
+                value = DateKeyUtils.formatQty(qcSummary.periodRejectedQty),
+                accent = if (qcSummary.periodRejectedQty > 0.0) NeonRose else TextNebulaMuted,
+                modifier = Modifier.weight(0.9f)
             )
         }
         Text(
-            text = "Separate Daily Production Hishab • Does not affect Product/Order totals",
+            text = "Daily Production + QC & Pack • Countable Raw Mat auto-balances on QC Qty",
             style = MaterialTheme.typography.labelSmall,
             color = TextNebulaMuted,
             modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp)
         )
 
-        if (logs.isNotEmpty() || availablePools.isNotEmpty()) {
+        if (logs.isNotEmpty() || availablePools.isNotEmpty() || filteredItemSummaries.isNotEmpty() || legacyQcRecords.isNotEmpty()) {
             Button(
                 onClick = onAddLog,
                 colors = ButtonDefaults.buttonColors(
@@ -213,7 +296,7 @@ fun DailyProductionScreen(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "Add Daily Production",
+                    text = "Add Daily Production & QC",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold
                 )
@@ -230,11 +313,17 @@ fun DailyProductionScreen(
         ) {
             DailyProdFilter.entries.forEach { filter ->
                 val count = when (filter) {
-                    DailyProdFilter.ALL -> logs.size
+                    DailyProdFilter.ALL -> logs.size + legacyQcRecords.size
                     DailyProdFilter.DUE_ONLY -> logs.count { it.remainingQty > 0.001 }
-                    DailyProdFilter.USED_UP -> logs.count { it.isDepleted }
-                    DailyProdFilter.BRANDED -> logs.count { !it.isNonBranded }
-                    DailyProdFilter.NON_BRANDED -> logs.count { it.isNonBranded }
+                    DailyProdFilter.QC_READY -> logs.count {
+                        (qcByDailyLogId[ProductionQcSyncHelper.sanitizeBatchIdForDoc(it.id)]?.readyAvailableQty ?: 0.0) > 0.001
+                    } + legacyQcRecords.count { it.readyAvailableQty > 0.001 }
+                    DailyProdFilter.PENDING_PACK -> logs.count {
+                        (qcByDailyLogId[ProductionQcSyncHelper.sanitizeBatchIdForDoc(it.id)]?.pendingPackQty ?: 0.0) > 0.001
+                    } + legacyQcRecords.count { it.pendingPackQty > 0.001 }
+                    DailyProdFilter.USED_UP -> logs.count { it.isDepleted } + legacyQcRecords.count { it.isFullyDispatched }
+                    DailyProdFilter.BRANDED -> logs.count { !it.isNonBranded } + legacyQcRecords.count { !it.isNonBranded }
+                    DailyProdFilter.NON_BRANDED -> logs.count { it.isNonBranded } + legacyQcRecords.count { it.isNonBranded }
                 }
                 val isSelected = activeFilter == filter
                 FilterChip(
@@ -260,12 +349,12 @@ fun DailyProductionScreen(
             }
         }
 
-        if (filteredLogs.isEmpty() && availablePools.isEmpty()) {
+        if (filteredLogs.isEmpty() && filteredLegacyQcRecords.isEmpty() && availablePools.isEmpty() && filteredItemSummaries.isEmpty()) {
             Box(modifier = Modifier.padding(16.dp)) {
                 EmptyLedgerCard(
-                    title = if (logs.isEmpty()) "No daily production logged" else "No matching entries",
-                    subtitle = "Add daily produced items with Customer Name (or Non Branded). Unused stock stays due automatically and flows to Production.",
-                    actionLabel = "Add Daily Production",
+                    title = if (logs.isEmpty() && allQcRecords.isEmpty()) "No daily production & QC logged" else "No matching entries",
+                    subtitle = "Add daily produced & QC inspected items together. Unused production stays due and QC ready stock tracks packed/dispatched quantities.",
+                    actionLabel = "Add Daily Production & QC",
                     onActionClick = onAddLog
                 )
             }
@@ -275,6 +364,28 @@ fun DailyProductionScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 104.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (filteredItemSummaries.isNotEmpty()) {
+                    item(key = "qc_ready_by_item_card") {
+                        DailyProdQcReadyTotalsCard(
+                            itemSummaries = filteredItemSummaries,
+                            expanded = expandQcTotals,
+                            onToggleExpand = { expandQcTotals = !expandQcTotals },
+                            onAddMore = onAddQcForSummary,
+                            onEditSummary = { itemSummary ->
+                                val matching = QcLedgerCalculator.matchingRecordsForSummary(
+                                    summary = itemSummary,
+                                    allRecords = allQcRecords
+                                )
+                                when (matching.size) {
+                                    0 -> onAddQcForSummary(itemSummary)
+                                    1 -> openSmartEditorForQcRecord(matching.first())
+                                    else -> itemPendingEditSelection = itemSummary to matching
+                                }
+                            }
+                        )
+                    }
+                }
+
                 if (availablePools.isNotEmpty()) {
                     item(key = "pool_balances_card") {
                         DailyProdPoolBalancesCard(
@@ -287,13 +398,24 @@ fun DailyProductionScreen(
                     }
                 }
 
-                if (filteredLogs.isEmpty()) {
+                if (filteredLogs.isEmpty() && filteredLegacyQcRecords.isEmpty()) {
                     item(key = "empty_filtered_logs") {
+                        val hasAllDataOutsideDate = logs.isEmpty() && (allLogs.isNotEmpty() || allQcRecords.isNotEmpty())
                         EmptyLedgerCard(
-                            title = "No entries on this date/filter",
-                            subtitle = "Previous carry-forward due balances remain available in the pool above. Add a new Daily Production entry anytime.",
-                            actionLabel = "Add Daily Production",
-                            onActionClick = onAddLog
+                            title = if (hasAllDataOutsideDate) "No entries on selected date" else "No entries on this date/filter",
+                            subtitle = if (hasAllDataOutsideDate) {
+                                "Total QC ready and carry-forward due balances stay visible above, or show all recorded dates."
+                            } else {
+                                "Previous carry-forward due balances remain available above. Add a new Daily Production & QC entry anytime."
+                            },
+                            actionLabel = if (hasAllDataOutsideDate) {
+                                "Show All Dates (${allLogs.size + allQcRecords.count { ProductionQcSyncHelper.isStandaloneLegacyQcRecord(it) }})"
+                            } else {
+                                "Add Daily Production & QC"
+                            },
+                            onActionClick = {
+                                if (hasAllDataOutsideDate) onShowAllDates() else onAddLog()
+                            }
                         )
                     }
                 } else {
@@ -310,17 +432,130 @@ fun DailyProductionScreen(
                                 }
                             }
                         }
+                        val linkedQc = qcByDailyLogId[ProductionQcSyncHelper.sanitizeBatchIdForDoc(log.id)]
                         DailyProductionLogCard(
                             log = log,
                             poolSummary = matchingPool,
+                            linkedQc = linkedQc,
                             showDateBadge = showDateBadge,
                             onEdit = { onEditLog(log) },
+                            onDispatchReady = { linkedQc?.let(onDispatchQcRecord) },
                             onDeleteRequest = { logPendingDelete = log }
                         )
+                    }
+
+                    if (filteredLegacyQcRecords.isNotEmpty()) {
+                        item(key = "legacy_qc_section_header") {
+                            Text(
+                                text = "Previous Standalone QC Records (${filteredLegacyQcRecords.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = PrestigeGold,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                        }
+                        items(filteredLegacyQcRecords, key = { "legacy_qc_${it.id}" }) { rec ->
+                            LegacyQcRecordCard(
+                                record = rec,
+                                showDateBadge = showDateBadge,
+                                onEdit = { openSmartEditorForQcRecord(rec) },
+                                onDispatchReady = { onDispatchQcRecord(rec) },
+                                onDeleteRequest = { qcPendingDelete = rec }
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+
+    itemPendingEditSelection?.let { (itemSummary, matchingList) ->
+        AlertDialog(
+            onDismissRequest = { itemPendingEditSelection = null },
+            containerColor = CosmicNavySurface,
+            title = {
+                Text(
+                    text = "Select Entry to Edit",
+                    color = TextIcePrimary,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "${itemSummary.itemName} • ${if (itemSummary.isNonBranded) "Non Branded" else itemSummary.customerName}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NeonCyan
+                    )
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp)
+                    ) {
+                        items(matchingList, key = { "pick_qc_${it.id}" }) { rec ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = GlassNavySurface,
+                                border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.45f)),
+                                onClick = {
+                                    itemPendingEditSelection = null
+                                    openSmartEditorForQcRecord(rec)
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("pick_edit_qc_${rec.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = "${DateKeyUtils.formatDisplay(rec.dateKey)} (${rec.dateKey})",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = TextIcePrimary
+                                        )
+                                        Text(
+                                            text = "QC ${DateKeyUtils.formatQty(rec.qcPassedQty)} • Pack ${DateKeyUtils.formatQty(rec.packedQty)} • Out ${DateKeyUtils.formatQty(rec.dispatchedQty)} ${rec.unit}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            color = NeonEmerald
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Outlined.Edit,
+                                        contentDescription = "Edit entry",
+                                        tint = NeonCyan,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { itemPendingEditSelection = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Close")
+                }
+            }
+        )
     }
 
     logPendingDelete?.let { target ->
@@ -331,7 +566,7 @@ fun DailyProductionScreen(
             text = {
                 val scopeLabel = if (target.isNonBranded) "Non Branded" else target.customerName
                 Text(
-                    text = "Remove ${DateKeyUtils.formatQty(target.producedQty)} ${target.unit} ${target.itemName} ($scopeLabel)?",
+                    text = "Remove ${DateKeyUtils.formatQty(target.producedQty)} ${target.unit} ${target.itemName} ($scopeLabel) and any linked QC/Auto-OUT raw material entries?",
                     color = TextNebulaMuted
                 )
             },
@@ -341,13 +576,52 @@ fun DailyProductionScreen(
                         onDeleteLog(target.id)
                         logPendingDelete = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = NeonRose)
+                    colors = ButtonDefaults.buttonColors(containerColor = NeonRose),
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text("Delete")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { logPendingDelete = null }) {
+                TextButton(
+                    onClick = { logPendingDelete = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    qcPendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { qcPendingDelete = null },
+            containerColor = CosmicNavySurface,
+            title = { Text("Delete legacy QC record?", color = TextIcePrimary) },
+            text = {
+                val scopeLabel = if (target.isNonBranded) "Non Branded" else target.customerName
+                Text(
+                    text = "Remove QC entry for ${target.itemName} ($scopeLabel) — QC ${DateKeyUtils.formatQty(target.qcPassedQty)} / Packed ${DateKeyUtils.formatQty(target.packedQty)} ${target.unit}?",
+                    color = TextNebulaMuted
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteQcRecord(target.id)
+                        qcPendingDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = NeonRose),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { qcPendingDelete = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
                     Text("Cancel")
                 }
             }
@@ -369,7 +643,7 @@ private fun DailyProdMetricPill(
         modifier = modifier
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
@@ -388,6 +662,184 @@ private fun DailyProdMetricPill(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+    }
+}
+
+@Composable
+private fun DailyProdQcReadyTotalsCard(
+    itemSummaries: List<QcItemReadySummary>,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    onAddMore: (QcItemReadySummary) -> Unit,
+    onEditSummary: (QcItemReadySummary) -> Unit
+) {
+    GlassNeonCard(
+        cornerRadius = 18.dp,
+        borderStart = NeonEmerald.copy(alpha = 0.72f),
+        borderEnd = NeonCyan.copy(alpha = 0.55f),
+        contentPadding = PaddingValues(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("qc_ready_by_item_card")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Verified,
+                    contentDescription = null,
+                    tint = NeonEmerald,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column {
+                    Text(
+                        text = "QC & Packed Ready by Item (${itemSummaries.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = TextIcePrimary
+                    )
+                    Text(
+                        text = "Tap Edit or Log on any item to update QC stock",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextNebulaMuted
+                    )
+                }
+            }
+            IconButton(
+                onClick = onToggleExpand,
+                modifier = Modifier.testTag("toggle_qc_item_totals_btn")
+            ) {
+                Icon(
+                    imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    contentDescription = if (expanded) "Collapse QC item totals" else "Expand QC item totals",
+                    tint = NeonCyan
+                )
+            }
+        }
+
+        AnimatedVisibility(visible = expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                itemSummaries.forEach { item ->
+                    val accent = if (item.isNonBranded) CyberPurple else NeonCyan
+                    val sizeSuffix = if (item.itemSize.isNotBlank()) " (${item.itemSize})" else ""
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = GlassNavySurface.copy(alpha = 0.85f),
+                        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+                        onClick = { onEditSummary(item) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${item.itemName}$sizeSuffix",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = TextIcePrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = if (item.isNonBranded) "Non Branded • ${item.entriesCount} log(s)" else "${item.customerName} • ${item.entriesCount} log(s)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = accent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        text = "Ready: ${DateKeyUtils.formatQty(item.readyAvailableQty)} ${item.unit}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (item.readyAvailableQty > 0.001) NeonEmerald else TextNebulaMuted
+                                    )
+                                    if (item.pendingPackQty > 0.001) {
+                                        Text(
+                                            text = "Unpacked: ${DateKeyUtils.formatQty(item.pendingPackQty)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            color = PrestigeGold
+                                        )
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "QC ${DateKeyUtils.formatQty(item.totalQcPassedQty)} • Pack ${DateKeyUtils.formatQty(item.totalPackedQty)} • Out ${DateKeyUtils.formatQty(item.totalDispatchedQty)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    color = TextNebulaMuted,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { onEditSummary(item) },
+                                        border = BorderStroke(1.dp, NeonEmerald.copy(alpha = 0.55f)),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Edit,
+                                            contentDescription = null,
+                                            tint = NeonEmerald,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Edit", color = NeonEmerald, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onAddMore(item) },
+                                        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.55f)),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Add,
+                                            contentDescription = null,
+                                            tint = NeonCyan,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Log", color = NeonCyan, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -547,7 +999,9 @@ private fun DailyProdPoolBalancesCard(
                     ) {
                         TextButton(
                             onClick = onOpenProductionTab,
-                            modifier = Modifier.testTag("daily_prod_go_production_button")
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("daily_prod_go_production_button")
                         ) {
                             Text("Use in Production", color = NeonCyan)
                             Spacer(modifier = Modifier.width(4.dp))
@@ -621,8 +1075,10 @@ private fun PoolRowItem(
 private fun DailyProductionLogCard(
     log: DailyProductionLog,
     poolSummary: DailyProductionPoolSummary?,
+    linkedQc: QcRecord?,
     showDateBadge: Boolean,
     onEdit: () -> Unit,
+    onDispatchReady: () -> Unit,
     onDeleteRequest: () -> Unit
 ) {
     val accent = if (log.isNonBranded) CyberPurple else NeonCyan
@@ -654,6 +1110,13 @@ private fun DailyProductionLogCard(
                             bgColor = if (log.isNonBranded) CyberPurple.copy(alpha = 0.24f) else StatusInfoBg,
                             fgColor = if (log.isNonBranded) CyberPurple else StatusInfoFg
                         )
+                        if (linkedQc != null && linkedQc.readyAvailableQty > 0.001) {
+                            StatusBadge(
+                                label = "QC READY",
+                                bgColor = NeonEmerald.copy(alpha = 0.2f),
+                                fgColor = NeonEmerald
+                            )
+                        }
                         if (ExcessProductionCarryoverCalculator.isAutoExcessLogId(log.id)) {
                             StatusBadge(
                                 label = "Auto Excess",
@@ -723,6 +1186,16 @@ private fun DailyProductionLogCard(
                         )
                     }
                     Column(modifier = Modifier.weight(1f)) {
+                        Text("QC Passed", style = MaterialTheme.typography.labelSmall, color = TextNebulaMuted)
+                        Text(
+                            text = if (linkedQc != null) "${DateKeyUtils.formatQty(linkedQc.qcPassedQty)} ${linkedQc.unit}" else "—",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                            color = if (linkedQc != null) NeonEmerald else TextNebulaMuted
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
                         Text("Used", style = MaterialTheme.typography.labelSmall, color = TextNebulaMuted)
                         Text(
                             text = "${DateKeyUtils.formatQty(log.usedQty)} ${log.unit}",
@@ -742,6 +1215,30 @@ private fun DailyProductionLogCard(
                             color = if (log.isDepleted) NeonEmerald else PrestigeGold
                         )
                     }
+                }
+            }
+
+            if (linkedQc != null) {
+                val qcSummaryParts = listOfNotNull(
+                    "Pack ${DateKeyUtils.formatQty(linkedQc.packedQty)}",
+                    "Ready ${DateKeyUtils.formatQty(linkedQc.readyAvailableQty)}",
+                    linkedQc.dispatchedQty.takeIf { it > 0.001 }?.let { "Out ${DateKeyUtils.formatQty(it)}" },
+                    linkedQc.rejectedQty.takeIf { it > 0.001 }?.let { "Rej ${DateKeyUtils.formatQty(it)}" },
+                    linkedQc.packBatchNo.takeIf { it.isNotBlank() }?.let { "Lot $it" }
+                ).joinToString(" • ")
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = NeonEmerald.copy(alpha = 0.09f),
+                    border = BorderStroke(0.8.dp, NeonEmerald.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = qcSummaryParts,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = JetBrainsMonoFamily,
+                        color = NeonEmerald,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                    )
                 }
             }
 
@@ -824,6 +1321,26 @@ private fun DailyProductionLogCard(
                 }
             }
 
+            if (linkedQc != null && linkedQc.rawMaterialLinks.isNotEmpty()) {
+                val qcDeductionSummary = linkedQc.rawMaterialLinks.joinToString(" • ") { link ->
+                    "${link.materialName}: -${DateKeyUtils.formatQty(link.deductedQty)} ${link.materialUnit}"
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = CyberPurple.copy(alpha = 0.12f),
+                    border = BorderStroke(0.8.dp, CyberPurple.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "QC Raw Mat Auto OUT (Countable): $qcDeductionSummary",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = JetBrainsMonoFamily,
+                        color = NeonCyan,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
             if (log.notes.isNotBlank()) {
                 Text(
                     text = "Notes: ${log.notes}",
@@ -838,32 +1355,265 @@ private fun DailyProductionLogCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(
-                    onClick = onEdit,
-                    modifier = Modifier.testTag("edit_daily_prod_${log.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Edit,
-                        contentDescription = "Edit daily production",
-                        tint = NeonCyan,
-                        modifier = Modifier.size(20.dp)
-                    )
+                if (linkedQc != null && linkedQc.packedQty > 0.001) {
+                    OutlinedButton(
+                        onClick = onDispatchReady,
+                        border = BorderStroke(1.dp, PrestigeGold.copy(alpha = 0.55f)),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("dispatch_daily_prod_qc_${log.id}")
+                    ) {
+                        Icon(
+                            imageVector = if (linkedQc.readyAvailableQty > 0.001) {
+                                Icons.Outlined.LocalShipping
+                            } else {
+                                Icons.Outlined.CheckCircle
+                            },
+                            contentDescription = null,
+                            tint = PrestigeGold,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (linkedQc.readyAvailableQty > 0.001) "Dispatch QC" else "Adjust Out",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = PrestigeGold
+                        )
+                    }
+                } else {
+                    Spacer(modifier = Modifier.width(1.dp))
                 }
-                IconButton(
-                    onClick = onDeleteRequest,
-                    modifier = Modifier.testTag("delete_daily_prod_${log.id}")
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.DeleteOutline,
-                        contentDescription = "Delete daily production",
-                        tint = NeonRose,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    IconButton(
+                        onClick = onEdit,
+                        modifier = Modifier.testTag("edit_daily_prod_${log.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Edit,
+                            contentDescription = "Edit daily production",
+                            tint = NeonCyan,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onDeleteRequest,
+                        modifier = Modifier.testTag("delete_daily_prod_${log.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = "Delete daily production",
+                            tint = NeonRose,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         }
     }
 }
+
+@Composable
+private fun LegacyQcRecordCard(
+    record: QcRecord,
+    showDateBadge: Boolean,
+    onEdit: () -> Unit,
+    onDispatchReady: () -> Unit,
+    onDeleteRequest: () -> Unit
+) {
+    val accent = if (record.isNonBranded) CyberPurple else NeonCyan
+    val sizeSuffix = if (record.itemSize.isNotBlank()) " (${record.itemSize})" else ""
+
+    GlassNeonCard(
+        cornerRadius = 18.dp,
+        borderStart = accent.copy(alpha = 0.6f),
+        borderEnd = NeonEmerald.copy(alpha = 0.45f),
+        onClick = onEdit,
+        contentPadding = PaddingValues(14.dp),
+        modifier = Modifier.testTag("qc_card_${record.id}")
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        StatusBadge(
+                            label = record.normalizedBrandType,
+                            bgColor = accent.copy(alpha = 0.2f),
+                            fgColor = accent
+                        )
+                        if (record.readyAvailableQty > 0.001) {
+                            StatusBadge(
+                                label = "READY",
+                                bgColor = NeonEmerald.copy(alpha = 0.18f),
+                                fgColor = NeonEmerald
+                            )
+                        } else if (record.isFullyDispatched) {
+                            StatusBadge(
+                                label = "DISPATCHED",
+                                bgColor = NeonBlue.copy(alpha = 0.18f),
+                                fgColor = NeonBlue
+                            )
+                        }
+                        if (showDateBadge) {
+                            Text(
+                                text = record.dateKey,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextNebulaMuted
+                            )
+                        }
+                    }
+                    Text(
+                        text = "${record.itemName}$sizeSuffix",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = TextIcePrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (record.isNonBranded) "Non Branded Stock" else record.customerName,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = "Ready: ${DateKeyUtils.formatQty(record.readyAvailableQty)} ${record.unit}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.Bold,
+                        color = if (record.readyAvailableQty > 0.001) NeonEmerald else TextNebulaMuted
+                    )
+                    Text(
+                        text = "QC ${DateKeyUtils.formatQty(record.qcPassedQty)} • Pack ${DateKeyUtils.formatQty(record.packedQty)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = JetBrainsMonoFamily,
+                        color = NeonCyan
+                    )
+                    if (record.rejectedQty > 0.001) {
+                        Text(
+                            text = "Rej: ${DateKeyUtils.formatQty(record.rejectedQty)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFamily,
+                            color = NeonRose
+                        )
+                    }
+                }
+            }
+
+            if (record.rawMaterialLinks.isNotEmpty()) {
+                val deductionSummary = record.rawMaterialLinks.joinToString(" • ") { link ->
+                    "${link.materialName}: -${DateKeyUtils.formatQty(link.deductedQty)} ${link.materialUnit}"
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = CyberPurple.copy(alpha = 0.12f),
+                    border = BorderStroke(0.8.dp, CyberPurple.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Raw Mat Auto OUT (Countable): $deductionSummary",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = JetBrainsMonoFamily,
+                        color = NeonCyan,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
+            HorizontalDivider(color = GlassNavyElevated.copy(alpha = 0.7f))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = onDispatchReady,
+                    enabled = record.packedQty > 0.001,
+                    border = BorderStroke(1.dp, PrestigeGold.copy(alpha = 0.55f)),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("dispatch_qc_ready_${record.id}")
+                ) {
+                    Icon(
+                        imageVector = if (record.readyAvailableQty > 0.001) {
+                            Icons.Outlined.LocalShipping
+                        } else {
+                            Icons.Outlined.CheckCircle
+                        },
+                        contentDescription = null,
+                        tint = PrestigeGold,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (record.readyAvailableQty > 0.001) "Dispatch" else "Adjust Out",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = PrestigeGold
+                    )
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = onEdit,
+                        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.55f)),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("edit_qc_${record.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Edit,
+                            contentDescription = "Edit QC record",
+                            tint = NeonCyan,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Edit",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = NeonCyan
+                        )
+                    }
+                    IconButton(
+                        onClick = onDeleteRequest,
+                        modifier = Modifier.testTag("delete_qc_${record.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = "Delete QC record",
+                            tint = NeonRose,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

@@ -9,6 +9,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -22,6 +23,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -87,19 +92,32 @@ fun DashboardUniversalSearchSection(
     onAskAiFormat: (query: String, matchedContext: String) -> Unit,
     onClearAiState: () -> Unit,
     onExecuteAction: (DashboardSearchAction) -> Unit,
+    onCloseSearch: (() -> Unit)? = null,
+    autoFocusTrigger: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var query by rememberSaveable { mutableStateOf("") }
     var selectedSection by remember { mutableStateOf<DashboardSearchSection?>(null) }
-    var displayMode by remember { mutableStateOf(DashboardSearchDisplayMode.CARDS) }
+    var displayMode by remember { mutableStateOf(DashboardSearchDisplayMode.TABLE) }
     var voiceStatusMsg by remember { mutableStateOf<String?>(null) }
+    val searchFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(autoFocusTrigger) {
+        if (autoFocusTrigger > 0) {
+            try {
+                searchFocusRequester.requestFocus()
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     val searchReport = remember(query, dashboard, selectedSection) {
         DashboardUniversalSearch.search(
             query = query,
             dashboard = dashboard,
-            sectionFilter = selectedSection
+            sectionFilter = selectedSection,
+            showAllWhenBlank = true
         )
     }
 
@@ -118,13 +136,14 @@ fun DashboardUniversalSearchSection(
                 val freshReport = DashboardUniversalSearch.search(
                     query = spoken,
                     dashboard = dashboard,
-                    sectionFilter = selectedSection
+                    sectionFilter = selectedSection,
+                    showAllWhenBlank = true
                 )
                 if (spoken.split(Regex("\\s+")).size >= 2) {
                     displayMode = DashboardSearchDisplayMode.AI_CUSTOM
                     onAskAiFormat(spoken, freshReport.matchedContextForAi)
                 } else {
-                    displayMode = DashboardSearchDisplayMode.CARDS
+                    displayMode = DashboardSearchDisplayMode.TABLE
                 }
             }
         }
@@ -168,18 +187,30 @@ fun DashboardUniversalSearchSection(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Universal Search & Voice Command",
+                        text = "Search Table & Voice Command",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = NeonCyan
                     )
                     Text(
-                        text = "Type or speak to search Orders, Production, QC, Stock, Delivery & Bank",
+                        text = "Search Orders, Production, QC, Stock, Delivery & Bank",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextNebulaMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+                if (onCloseSearch != null) {
+                    IconButton(
+                        onClick = onCloseSearch,
+                        modifier = Modifier.testTag("dashboard_search_close_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = "Close search table",
+                            tint = TextNebulaMuted
+                        )
+                    }
                 }
             }
 
@@ -241,6 +272,7 @@ fun DashboardUniversalSearchSection(
                     ),
                     modifier = Modifier
                         .weight(1f)
+                        .focusRequester(searchFocusRequester)
                         .testTag("dashboard_universal_search_input")
                 )
 
@@ -279,12 +311,18 @@ fun DashboardUniversalSearchSection(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    listOf("Due", "Stock", "QC", "Delivery", "Bank").forEach { quick ->
+                    listOf("All", "Due", "Stock", "QC", "Delivery", "Bank").forEach { quick ->
                         FilterChip(
-                            selected = false,
+                            selected = quick == "All" && selectedSection == null,
                             onClick = {
-                                query = quick
-                                displayMode = DashboardSearchDisplayMode.CARDS
+                                if (quick == "All") {
+                                    query = ""
+                                    selectedSection = null
+                                    displayMode = DashboardSearchDisplayMode.TABLE
+                                } else {
+                                    query = quick
+                                    displayMode = DashboardSearchDisplayMode.TABLE
+                                }
                             },
                             label = { Text(quick) },
                             colors = FilterChipDefaults.filterChipColors(
@@ -299,7 +337,7 @@ fun DashboardUniversalSearchSection(
                 }
             }
 
-            AnimatedVisibility(visible = query.isNotBlank()) {
+            AnimatedVisibility(visible = true) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -393,58 +431,73 @@ fun DashboardUniversalSearchSection(
                         }
                     }
 
-                    when (displayMode) {
-                        DashboardSearchDisplayMode.CARDS -> {
-                            if (searchReport.results.isEmpty()) {
-                                EmptySearchPromptRow(
-                                    query = query,
-                                    onTryAi = {
-                                        displayMode = DashboardSearchDisplayMode.AI_CUSTOM
-                                        onAskAiFormat(query, searchReport.matchedContextForAi)
-                                    }
-                                )
-                            } else {
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    searchReport.results.take(15).forEach { item ->
-                                        SearchResultRowCard(
-                                            item = item,
-                                            onClick = { onExecuteAction(item.action) }
-                                        )
-                                    }
-                                    if (searchReport.results.size > 15) {
-                                        Text(
-                                            text = "Showing top 15 of ${searchReport.totalMatchedCount} matches. Refine search or switch to Table / AI View.",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = TextNebulaMuted
-                                        )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        when (displayMode) {
+                            DashboardSearchDisplayMode.CARDS -> {
+                                if (searchReport.results.isEmpty()) {
+                                    EmptySearchPromptRow(
+                                        query = query.ifBlank { "All records" },
+                                        onTryAi = {
+                                            if (query.isNotBlank()) {
+                                                displayMode = DashboardSearchDisplayMode.AI_CUSTOM
+                                                onAskAiFormat(query, searchReport.matchedContextForAi)
+                                            }
+                                        }
+                                    )
+                                } else {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        searchReport.results.take(15).forEach { item ->
+                                            SearchResultRowCard(
+                                                item = item,
+                                                onClick = { onExecuteAction(item.action) }
+                                            )
+                                        }
+                                        if (searchReport.results.size > 15) {
+                                            Text(
+                                                text = "Showing top 15 of ${searchReport.totalMatchedCount} matches. Refine search or switch to Table / AI View.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = TextNebulaMuted
+                                            )
+                                        }
                                     }
                                 }
                             }
-                        }
 
-                        DashboardSearchDisplayMode.TABLE -> {
-                            if (searchReport.results.isEmpty()) {
-                                EmptySearchPromptRow(
+                            DashboardSearchDisplayMode.TABLE -> {
+                                if (searchReport.results.isEmpty()) {
+                                    EmptySearchPromptRow(
+                                        query = query.ifBlank { "All records" },
+                                        onTryAi = {
+                                            if (query.isNotBlank()) {
+                                                displayMode = DashboardSearchDisplayMode.AI_CUSTOM
+                                                onAskAiFormat(query, searchReport.matchedContextForAi)
+                                            }
+                                        }
+                                    )
+                                } else {
+                                    SearchTabularBreakdownCard(
+                                        results = searchReport.results.take(30),
+                                        onExecuteAction = onExecuteAction
+                                    )
+                                }
+                            }
+
+                            DashboardSearchDisplayMode.AI_CUSTOM -> {
+                                SearchAiResponseCard(
                                     query = query,
-                                    onTryAi = {
-                                        displayMode = DashboardSearchDisplayMode.AI_CUSTOM
-                                        onAskAiFormat(query, searchReport.matchedContextForAi)
+                                    aiState = searchAiState,
+                                    onRegenerate = {
+                                        if (query.isNotBlank()) {
+                                            onAskAiFormat(query, searchReport.matchedContextForAi)
+                                        }
                                     }
                                 )
-                            } else {
-                                SearchTabularBreakdownCard(
-                                    results = searchReport.results.take(30),
-                                    onExecuteAction = onExecuteAction
-                                )
                             }
-                        }
-
-                        DashboardSearchDisplayMode.AI_CUSTOM -> {
-                            SearchAiResponseCard(
-                                query = query,
-                                aiState = searchAiState,
-                                onRegenerate = { onAskAiFormat(query, searchReport.matchedContextForAi) }
-                            )
                         }
                     }
                 }
@@ -610,10 +663,11 @@ private fun SearchTabularBreakdownCard(
                 Surface(
                     onClick = { onExecuteAction(row.action) },
                     color = GlassNavySurface.copy(alpha = 0.45f),
-                    shape = RoundedCornerShape(6.dp)
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp),
+                        modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {

@@ -646,8 +646,6 @@ fun ErpCompactModulePulseGrid(
     dashboard: DailyOpsDashboardUi,
     onAddDailyProductionClick: () -> Unit,
     onNavigateDailyProduction: () -> Unit,
-    onAddQcClick: () -> Unit,
-    onNavigateQc: () -> Unit,
     onAddRawMaterialInClick: () -> Unit,
     onAddRawMaterialOutClick: () -> Unit,
     onNavigateRawMaterial: () -> Unit,
@@ -670,143 +668,114 @@ fun ErpCompactModulePulseGrid(
             .testTag("erp_compact_pulse_grid"),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        GlassNeonCard(
+            cornerRadius = 18.dp,
+            borderStart = NeonCyan.copy(alpha = 0.68f),
+            borderEnd = NeonEmerald.copy(alpha = 0.55f),
+            onClick = onNavigateDailyProduction,
+            contentPadding = PaddingValues(13.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("erp_daily_production_dashboard_card")
         ) {
-            GlassNeonCard(
-                cornerRadius = 18.dp,
-                borderStart = NeonCyan.copy(alpha = 0.68f),
-                borderEnd = CyberPurple.copy(alpha = 0.55f),
-                onClick = onNavigateDailyProduction,
-                contentPadding = PaddingValues(13.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("erp_daily_production_dashboard_card")
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Factory,
-                                contentDescription = null,
-                                tint = NeonCyan,
-                                modifier = Modifier.size(17.dp)
-                            )
+                        Icon(
+                            imageVector = Icons.Outlined.Factory,
+                            contentDescription = null,
+                            tint = NeonCyan,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column {
                             Text(
-                                text = "Daily Prod",
-                                style = MaterialTheme.typography.labelLarge,
+                                text = "Daily Prod & QC",
+                                style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = TextIcePrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                        }
-                        FilledTonalButton(
-                            onClick = onAddDailyProductionClick,
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = NeonCyan.copy(alpha = 0.18f),
-                                contentColor = NeonCyan
-                            ),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("dashboard_add_daily_prod_btn")
-                        ) {
-                            Text("+ Add", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "Due Pool ${DateKeyUtils.formatQty(dp.allTimeRemainingQty)} • Packed ${DateKeyUtils.formatQty(qc.periodPackedQty)} • ${qc.readyItemsCount} QC ready items",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextNebulaMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
-                    Text(
-                        text = DateKeyUtils.formatQty(dp.periodProducedQty),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontFamily = JetBrainsMonoFamily,
-                        fontWeight = FontWeight.Bold,
-                        color = NeonCyan,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = "Due Stock ${DateKeyUtils.formatQty(dp.allTimeRemainingQty)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextNebulaMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    FilledTonalButton(
+                        onClick = onAddDailyProductionClick,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = NeonCyan.copy(alpha = 0.18f),
+                            contentColor = NeonCyan
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("dashboard_add_daily_prod_btn")
+                    ) {
+                        Text("+ Add", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                    }
                 }
-            }
-
-            GlassNeonCard(
-                cornerRadius = 18.dp,
-                borderStart = NeonEmerald.copy(alpha = 0.68f),
-                borderEnd = NeonCyan.copy(alpha = 0.55f),
-                onClick = onNavigateQc,
-                contentPadding = PaddingValues(13.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("erp_qc_dashboard_card")
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Verified,
-                                contentDescription = null,
-                                tint = NeonEmerald,
-                                modifier = Modifier.size(17.dp)
-                            )
-                            Text(
-                                text = "QC & Pack",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = TextIcePrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        FilledTonalButton(
-                            onClick = onAddQcClick,
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = NeonEmerald.copy(alpha = 0.18f),
-                                contentColor = NeonEmerald
-                            ),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("dashboard_add_qc_btn")
-                        ) {
-                            Text("+ QC", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                        }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Produced",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextNebulaMuted
+                        )
+                        Text(
+                            text = DateKeyUtils.formatQty(dp.periodProducedQty),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                            color = NeonCyan,
+                            maxLines = 1
+                        )
                     }
-                    Text(
-                        text = "${DateKeyUtils.formatQty(qc.allTimeReadyAvailableQty)} Ready",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontFamily = JetBrainsMonoFamily,
-                        fontWeight = FontWeight.Bold,
-                        color = NeonEmerald,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = "Packed ${DateKeyUtils.formatQty(qc.periodPackedQty)} • ${qc.readyItemsCount} items",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextNebulaMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "QC Passed",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextNebulaMuted
+                        )
+                        Text(
+                            text = DateKeyUtils.formatQty(qc.periodQcPassedQty),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                            color = NeonEmerald,
+                            maxLines = 1
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = "QC Ready",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextNebulaMuted
+                        )
+                        Text(
+                            text = DateKeyUtils.formatQty(qc.allTimeReadyAvailableQty),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                            color = PrestigeGold,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }

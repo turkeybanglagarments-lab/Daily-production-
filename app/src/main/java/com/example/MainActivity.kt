@@ -13,12 +13,14 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -41,6 +43,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -72,6 +75,8 @@ import com.example.data.model.CustomerOrder
 import com.example.data.model.CustomerProfile
 import com.example.data.model.DailyExpense
 import com.example.data.model.DailyProductionLog
+import com.example.data.model.DashboardSearchAction
+import com.example.data.model.DashboardSearchSection
 import com.example.data.model.DateKeyUtils
 import com.example.data.model.DeliveryRecord
 import com.example.data.model.DeliveryStatus
@@ -94,6 +99,7 @@ import com.example.reports.ReportDataBuilder
 import com.example.reports.ReportMode
 import com.example.ui.components.DailyOpsSidebarContent
 import com.example.ui.components.DailyOpsTopHeader
+import com.example.ui.components.DashboardUniversalSearchSection
 import com.example.ui.components.DateNavigatorBar
 import com.example.ui.components.SearchFieldBar
 import com.example.ui.components.SidebarDestination
@@ -110,7 +116,6 @@ import com.example.ui.screens.ItemsScreen
 import com.example.ui.screens.OrdersScreen
 import com.example.ui.screens.OverviewScreen
 import com.example.ui.screens.ProductionScreen
-import com.example.ui.screens.QcScreen
 import com.example.ui.screens.RawMaterialScreen
 import com.example.ui.screens.RegularPriceScreen
 import com.example.ui.screens.ReportsScreen
@@ -154,9 +159,8 @@ private enum class DailyOpsTab(val label: String) {
     OVERVIEW("Dashboard"),
     ORDERS("Orders"),
     PRODUCTION("Production"),
-    DAILY_PRODUCTION("Daily Prod"),
+    DAILY_PRODUCTION("Daily Prod & QC"),
     RAW_MATERIAL("Raw Material"),
-    QC("QC & Pack"),
     DELIVERY("Delivery"),
     BANK_MOBILE("Bank & Mobile"),
     ITEMS("Items"),
@@ -330,6 +334,8 @@ private fun DailyOpsMainFeature(
     var currentTab by rememberSaveable { mutableStateOf(DailyOpsTab.OVERVIEW) }
     var activePriceBrandTab by rememberSaveable { mutableStateOf(ItemCatalogUtils.BRANDED) }
     var activeEditor by remember { mutableStateOf<ActiveEditor?>(null) }
+    var showTopUniversalSearch by rememberSaveable { mutableStateOf(false) }
+    var topSearchOpenTrigger by remember { mutableIntStateOf(0) }
     var showNotificationsSheet by rememberSaveable { mutableStateOf(false) }
     var showDec2026SyncSheet by rememberSaveable { mutableStateOf(false) }
     var pendingDriveAction by remember { mutableStateOf<PendingDriveAction?>(null) }
@@ -510,6 +516,12 @@ private fun DailyOpsMainFeature(
                 scope.launch { drawerState.close() }
             }
         }
+        showTopUniversalSearch -> {
+            BackHandler {
+                showTopUniversalSearch = false
+                aiViewModel.clearSearchAiState()
+            }
+        }
         activeOverlay != OverlayHub.NONE -> {
             BackHandler {
                 activeOverlay = OverlayHub.NONE
@@ -535,7 +547,6 @@ private fun DailyOpsMainFeature(
             DailyOpsTab.PRODUCTION -> SidebarDestination.PRODUCTION
             DailyOpsTab.DAILY_PRODUCTION -> SidebarDestination.DAILY_PRODUCTION
             DailyOpsTab.RAW_MATERIAL -> SidebarDestination.RAW_MATERIAL
-            DailyOpsTab.QC -> SidebarDestination.QC
             DailyOpsTab.DELIVERY -> SidebarDestination.DELIVERY
             DailyOpsTab.BANK_MOBILE -> SidebarDestination.BANK_MOBILE
             DailyOpsTab.ITEMS -> SidebarDestination.ITEMS
@@ -651,10 +662,6 @@ private fun DailyOpsMainFeature(
                                     activeOverlay = OverlayHub.NONE
                                     currentTab = DailyOpsTab.RAW_MATERIAL
                                 }
-                                SidebarDestination.QC -> {
-                                    activeOverlay = OverlayHub.NONE
-                                    currentTab = DailyOpsTab.QC
-                                }
                                 SidebarDestination.DELIVERY -> {
                                     activeOverlay = OverlayHub.NONE
                                     currentTab = DailyOpsTab.DELIVERY
@@ -697,10 +704,6 @@ private fun DailyOpsMainFeature(
                         onAddRawMaterial = {
                             scope.launch { drawerState.close() }
                             activeEditor = ActiveEditor.RawMaterial(initialType = RawMaterialEntryType.IN)
-                        },
-                        onAddQc = {
-                            scope.launch { drawerState.close() }
-                            activeEditor = ActiveEditor.Qc()
                         },
                         onAddCustomer = {
                             scope.launch { drawerState.close() }
@@ -759,10 +762,93 @@ private fun DailyOpsMainFeature(
                                     userEmail = userEmail,
                                     userName = userName,
                                     unreadNotificationsCount = unreadUrgentCount,
+                                    showSearchButton = loadedDashboard != null,
+                                    isSearchOpen = showTopUniversalSearch,
+                                    onToggleSearch = {
+                                        val nextOpen = !showTopUniversalSearch
+                                        showTopUniversalSearch = nextOpen
+                                        if (nextOpen) {
+                                            topSearchOpenTrigger += 1
+                                        } else {
+                                            aiViewModel.clearSearchAiState()
+                                        }
+                                    },
                                     onOpenMenuDrawer = {
                                         scope.launch { drawerState.open() }
                                     }
                                 )
+
+                                AnimatedVisibility(visible = showTopUniversalSearch && loadedDashboard != null) {
+                                    val searchData = loadedDashboard ?: DailyOpsDashboardUi()
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                                    ) {
+                                        DashboardUniversalSearchSection(
+                                            dashboard = searchData,
+                                            searchAiState = dashboardSearchAiState,
+                                            onAskAiFormat = { q, matchedCtx ->
+                                                aiViewModel.searchAndFormat(q, searchData, matchedCtx)
+                                            },
+                                            onClearAiState = { aiViewModel.clearSearchAiState() },
+                                            onCloseSearch = {
+                                                showTopUniversalSearch = false
+                                                aiViewModel.clearSearchAiState()
+                                            },
+                                            autoFocusTrigger = topSearchOpenTrigger,
+                                            onExecuteAction = { action ->
+                                                when (action) {
+                                                    is DashboardSearchAction.EditOrder -> activeEditor = ActiveEditor.Order(existing = action.order)
+                                                    is DashboardSearchAction.EditProduction -> activeEditor = ActiveEditor.Production(action.batch)
+                                                    is DashboardSearchAction.EditDailyProduction -> activeEditor = ActiveEditor.DailyProduction(existing = action.log)
+                                                    is DashboardSearchAction.EditQc -> {
+                                                        val rec = action.record
+                                                        val dailyLogId = ProductionQcSyncHelper.extractDailyLogIdFromQcDoc(rec.id)
+                                                        val matchedLog = dailyLogId?.let { id ->
+                                                            loadedDashboard?.allDailyProductions?.firstOrNull {
+                                                                ProductionQcSyncHelper.sanitizeBatchIdForDoc(it.id) == id || it.id == id
+                                                            }
+                                                        }
+                                                        val batchId = ProductionQcSyncHelper.extractBatchIdFromQcDoc(rec.id)
+                                                        val matchedBatch = batchId?.let { id ->
+                                                            loadedDashboard?.allProductions?.firstOrNull {
+                                                                ProductionQcSyncHelper.sanitizeBatchIdForDoc(it.id) == id || it.id == id
+                                                            }
+                                                        }
+                                                        activeEditor = when {
+                                                            matchedLog != null -> ActiveEditor.DailyProduction(existing = matchedLog)
+                                                            matchedBatch != null -> ActiveEditor.Production(existing = matchedBatch)
+                                                            else -> ActiveEditor.Qc(existing = rec)
+                                                        }
+                                                    }
+                                                    is DashboardSearchAction.EditRawMaterial -> activeEditor = ActiveEditor.RawMaterial(
+                                                        existing = action.entry,
+                                                        initialType = action.entry.type
+                                                    )
+                                                    is DashboardSearchAction.EditDelivery -> activeEditor = ActiveEditor.Delivery(action.delivery)
+                                                    is DashboardSearchAction.EditExpense -> activeEditor = ActiveEditor.Expense(existing = action.expense)
+                                                    is DashboardSearchAction.CreateOrderForCustomer -> activeEditor = ActiveEditor.Order(prefillCustomer = action.customer)
+                                                    is DashboardSearchAction.OpenSection -> {
+                                                        showTopUniversalSearch = false
+                                                        activeOverlay = OverlayHub.NONE
+                                                        currentTab = when (action.section) {
+                                                            DashboardSearchSection.ORDER -> DailyOpsTab.ORDERS
+                                                            DashboardSearchSection.PRODUCTION -> DailyOpsTab.PRODUCTION
+                                                            DashboardSearchSection.DAILY_PROD -> DailyOpsTab.DAILY_PRODUCTION
+                                                            DashboardSearchSection.RAW_MATERIAL -> DailyOpsTab.RAW_MATERIAL
+                                                            DashboardSearchSection.DELIVERY -> DailyOpsTab.DELIVERY
+                                                            DashboardSearchSection.EXPENSE -> DailyOpsTab.BANK_MOBILE
+                                                            DashboardSearchSection.CUSTOMER -> DailyOpsTab.CUSTOMERS
+                                                            DashboardSearchSection.ITEM_CATALOG -> DailyOpsTab.ITEMS
+                                                            DashboardSearchSection.BANK_MOBILE -> DailyOpsTab.BANK_MOBILE
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
 
                             if (activeOverlay == OverlayHub.NONE && activeBannerReminders.isNotEmpty()) {
                                 DeliveryReminderBanner(
@@ -979,9 +1065,8 @@ private fun DailyOpsMainFeature(
                                                     placeholder = when (currentTab) {
                                                         DailyOpsTab.ORDERS -> "Search customer, item, phone..."
                                                         DailyOpsTab.PRODUCTION -> "Search product, order, batch..."
-                                                        DailyOpsTab.DAILY_PRODUCTION -> "Search customer, item, size, brand..."
+                                                        DailyOpsTab.DAILY_PRODUCTION -> "Search customer, item, size, QC, lot..."
                                                         DailyOpsTab.RAW_MATERIAL -> "Search item name, size, unit..."
-                                                        DailyOpsTab.QC -> "Search item, customer, batch, inspector..."
                                                         DailyOpsTab.DELIVERY -> "Search recipient, driver, address..."
                                                         DailyOpsTab.BANK_MOBILE -> "Search customer, Bank, bKash, Nagad, TrxID..."
                                                         DailyOpsTab.ITEMS -> "Search item name, brand, size, unit..."
@@ -996,11 +1081,6 @@ private fun DailyOpsMainFeature(
                                             when (currentTab) {
                                                 DailyOpsTab.OVERVIEW -> OverviewScreen(
                                                     dashboard = data,
-                                                    searchAiState = dashboardSearchAiState,
-                                                    onAskSearchAiFormat = { q, matchedCtx ->
-                                                        aiViewModel.searchAndFormat(q, data, matchedCtx)
-                                                    },
-                                                    onClearSearchAi = { aiViewModel.clearSearchAiState() },
                                                     onToggleAllDates = { viewModel.toggleShowAllDates() },
                                                     onAddOrderClick = { activeEditor = ActiveEditor.Order() },
                                                     onAddProductionClick = { activeEditor = ActiveEditor.Production() },
@@ -1011,7 +1091,6 @@ private fun DailyOpsMainFeature(
                                                     onAddRawMaterialOutClick = {
                                                         activeEditor = ActiveEditor.RawMaterial(initialType = RawMaterialEntryType.OUT)
                                                     },
-                                                    onAddQcClick = { activeEditor = ActiveEditor.Qc() },
                                                     onAddCustomerClick = { activeEditor = ActiveEditor.Customer() },
                                                     onAddExpenseClick = { activeEditor = ActiveEditor.Expense() },
                                                     onEditProfitSettingsClick = {
@@ -1031,7 +1110,6 @@ private fun DailyOpsMainFeature(
                                                     onNavigateProduction = { currentTab = DailyOpsTab.PRODUCTION },
                                                     onNavigateDailyProduction = { currentTab = DailyOpsTab.DAILY_PRODUCTION },
                                                     onNavigateRawMaterial = { currentTab = DailyOpsTab.RAW_MATERIAL },
-                                                    onNavigateQc = { currentTab = DailyOpsTab.QC },
                                                     onNavigateDelivery = { currentTab = DailyOpsTab.DELIVERY },
                                                     onNavigateBankMobile = { currentTab = DailyOpsTab.BANK_MOBILE },
                                                     onNavigateCustomers = { currentTab = DailyOpsTab.CUSTOMERS },
@@ -1046,7 +1124,6 @@ private fun DailyOpsMainFeature(
                                                             initialType = entry.type
                                                         )
                                                     },
-                                                    onEditQc = { rec -> activeEditor = ActiveEditor.Qc(existing = rec) },
                                                     onSubmitProductionToDelivery = { batch ->
                                                         activeEditor = ActiveEditor.SubmitToDelivery(batch)
                                                     },
@@ -1133,7 +1210,11 @@ private fun DailyOpsMainFeature(
 
                                                 DailyOpsTab.DAILY_PRODUCTION -> DailyProductionScreen(
                                                     logs = data.dailyProductions,
+                                                    allLogs = data.allDailyProductions,
                                                     allPools = data.dailyProductionPools,
+                                                    qcRecords = data.qcRecords,
+                                                    allQcRecords = data.allQcRecords,
+                                                    qcSummary = data.qcSummary,
                                                     searchQuery = data.searchQuery,
                                                     showDateBadge = data.showAllDates,
                                                     onAddLog = { activeEditor = ActiveEditor.DailyProduction() },
@@ -1146,10 +1227,37 @@ private fun DailyOpsMainFeature(
                                                             prefillUnit = pool.unit
                                                         )
                                                     },
+                                                    onAddQcForSummary = { readySummary ->
+                                                        activeEditor = ActiveEditor.DailyProduction(
+                                                            prefillCustomerName = readySummary.customerName,
+                                                            prefillItemName = readySummary.itemName,
+                                                            prefillItemSize = readySummary.itemSize,
+                                                            prefillBrandType = readySummary.brandType,
+                                                            prefillUnit = readySummary.unit
+                                                        )
+                                                    },
                                                     onEditLog = { log ->
                                                         activeEditor = ActiveEditor.DailyProduction(existing = log)
                                                     },
+                                                    onEditQcRecord = { rec ->
+                                                        val batchId = ProductionQcSyncHelper.extractBatchIdFromQcDoc(rec.id)
+                                                        val matchedBatch = batchId?.let { id ->
+                                                            data.allProductions.firstOrNull {
+                                                                ProductionQcSyncHelper.sanitizeBatchIdForDoc(it.id) == id || it.id == id
+                                                            }
+                                                        }
+                                                        activeEditor = if (matchedBatch != null) {
+                                                            ActiveEditor.Production(existing = matchedBatch)
+                                                        } else {
+                                                            ActiveEditor.Qc(existing = rec)
+                                                        }
+                                                    },
+                                                    onDispatchQcRecord = { rec ->
+                                                        activeEditor = ActiveEditor.QcDispatch(rec)
+                                                    },
                                                     onDeleteLog = { logId -> viewModel.deleteDailyProduction(logId) },
+                                                    onDeleteQcRecord = { recId -> viewModel.deleteQcRecord(recId) },
+                                                    onShowAllDates = { viewModel.showAllDatesMode() },
                                                     onOpenProductionTab = {
                                                         currentTab = DailyOpsTab.PRODUCTION
                                                     },
@@ -1182,26 +1290,6 @@ private fun DailyOpsMainFeature(
                                                         )
                                                     },
                                                     onDeleteEntry = { entryId -> viewModel.deleteRawMaterialEntry(entryId) },
-                                                    modifier = Modifier.weight(1f)
-                                                )
-
-                                                DailyOpsTab.QC -> QcScreen(
-                                                    records = data.qcRecords,
-                                                    allRecords = data.allQcRecords,
-                                                    summary = data.qcSummary,
-                                                    searchQuery = data.searchQuery,
-                                                    showDateBadge = data.showAllDates,
-                                                    onAddQc = { readySummary ->
-                                                        activeEditor = ActiveEditor.Qc(prefillSummary = readySummary)
-                                                    },
-                                                    onEditRecord = { rec ->
-                                                        activeEditor = ActiveEditor.Qc(existing = rec)
-                                                    },
-                                                    onDispatchFromRecord = { rec ->
-                                                        activeEditor = ActiveEditor.QcDispatch(rec)
-                                                    },
-                                                    onDeleteRecord = { recId -> viewModel.deleteQcRecord(recId) },
-                                                    onShowAllDates = { viewModel.showAllDatesMode() },
                                                     modifier = Modifier.weight(1f)
                                                 )
 
@@ -1574,6 +1662,7 @@ private fun DailyOpsMainFeature(
                 existingPools = successData?.dailyProductionPools.orEmpty(),
                 rawMaterialBalances = successData?.rawMaterialSummary?.balances.orEmpty(),
                 historicalDailyProductions = successData?.allDailyProductions.orEmpty(),
+                existingQcRecords = successData?.allQcRecords.orEmpty(),
                 defaultDateKey = currentDateKey,
                 isSaving = isSaving,
                 saveError = saveError,
@@ -1582,7 +1671,9 @@ private fun DailyOpsMainFeature(
                     activeEditor = null
                 },
                 onSave = { dateKey, customerName, itemName, itemSize, brandType,
-                           producedQty, unit, shiftOrLine, supervisor, notes, rawMaterialLinks ->
+                           producedQty, qcPassedQty, packedQty, rejectedQty, unit,
+                           shiftOrLine, supervisor, packBatchNo, notes,
+                           rawMaterialLinks, qcRawMaterialLinks ->
                     viewModel.saveDailyProduction(
                         existingLog = editor.existing,
                         dateKey = dateKey,
@@ -1591,20 +1682,26 @@ private fun DailyOpsMainFeature(
                         itemSize = itemSize,
                         brandType = brandType,
                         producedQty = producedQty,
+                        qcPassedQty = qcPassedQty,
+                        packedQty = packedQty,
+                        rejectedQty = rejectedQty,
                         unit = unit,
                         shiftOrLine = shiftOrLine,
                         supervisor = supervisor,
+                        packBatchNo = packBatchNo,
                         notes = notes,
                         rawMaterialLinks = rawMaterialLinks,
+                        qcRawMaterialLinks = qcRawMaterialLinks,
                         onSaved = { activeEditor = null }
                     )
                 },
-                onSaveBatch = { dateKey, items, shiftOrLine, supervisor, notes ->
+                onSaveBatch = { dateKey, items, shiftOrLine, supervisor, packBatchNo, notes ->
                     viewModel.saveDailyProductionBatch(
                         dateKey = dateKey,
                         items = items,
                         shiftOrLine = shiftOrLine,
                         supervisor = supervisor,
+                        packBatchNo = packBatchNo,
                         notes = notes,
                         onSaved = { activeEditor = null }
                     )

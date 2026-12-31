@@ -90,6 +90,9 @@ fun DailyOpsTopHeader(
     userEmail: String?,
     userName: String?,
     unreadNotificationsCount: Int = 0,
+    showSearchButton: Boolean = true,
+    isSearchOpen: Boolean = false,
+    onToggleSearch: () -> Unit = {},
     onOpenMenuDrawer: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -139,60 +142,100 @@ fun DailyOpsTopHeader(
             )
         }
 
-        // Single 3-Dot Sidebar Menu Trigger (all menus live inside the sidebar)
-        IconButton(
-            onClick = onOpenMenuDrawer,
-            modifier = Modifier.testTag("header_menu_button")
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.linearGradient(
-                                if (unreadNotificationsCount > 0) {
-                                    listOf(PrestigeGold.copy(0.24f), NeonCyan.copy(0.24f))
-                                } else {
-                                    listOf(NeonCyan.copy(0.2f), CyberPurple.copy(0.2f))
-                                }
-                            )
-                        )
-                        .border(
-                            1.dp,
-                            if (unreadNotificationsCount > 0) PrestigeGold.copy(alpha = 0.85f)
-                            else NeonCyan.copy(alpha = 0.65f),
-                            CircleShape
-                        ),
-                    contentAlignment = Alignment.Center
+            if (showSearchButton) {
+                IconButton(
+                    onClick = onToggleSearch,
+                    modifier = Modifier.testTag("header_search_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.MoreVert,
-                        contentDescription = if (unreadNotificationsCount > 0) {
-                            "Open menu ($unreadNotificationsCount urgent notifications)"
-                        } else {
-                            "Open sidebar menu"
-                        },
-                        tint = if (unreadNotificationsCount > 0) PrestigeGold else NeonCyan,
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
-                if (unreadNotificationsCount > 0) {
-                    Surface(
-                        shape = CircleShape,
-                        color = NeonRose,
-                        border = BorderStroke(1.dp, CosmicNavySurface),
+                    Box(
                         modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .testTag("header_menu_badge")
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.linearGradient(
+                                    if (isSearchOpen) {
+                                        listOf(NeonCyan.copy(0.36f), PrestigeGold.copy(0.28f))
+                                    } else {
+                                        listOf(NeonCyan.copy(0.18f), CyberPurple.copy(0.18f))
+                                    }
+                                )
+                            )
+                            .border(
+                                width = if (isSearchOpen) 1.4.dp else 1.dp,
+                                color = if (isSearchOpen) PrestigeGold.copy(alpha = 0.9f) else NeonCyan.copy(alpha = 0.65f),
+                                shape = CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = if (unreadNotificationsCount > 9) "9+" else unreadNotificationsCount.toString(),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = TextIcePrimary,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 0.dp)
+                        Icon(
+                            imageVector = if (isSearchOpen) Icons.Outlined.Close else Icons.Outlined.Search,
+                            contentDescription = if (isSearchOpen) "Close universal search" else "Open universal search",
+                            tint = if (isSearchOpen) PrestigeGold else NeonCyan,
+                            modifier = Modifier.size(20.dp)
                         )
+                    }
+                }
+            }
+
+            // Single 3-Dot Sidebar Menu Trigger (all menus live inside the sidebar)
+            IconButton(
+                onClick = onOpenMenuDrawer,
+                modifier = Modifier.testTag("header_menu_button")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.linearGradient(
+                                    if (unreadNotificationsCount > 0) {
+                                        listOf(PrestigeGold.copy(0.24f), NeonCyan.copy(0.24f))
+                                    } else {
+                                        listOf(NeonCyan.copy(0.2f), CyberPurple.copy(0.2f))
+                                    }
+                                )
+                            )
+                            .border(
+                                1.dp,
+                                if (unreadNotificationsCount > 0) PrestigeGold.copy(alpha = 0.85f)
+                                else NeonCyan.copy(alpha = 0.65f),
+                                CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.MoreVert,
+                            contentDescription = if (unreadNotificationsCount > 0) {
+                                "Open menu ($unreadNotificationsCount urgent notifications)"
+                            } else {
+                                "Open sidebar menu"
+                            },
+                            tint = if (unreadNotificationsCount > 0) PrestigeGold else NeonCyan,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                    if (unreadNotificationsCount > 0) {
+                        Surface(
+                            shape = CircleShape,
+                            color = NeonRose,
+                            border = BorderStroke(1.dp, CosmicNavySurface),
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .testTag("header_menu_badge")
+                        ) {
+                            Text(
+                                text = if (unreadNotificationsCount > 9) "9+" else unreadNotificationsCount.toString(),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = TextIcePrimary,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 0.dp)
+                            )
+                        }
                     }
                 }
             }

@@ -87,7 +87,6 @@ enum class SidebarDestination {
     PRODUCTION,
     DAILY_PRODUCTION,
     RAW_MATERIAL,
-    QC,
     DELIVERY,
     BANK_MOBILE,
     ITEMS,
@@ -126,7 +125,6 @@ fun DailyOpsSidebarContent(
     onAddProduction: () -> Unit,
     onAddDailyProduction: () -> Unit = {},
     onAddRawMaterial: () -> Unit = {},
-    onAddQc: () -> Unit = {},
     onAddCustomer: () -> Unit,
     onAddExpense: () -> Unit = {},
     onAddRegularPrice: (brandType: String) -> Unit,
@@ -241,11 +239,17 @@ fun DailyOpsSidebarContent(
                 onClick = { onSelectDestination(SidebarDestination.PRODUCTION) },
                 testTag = "drawer_nav_production"
             )
+            val dailyProdBadge = when {
+                qcReadyItemsCount > 0 && dailyProdDueCount > 0 -> "${dailyProdDueCount}P/${qcReadyItemsCount}R"
+                qcReadyItemsCount > 0 -> "$qcReadyItemsCount Ready"
+                dailyProdDueCount > 0 -> "$dailyProdDueCount Pool"
+                else -> "0"
+            }
             SidebarMenuItem(
-                label = "Daily Production",
+                label = "Daily Prod & QC",
                 icon = Icons.Outlined.PrecisionManufacturing,
                 selected = activeDestination == SidebarDestination.DAILY_PRODUCTION,
-                badge = if (dailyProdDueCount > 0) "$dailyProdDueCount Pool" else "0",
+                badge = dailyProdBadge,
                 accent = NeonEmerald,
                 onClick = { onSelectDestination(SidebarDestination.DAILY_PRODUCTION) },
                 testTag = "drawer_nav_daily_production"
@@ -258,15 +262,6 @@ fun DailyOpsSidebarContent(
                 accent = PrestigeGold,
                 onClick = { onSelectDestination(SidebarDestination.RAW_MATERIAL) },
                 testTag = "drawer_nav_raw_material"
-            )
-            SidebarMenuItem(
-                label = "QC & Pack",
-                icon = Icons.Outlined.Verified,
-                selected = activeDestination == SidebarDestination.QC,
-                badge = if (qcReadyItemsCount > 0) "$qcReadyItemsCount Ready" else "0",
-                accent = NeonEmerald,
-                onClick = { onSelectDestination(SidebarDestination.QC) },
-                testTag = "drawer_nav_qc"
             )
             SidebarMenuItem(
                 label = "Delivery",
@@ -339,7 +334,7 @@ fun DailyOpsSidebarContent(
                 testTag = "drawer_action_add_production"
             )
             SidebarMenuItem(
-                label = "+ New Daily Production",
+                label = "+ Daily Prod & QC",
                 icon = Icons.Outlined.PrecisionManufacturing,
                 selected = false,
                 accent = NeonEmerald,
@@ -353,14 +348,6 @@ fun DailyOpsSidebarContent(
                 accent = PrestigeGold,
                 onClick = onAddRawMaterial,
                 testTag = "drawer_action_add_raw_material"
-            )
-            SidebarMenuItem(
-                label = "+ Log QC & Pack",
-                icon = Icons.Outlined.Verified,
-                selected = false,
-                accent = NeonEmerald,
-                onClick = onAddQc,
-                testTag = "drawer_action_add_qc"
             )
             SidebarMenuItem(
                 label = "+ New Customer",

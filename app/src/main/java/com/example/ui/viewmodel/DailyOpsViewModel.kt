@@ -1426,11 +1426,16 @@ class DailyOpsViewModel(
         itemSize: String,
         brandType: String,
         producedQty: Double,
+        qcPassedQty: Double = 0.0,
+        packedQty: Double? = null,
+        rejectedQty: Double? = null,
         unit: String,
         shiftOrLine: String,
         supervisor: String,
+        packBatchNo: String = "",
         notes: String,
         rawMaterialLinks: List<RawMaterialLinkSpec> = existingLog?.rawMaterialLinks.orEmpty(),
+        qcRawMaterialLinks: List<RawMaterialLinkSpec> = emptyList(),
         onSaved: () -> Unit
     ) {
         viewModelScope.launch {
@@ -1439,7 +1444,12 @@ class DailyOpsViewModel(
             _isSaving.value = true
             val normalizedDate = DateKeyUtils.normalizeDateKey(dateKey) ?: dateKey.trim()
             val warningSuffix = if (existingLog == null) {
-                buildRawMaterialWarningSuffix(listOf(rawMaterialLinks to producedQty))
+                buildRawMaterialWarningSuffix(
+                    listOfNotNull(
+                        rawMaterialLinks to producedQty,
+                        if (qcPassedQty > 0.0) (qcRawMaterialLinks to qcPassedQty) else null
+                    )
+                )
             } else {
                 ""
             }
@@ -1453,11 +1463,16 @@ class DailyOpsViewModel(
                 brandType = brandType,
                 producedQty = producedQty,
                 usedQty = existingLog?.usedQty ?: 0.0,
+                qcPassedQty = qcPassedQty,
+                packedQty = packedQty,
+                rejectedQty = rejectedQty,
                 unit = unit,
                 shiftOrLine = shiftOrLine,
                 supervisor = supervisor,
+                packBatchNo = packBatchNo,
                 notes = notes,
                 rawMaterialLinks = rawMaterialLinks,
+                qcRawMaterialLinks = qcRawMaterialLinks,
                 onDelayedFailure = handleDelayedWriteError("saving daily production")
             )
             _isSaving.value = false
@@ -1466,14 +1481,18 @@ class DailyOpsViewModel(
                 if (!_showAllDates.value && normalizedDate != _selectedDateKey.value) {
                     _selectedDateKey.value = normalizedDate
                 }
-                val linkSuffix = if (rawMaterialLinks.isNotEmpty()) {
-                    " • ${rawMaterialLinks.size} raw material(s) deducted"
+                val totalLinks = rawMaterialLinks.size + qcRawMaterialLinks.size
+                val linkSuffix = if (totalLinks > 0) {
+                    " • $totalLinks raw material(s) deducted"
+                } else ""
+                val qcSuffix = if (qcPassedQty > 0.0) {
+                    " • QC ${DateKeyUtils.formatQty(qcPassedQty)}"
                 } else ""
                 _messages.tryEmit(
                     when {
                         !synced -> "Daily production saved offline — will sync when online$warningSuffix"
-                        existingLog == null -> "Daily production added$linkSuffix$warningSuffix"
-                        else -> "Daily production updated$linkSuffix"
+                        existingLog == null -> "Daily production added$qcSuffix$linkSuffix$warningSuffix"
+                        else -> "Daily production updated$qcSuffix$linkSuffix"
                     }
                 )
                 onSaved()
@@ -1490,6 +1509,7 @@ class DailyOpsViewModel(
         items: List<DailyProductionBatchItemInput>,
         shiftOrLine: String,
         supervisor: String,
+        packBatchNo: String = "",
         notes: String,
         onSaved: () -> Unit
     ) {
@@ -1499,7 +1519,8 @@ class DailyOpsViewModel(
             _isSaving.value = true
             val normalizedDate = DateKeyUtils.normalizeDateKey(dateKey) ?: dateKey.trim()
             val warningSuffix = buildRawMaterialWarningSuffix(
-                items.map { it.rawMaterialLinks to it.producedQty }
+                items.map { it.rawMaterialLinks to it.producedQty } +
+                    items.filter { it.qcPassedQty > 0.0 }.map { it.qcRawMaterialLinks to it.qcPassedQty }
             )
             val result = repository.saveDailyProductionBatch(
                 userId = currentUserId,
@@ -1507,6 +1528,7 @@ class DailyOpsViewModel(
                 items = items,
                 shiftOrLine = shiftOrLine,
                 supervisor = supervisor,
+                packBatchNo = packBatchNo,
                 notes = notes,
                 onDelayedFailure = handleDelayedWriteError("saving daily production items")
             )

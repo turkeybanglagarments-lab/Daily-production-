@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.PersonSearch
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Receipt
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -83,6 +84,7 @@ import com.example.data.model.CourierChargePayer
 import com.example.data.model.CustomerItemPreset
 import com.example.data.model.CustomerProductionDueSummary
 import com.example.data.model.CustomerProfile
+import com.example.data.model.CustomerSuggestionLookup
 import com.example.data.model.DailyProductionBatchItemInput
 import com.example.data.model.DailyProductionConsumption
 import com.example.data.model.DailyProductionLog
@@ -7099,13 +7101,104 @@ private data class DailyProdDraftRow(
     val itemName: String = "",
     val itemSize: String = "",
     val producedQtyText: String = "",
+    val qcQtyText: String = "",
+    val qcQtyManuallyEdited: Boolean = false,
     val unit: String = "pcs",
     val materialLinks: List<DraftMaterialLinkRow> = emptyList(),
     val linksManuallyEdited: Boolean = false,
+    val qcMaterialLinks: List<DraftMaterialLinkRow> = emptyList(),
     val showCustomerDropdown: Boolean = false,
+    val suppressCustomerSuggestionsForName: String? = null,
     val showItemSuggestions: Boolean = false,
     val suppressSuggestionsForName: String? = null
 )
+
+@Composable
+private fun DailyProdCustomerSuggestionCard(
+    query: String,
+    customers: List<CustomerProfile>,
+    onPickCustomer: (CustomerProfile) -> Unit,
+    onDismiss: () -> Unit,
+    testTagPrefix: String
+) {
+    val matches = remember(customers, query) {
+        if (query.trim().isEmpty()) emptyList()
+        else CustomerSuggestionLookup.filterByNamePrefix(customers, query)
+    }
+    if (matches.isEmpty()) return
+
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
+        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.58f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("${testTagPrefix}_customer_suggestions_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 180.dp)
+                .verticalScroll(rememberScrollState())
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Matching Customers (${matches.size})",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = NeonCyan
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Close customer suggestions",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            matches.forEachIndexed { cIdx, cust ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { onPickCustomer(cust) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .testTag("${testTagPrefix}_customer_suggestion_$cIdx"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = cust.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = TextIcePrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (cust.phone.isNotBlank()) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = cust.phone,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFamily,
+                            color = TextNebulaMuted
+                        )
+                    }
+                }
+                if (cIdx < matches.lastIndex) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                }
+            }
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -7123,6 +7216,7 @@ fun DailyProductionEditorSheet(
     existingPools: List<DailyProductionPoolSummary> = emptyList(),
     rawMaterialBalances: List<RawMaterialBalanceSummary> = emptyList(),
     historicalDailyProductions: List<DailyProductionLog> = emptyList(),
+    existingQcRecords: List<QcRecord> = emptyList(),
     defaultDateKey: String,
     isSaving: Boolean,
     saveError: String? = null,
@@ -7134,17 +7228,23 @@ fun DailyProductionEditorSheet(
         itemSize: String,
         brandType: String,
         producedQty: Double,
+        qcPassedQty: Double,
+        packedQty: Double?,
+        rejectedQty: Double?,
         unit: String,
         shiftOrLine: String,
         supervisor: String,
+        packBatchNo: String,
         notes: String,
-        rawMaterialLinks: List<RawMaterialLinkSpec>
+        rawMaterialLinks: List<RawMaterialLinkSpec>,
+        qcRawMaterialLinks: List<RawMaterialLinkSpec>
     ) -> Unit,
     onSaveBatch: ((
         dateKey: String,
         items: List<DailyProductionBatchItemInput>,
         shiftOrLine: String,
         supervisor: String,
+        packBatchNo: String,
         notes: String
     ) -> Unit)? = null
 ) {
@@ -7152,11 +7252,18 @@ fun DailyProductionEditorSheet(
         skipPartiallyExpanded = true,
         confirmValueChange = { it != SheetValue.Hidden }
     )
+    val existingLinkedQc = remember(existingLog, existingQcRecords) {
+        existingLog?.let { ProductionQcSyncHelper.findLinkedQcRecordForDailyLog(it.id, existingQcRecords) }
+    }
+
     var dateKey by remember(existingLog, defaultDateKey) {
         mutableStateOf(existingLog?.dateKey ?: defaultDateKey)
     }
     var shiftOrLine by remember(existingLog) { mutableStateOf(existingLog?.shiftOrLine ?: "") }
     var supervisor by remember(existingLog) { mutableStateOf(existingLog?.supervisor ?: "") }
+    val internalPackBatchNo = remember(existingLog, existingLinkedQc) {
+        existingLinkedQc?.packBatchNo.orEmpty()
+    }
     var notes by remember(existingLog) { mutableStateOf(existingLog?.notes ?: "") }
     var showDatePicker by remember { mutableStateOf(false) }
 
@@ -7171,6 +7278,9 @@ fun DailyProductionEditorSheet(
         mutableStateOf(existingLog?.customerName ?: prefillCustomerName)
     }
     var showCustomerNameDropdown by remember { mutableStateOf(false) }
+    var suppressCustomerSuggestionsForName by remember(existingLog, prefillCustomerName) {
+        mutableStateOf((existingLog?.customerName ?: prefillCustomerName).takeIf { it.isNotBlank() })
+    }
 
     var itemName by remember(existingLog, prefillItemName) {
         mutableStateOf(existingLog?.itemName ?: prefillItemName)
@@ -7180,6 +7290,22 @@ fun DailyProductionEditorSheet(
     }
     var producedQtyText by remember(existingLog) {
         mutableStateOf(existingLog?.let { DateKeyUtils.formatQty(it.producedQty) } ?: "")
+    }
+    var qcQtyText by remember(existingLog, existingLinkedQc) {
+        mutableStateOf(
+            when {
+                existingLinkedQc != null -> DateKeyUtils.formatQty(existingLinkedQc.qcPassedQty)
+                existingLog != null -> DateKeyUtils.formatQty(existingLog.producedQty)
+                else -> ""
+            }
+        )
+    }
+    var qcQtyManuallyEdited by remember(existingLog, existingLinkedQc) {
+        mutableStateOf(
+            existingLog != null &&
+                existingLinkedQc != null &&
+                kotlin.math.abs(existingLinkedQc.qcPassedQty - existingLog.producedQty) > 0.001
+        )
     }
     var unit by remember(existingLog, prefillUnit) {
         mutableStateOf(existingLog?.unit?.ifBlank { "pcs" } ?: prefillUnit.ifBlank { "pcs" })
@@ -7192,6 +7318,22 @@ fun DailyProductionEditorSheet(
             .groupBy { it.itemName.trim().lowercase() }
             .mapValues { (_, list) -> list.first().rawMaterialLinks }
     }
+    fun buildDefaultQcDraftLinksForItem(name: String): List<DraftMaterialLinkRow> =
+        ProductionQcSyncHelper.resolveCountableQcLinksForItem(
+            itemName = name,
+            historicalQcRecords = existingQcRecords,
+            savedItems = savedItems
+        ).map { l ->
+            DraftMaterialLinkRow(
+                linkId = nextLinkRowId++,
+                materialName = l.materialName,
+                materialUnit = l.materialUnit,
+                materialNature = RawMaterialNature.COUNTABLE,
+                qtyPerPieceText = if (l.qtyPerPiece > 0.0) DateKeyUtils.formatQty(l.qtyPerPiece) else "",
+                inputUnit = l.inputUnit.ifBlank { l.materialUnit }
+            )
+        }
+
     val singleLinks = remember(existingLog) {
         mutableStateListOf<DraftMaterialLinkRow>().apply {
             existingLog?.rawMaterialLinks?.forEach { l ->
@@ -7201,6 +7343,31 @@ fun DailyProductionEditorSheet(
                         materialName = l.materialName,
                         materialUnit = l.materialUnit,
                         materialNature = RawMaterialNature.UNCOUNTABLE,
+                        qtyPerPieceText = if (l.qtyPerPiece > 0.0) DateKeyUtils.formatQty(l.qtyPerPiece) else "",
+                        inputUnit = l.inputUnit.ifBlank { l.materialUnit },
+                        outEntryId = l.outEntryId
+                    )
+                )
+            }
+        }
+    }
+    val singleQcLinks = remember(existingLog, existingLinkedQc) {
+        mutableStateListOf<DraftMaterialLinkRow>().apply {
+            val initialSpecs = existingLinkedQc?.rawMaterialLinks?.takeIf { it.isNotEmpty() }
+                ?: existingLog?.itemName?.let {
+                    ProductionQcSyncHelper.resolveCountableQcLinksForItem(
+                        itemName = it,
+                        historicalQcRecords = existingQcRecords,
+                        savedItems = savedItems
+                    )
+                }.orEmpty()
+            initialSpecs.forEach { l ->
+                add(
+                    DraftMaterialLinkRow(
+                        linkId = nextLinkRowId++,
+                        materialName = l.materialName,
+                        materialUnit = l.materialUnit,
+                        materialNature = RawMaterialNature.COUNTABLE,
                         qtyPerPieceText = if (l.qtyPerPiece > 0.0) DateKeyUtils.formatQty(l.qtyPerPiece) else "",
                         inputUnit = l.inputUnit.ifBlank { l.materialUnit },
                         outEntryId = l.outEntryId
@@ -7232,6 +7399,9 @@ fun DailyProductionEditorSheet(
                 )
             }
         } else emptyList()
+        val prefillQcLinks = if (prefillItemName.isNotBlank()) {
+            buildDefaultQcDraftLinksForItem(prefillItemName)
+        } else emptyList()
         mutableStateListOf(
             DailyProdDraftRow(
                 rowId = 1L,
@@ -7242,6 +7412,8 @@ fun DailyProductionEditorSheet(
                 producedQtyText = "",
                 unit = prefillUnit.ifBlank { "pcs" },
                 materialLinks = prefillLinks,
+                qcMaterialLinks = prefillQcLinks,
+                suppressCustomerSuggestionsForName = prefillCustomerName.takeIf { it.isNotBlank() },
                 suppressSuggestionsForName = prefillItemName.takeIf { it.isNotBlank() }
             )
         )
@@ -7276,13 +7448,23 @@ fun DailyProductionEditorSheet(
             query = itemName
         )
     }
-    // Strictly Customer Name only options (no phone/address exposed or added)
-    val customerNameOptions = remember(savedCustomers, existingPools) {
-        (savedCustomers.map { it.name.trim() } +
-            existingPools.filter { !it.isNonBranded && it.customerName.isNotBlank() }.map { it.customerName })
-            .filter { it.isNotBlank() }
-            .distinctBy { it.lowercase() }
-            .sortedBy { it.lowercase() }
+    // Strictly Customer Name only options + CustomerProfile list for prefix lookup
+    val customerProfilesForLookup = remember(savedCustomers, existingPools) {
+        val byLower = linkedMapOf<String, CustomerProfile>()
+        savedCustomers.forEach { c ->
+            val clean = c.name.trim()
+            if (clean.isNotEmpty() && !clean.equals("Non Branded", ignoreCase = true)) {
+                byLower.putIfAbsent(clean.lowercase(), c.copy(name = clean))
+            }
+        }
+        existingPools.filter { !it.isNonBranded && it.customerName.isNotBlank() }.forEach { pool ->
+            val clean = pool.customerName.trim()
+            byLower.putIfAbsent(clean.lowercase(), CustomerProfile(name = clean))
+        }
+        byLower.values.sortedBy { it.name.lowercase() }
+    }
+    val customerNameOptions = remember(customerProfilesForLookup) {
+        customerProfilesForLookup.map { it.name }
     }
 
     var validationError by remember { mutableStateOf<String?>(null) }
@@ -7536,7 +7718,11 @@ fun DailyProductionEditorSheet(
                                 OutlinedTextField(
                                     value = row.customerName,
                                     onValueChange = { next ->
-                                        draftRows[idx] = draftRows[idx].copy(customerName = next.take(80))
+                                        val clipped = next.take(80)
+                                        draftRows[idx] = draftRows[idx].copy(
+                                            customerName = clipped,
+                                            suppressCustomerSuggestionsForName = if (draftRows[idx].suppressCustomerSuggestionsForName != clipped) null else draftRows[idx].suppressCustomerSuggestionsForName
+                                        )
                                         validationError = null
                                     },
                                     label = {
@@ -7580,6 +7766,7 @@ fun DailyProductionEditorSheet(
                                             onClick = {
                                                 draftRows[idx] = draftRows[idx].copy(
                                                     customerName = nameOpt,
+                                                    suppressCustomerSuggestionsForName = nameOpt,
                                                     showCustomerDropdown = false
                                                 )
                                                 validationError = null
@@ -7587,6 +7774,29 @@ fun DailyProductionEditorSheet(
                                         )
                                     }
                                 }
+                            }
+
+                            if (!rowIsNonBranded &&
+                                row.customerName.trim().isNotEmpty() &&
+                                row.customerName != row.suppressCustomerSuggestionsForName
+                            ) {
+                                DailyProdCustomerSuggestionCard(
+                                    query = row.customerName,
+                                    customers = customerProfilesForLookup,
+                                    onPickCustomer = { picked ->
+                                        draftRows[idx] = draftRows[idx].copy(
+                                            customerName = picked.name,
+                                            suppressCustomerSuggestionsForName = picked.name
+                                        )
+                                        validationError = null
+                                    },
+                                    onDismiss = {
+                                        draftRows[idx] = draftRows[idx].copy(
+                                            suppressCustomerSuggestionsForName = draftRows[idx].customerName
+                                        )
+                                    },
+                                    testTagPrefix = "daily_prod_row_$idx"
+                                )
                             }
 
                             val rowItemInteraction = remember(row.rowId) { MutableInteractionSource() }
@@ -7621,9 +7831,12 @@ fun DailyProductionEditorSheet(
                                             )
                                         } ?: cur.materialLinks
                                     } else cur.materialLinks
+                                    val autoQcLinks = buildDefaultQcDraftLinksForItem(next)
+                                        .takeIf { it.isNotEmpty() } ?: cur.qcMaterialLinks
                                     draftRows[idx] = cur.copy(
                                         itemName = next,
                                         materialLinks = autoLinks,
+                                        qcMaterialLinks = autoQcLinks,
                                         suppressSuggestionsForName = if (cur.suppressSuggestionsForName != next) null else cur.suppressSuggestionsForName,
                                         showItemSuggestions = if (next.isNotBlank()) true else cur.showItemSuggestions
                                     )
@@ -7741,6 +7954,8 @@ fun DailyProductionEditorSheet(
                                                                 )
                                                             } ?: cur.materialLinks
                                                         } else cur.materialLinks
+                                                        val presetQcLinks = buildDefaultQcDraftLinksForItem(suggestion.itemName)
+                                                            .takeIf { it.isNotEmpty() } ?: cur.qcMaterialLinks
                                                         draftRows[idx] = cur.copy(
                                                             itemName = suggestion.itemName,
                                                             itemSize = suggestion.itemSize.ifBlank { cur.itemSize },
@@ -7749,6 +7964,7 @@ fun DailyProductionEditorSheet(
                                                             } else cur.brandType,
                                                             unit = suggestion.unit.ifBlank { cur.unit },
                                                             materialLinks = presetLinks,
+                                                            qcMaterialLinks = presetQcLinks,
                                                             suppressSuggestionsForName = suggestion.itemName,
                                                             showItemSuggestions = false
                                                         )
@@ -7795,6 +8011,8 @@ fun DailyProductionEditorSheet(
                                                                 )
                                                             } ?: cur.materialLinks
                                                         } else cur.materialLinks
+                                                        val presetQcLinks = buildDefaultQcDraftLinksForItem(suggestion.itemName)
+                                                            .takeIf { it.isNotEmpty() } ?: cur.qcMaterialLinks
                                                         draftRows[idx] = cur.copy(
                                                             itemName = suggestion.itemName,
                                                             itemSize = suggestion.itemSize.ifBlank { cur.itemSize },
@@ -7803,6 +8021,7 @@ fun DailyProductionEditorSheet(
                                                             } else cur.brandType,
                                                             unit = suggestion.unit.ifBlank { cur.unit },
                                                             materialLinks = presetLinks,
+                                                            qcMaterialLinks = presetQcLinks,
                                                             suppressSuggestionsForName = suggestion.itemName,
                                                             showItemSuggestions = false
                                                         )
@@ -7824,16 +8043,58 @@ fun DailyProductionEditorSheet(
                                 OutlinedTextField(
                                     value = row.producedQtyText,
                                     onValueChange = { next ->
-                                        draftRows[idx] = draftRows[idx].copy(producedQtyText = next)
+                                        val cur = draftRows[idx]
+                                        draftRows[idx] = cur.copy(
+                                            producedQtyText = next,
+                                            qcQtyText = if (!cur.qcQtyManuallyEdited) next else cur.qcQtyText
+                                        )
                                         validationError = null
                                     },
                                     label = { Text("Produced Qty *") },
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                     modifier = Modifier
-                                        .weight(1.1f)
+                                        .weight(1f)
                                         .testTag("daily_prod_row_${idx}_qty_input")
                                 )
+                                OutlinedTextField(
+                                    value = row.qcQtyText,
+                                    onValueChange = { nextQc ->
+                                        draftRows[idx] = draftRows[idx].copy(
+                                            qcQtyText = nextQc,
+                                            qcQtyManuallyEdited = true
+                                        )
+                                        validationError = null
+                                    },
+                                    label = { Text("QC Qty") },
+                                    trailingIcon = if (rowParsedQty > 0.0 && (row.qcQtyManuallyEdited || row.qcQtyText != row.producedQtyText)) {
+                                        {
+                                            TextButton(
+                                                onClick = {
+                                                    draftRows[idx] = draftRows[idx].copy(
+                                                        qcQtyText = row.producedQtyText.ifBlank { DateKeyUtils.formatQty(rowParsedQty) },
+                                                        qcQtyManuallyEdited = false
+                                                    )
+                                                    validationError = null
+                                                },
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            ) {
+                                                Text("=Prod", style = MaterialTheme.typography.labelSmall, color = NeonEmerald)
+                                            }
+                                        }
+                                    } else null,
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    modifier = Modifier
+                                        .weight(1.05f)
+                                        .testTag("daily_prod_row_${idx}_qc_qty_input")
+                                )
+                            }
+
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
                                 OutlinedTextField(
                                     value = row.itemSize,
                                     onValueChange = { next ->
@@ -7841,7 +8102,7 @@ fun DailyProductionEditorSheet(
                                     },
                                     label = { Text("Size") },
                                     singleLine = true,
-                                    modifier = Modifier.weight(0.95f)
+                                    modifier = Modifier.weight(1f)
                                 )
                                 OutlinedTextField(
                                     value = row.unit,
@@ -7850,7 +8111,7 @@ fun DailyProductionEditorSheet(
                                     },
                                     label = { Text("Unit") },
                                     singleLine = true,
-                                    modifier = Modifier.weight(0.75f)
+                                    modifier = Modifier.weight(0.8f)
                                 )
                             }
 
@@ -8057,7 +8318,13 @@ fun DailyProductionEditorSheet(
                 Box(modifier = Modifier.fillMaxWidth()) {
                     OutlinedTextField(
                         value = customerName,
-                        onValueChange = { customerName = it.take(80) },
+                        onValueChange = { next ->
+                            val clipped = next.take(80)
+                            customerName = clipped
+                            if (suppressCustomerSuggestionsForName != clipped) {
+                                suppressCustomerSuggestionsForName = null
+                            }
+                        },
                         label = {
                             Text(
                                 if (isNonBranded) {
@@ -8094,6 +8361,7 @@ fun DailyProductionEditorSheet(
                                 text = { Text(nameOpt) },
                                 onClick = {
                                     customerName = nameOpt
+                                    suppressCustomerSuggestionsForName = nameOpt
                                     showCustomerNameDropdown = false
                                 }
                             )
@@ -8101,11 +8369,34 @@ fun DailyProductionEditorSheet(
                     }
                 }
 
+                if (!isNonBranded &&
+                    customerName.trim().isNotEmpty() &&
+                    customerName != suppressCustomerSuggestionsForName
+                ) {
+                    DailyProdCustomerSuggestionCard(
+                        query = customerName,
+                        customers = customerProfilesForLookup,
+                        onPickCustomer = { picked ->
+                            customerName = picked.name
+                            suppressCustomerSuggestionsForName = picked.name
+                        },
+                        onDismiss = {
+                            suppressCustomerSuggestionsForName = customerName
+                        },
+                        testTagPrefix = "daily_prod_single"
+                    )
+                }
+
                 OutlinedTextField(
                     value = itemName,
                     onValueChange = {
                         val next = it.take(100)
                         itemName = next
+                        val resolved = buildDefaultQcDraftLinksForItem(next)
+                        if (resolved.isNotEmpty()) {
+                            singleQcLinks.clear()
+                            singleQcLinks.addAll(resolved)
+                        }
                         if (suppressSuggestionsForName != next) {
                             suppressSuggestionsForName = null
                         }
@@ -8212,6 +8503,11 @@ fun DailyProductionEditorSheet(
                                                 brandType = ItemCatalogUtils.normalizeBrandType(suggestion.brandType)
                                             }
                                             if (suggestion.unit.isNotBlank()) unit = suggestion.unit
+                                            val resolved = buildDefaultQcDraftLinksForItem(suggestion.itemName)
+                                            if (resolved.isNotEmpty()) {
+                                                singleQcLinks.clear()
+                                                singleQcLinks.addAll(resolved)
+                                            }
                                             suppressSuggestionsForName = suggestion.itemName
                                             showItemSuggestionsPicker = false
                                         }
@@ -8250,6 +8546,11 @@ fun DailyProductionEditorSheet(
                                                 brandType = ItemCatalogUtils.normalizeBrandType(suggestion.brandType)
                                             }
                                             if (suggestion.unit.isNotBlank()) unit = suggestion.unit
+                                            val resolved = buildDefaultQcDraftLinksForItem(suggestion.itemName)
+                                            if (resolved.isNotEmpty()) {
+                                                singleQcLinks.clear()
+                                                singleQcLinks.addAll(resolved)
+                                            }
                                             suppressSuggestionsForName = suggestion.itemName
                                             showItemSuggestionsPicker = false
                                         }
@@ -8299,22 +8600,57 @@ fun DailyProductionEditorSheet(
                 ) {
                     OutlinedTextField(
                         value = producedQtyText,
-                        onValueChange = { producedQtyText = it },
+                        onValueChange = { next ->
+                            producedQtyText = next
+                            if (!qcQtyManuallyEdited) {
+                                qcQtyText = next
+                            }
+                            validationError = null
+                        },
                         label = { Text("Produced Qty *") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier
-                            .weight(1.2f)
+                            .weight(1f)
                             .testTag("daily_prod_qty_input")
                     )
                     OutlinedTextField(
-                        value = unit,
-                        onValueChange = { unit = it.take(20) },
-                        label = { Text("Unit") },
+                        value = qcQtyText,
+                        onValueChange = { nextQc ->
+                            qcQtyText = nextQc
+                            qcQtyManuallyEdited = true
+                            validationError = null
+                        },
+                        label = { Text("QC Qty") },
+                        trailingIcon = if (parsedNewProduced > 0.0 && (qcQtyManuallyEdited || qcQtyText != producedQtyText)) {
+                            {
+                                TextButton(
+                                    onClick = {
+                                        qcQtyText = producedQtyText.ifBlank { DateKeyUtils.formatQty(parsedNewProduced) }
+                                        qcQtyManuallyEdited = false
+                                        validationError = null
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text("=Prod", style = MaterialTheme.typography.labelSmall, color = NeonEmerald)
+                                }
+                            }
+                        } else null,
                         singleLine = true,
-                        modifier = Modifier.weight(0.8f)
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier
+                            .weight(1.05f)
+                            .testTag("daily_prod_qc_qty_input")
                     )
                 }
+
+                OutlinedTextField(
+                    value = unit,
+                    onValueChange = { unit = it.take(20) },
+                    label = { Text("Unit") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
 
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -8429,7 +8765,7 @@ fun DailyProductionEditorSheet(
                 OutlinedTextField(
                     value = supervisor,
                     onValueChange = { supervisor = it.take(60) },
-                    label = { Text("Supervisor") },
+                    label = { Text("Supervisor / QC") },
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
@@ -8492,6 +8828,11 @@ fun DailyProductionEditorSheet(
                                 val cleanCustomer = DailyProductionPoolCalculator.normalizeCustomerName(r.customerName)
                                 val cleanItem = ItemCatalogUtils.normalizeItemName(r.itemName)
                                 val qty = DateKeyUtils.parseNumber(r.producedQtyText)
+                                val qcQty = when {
+                                    r.qcQtyText.isBlank() && !r.qcQtyManuallyEdited -> qty
+                                    r.qcQtyText.isBlank() -> 0.0
+                                    else -> DateKeyUtils.parseNumber(r.qcQtyText)
+                                }
                                 when {
                                     !rowNonBranded && cleanCustomer.isEmpty() -> {
                                         validationError = "Item #${i + 1}: Customer Name is required for Branded production."
@@ -8505,7 +8846,20 @@ fun DailyProductionEditorSheet(
                                         validationError = "Item #${i + 1}: Produced quantity must be greater than 0."
                                         return@Button
                                     }
+                                    qcQty == null || qcQty < 0.0 || qcQty > 1_000_000.0 -> {
+                                        validationError = "Item #${i + 1}: QC quantity must be 0 or more."
+                                        return@Button
+                                    }
                                     else -> {
+                                        val qcLinks = if (qcQty > 0.0) {
+                                            draftLinksToSpecs(
+                                                links = r.qcMaterialLinks,
+                                                baseQty = qcQty,
+                                                expectedNature = RawMaterialNature.COUNTABLE
+                                            )
+                                        } else emptyList()
+                                        val internalPacked = if (qcQty > 0.0) qcQty else null
+                                        val internalRejected = if (qcQty > 0.0) (qty - qcQty).coerceAtLeast(0.0) else null
                                         parsedBatchItems.add(
                                             DailyProductionBatchItemInput(
                                                 customerName = cleanCustomer,
@@ -8513,12 +8867,16 @@ fun DailyProductionEditorSheet(
                                                 itemSize = ItemCatalogUtils.normalizeItemSize(r.itemSize),
                                                 brandType = r.brandType,
                                                 producedQty = qty,
+                                                qcPassedQty = qcQty,
+                                                packedQty = internalPacked,
+                                                rejectedQty = internalRejected,
                                                 unit = r.unit.trim().ifBlank { "pcs" },
                                                 rawMaterialLinks = draftLinksToSpecs(
                                                     links = r.materialLinks,
                                                     baseQty = qty,
                                                     expectedNature = RawMaterialNature.UNCOUNTABLE
-                                                )
+                                                ),
+                                                qcRawMaterialLinks = qcLinks
                                             )
                                         )
                                     }
@@ -8530,12 +8888,19 @@ fun DailyProductionEditorSheet(
                                 parsedBatchItems,
                                 shiftOrLine,
                                 supervisor,
+                                internalPackBatchNo,
                                 notes
                             )
                         } else {
                             val cleanCustomer = DailyProductionPoolCalculator.normalizeCustomerName(customerName)
                             val cleanItem = ItemCatalogUtils.normalizeItemName(itemName)
                             val qty = DateKeyUtils.parseNumber(producedQtyText)
+                            val qcQty = when {
+                                qcQtyText.isBlank() && !qcQtyManuallyEdited -> qty
+                                qcQtyText.isBlank() -> 0.0
+                                else -> DateKeyUtils.parseNumber(qcQtyText)
+                            }
+                            val existingDispatched = existingLinkedQc?.dispatchedQty ?: 0.0
                             when {
                                 !isNonBranded && cleanCustomer.isEmpty() ->
                                     validationError = "Customer Name is required for Branded production."
@@ -8545,6 +8910,12 @@ fun DailyProductionEditorSheet(
                                     validationError = "Produced quantity must be greater than 0."
                                 existingLog != null && qty < existingLog.usedQty - 0.001 ->
                                     validationError = "Produced qty cannot be less than already used (${DateKeyUtils.formatQty(existingLog.usedQty)})."
+                                qcQty == null || qcQty < 0.0 || qcQty > 1_000_000.0 ->
+                                    validationError = "QC quantity must be 0 or more."
+                                qcQty == 0.0 && existingDispatched > 0.001 ->
+                                    validationError = "Cannot clear QC because ${DateKeyUtils.formatQty(existingDispatched)} $unit was already dispatched."
+                                existingLinkedQc != null && qcQty > 0.0 && qcQty < existingDispatched - 0.001 ->
+                                    validationError = "QC qty cannot be less than already dispatched (${DateKeyUtils.formatQty(existingDispatched)})."
                                 else -> {
                                     validationError = null
                                     val specs = draftLinksToSpecs(
@@ -8552,6 +8923,15 @@ fun DailyProductionEditorSheet(
                                         baseQty = qty,
                                         expectedNature = RawMaterialNature.UNCOUNTABLE
                                     )
+                                    val qcSpecs = if (qcQty > 0.0) {
+                                        draftLinksToSpecs(
+                                            links = singleQcLinks,
+                                            baseQty = qcQty,
+                                            expectedNature = RawMaterialNature.COUNTABLE
+                                        )
+                                    } else emptyList()
+                                    val internalPacked = if (qcQty > 0.0) qcQty.coerceAtLeast(existingDispatched) else null
+                                    val internalRejected = if (qcQty > 0.0) (qty - qcQty).coerceAtLeast(0.0) else null
                                     onSave(
                                         normalizedDate,
                                         cleanCustomer,
@@ -8559,11 +8939,16 @@ fun DailyProductionEditorSheet(
                                         ItemCatalogUtils.normalizeItemSize(itemSize),
                                         brandType,
                                         qty,
+                                        qcQty,
+                                        internalPacked,
+                                        internalRejected,
                                         unit.trim().ifBlank { "pcs" },
                                         shiftOrLine,
                                         supervisor,
+                                        internalPackBatchNo,
                                         notes,
-                                        specs
+                                        specs,
+                                        qcSpecs
                                     )
                                 }
                             }

@@ -5,8 +5,7 @@ import com.example.ui.viewmodel.DailyOpsDashboardUi
 enum class DashboardSearchSection(val label: String) {
     ORDER("Order"),
     PRODUCTION("Production"),
-    DAILY_PROD("Daily Prod"),
-    QC("QC & Pack"),
+    DAILY_PROD("Daily Prod & QC"),
     RAW_MATERIAL("Raw Material"),
     DELIVERY("Delivery"),
     EXPENSE("Expense"),
@@ -100,12 +99,15 @@ object DashboardUniversalSearch {
         query: String,
         dashboard: DailyOpsDashboardUi,
         sectionFilter: DashboardSearchSection? = null,
-        maxResults: Int = 80
+        maxResults: Int = 80,
+        showAllWhenBlank: Boolean = false
     ): DashboardSearchReport {
         val trimmed = query.trim()
         val rawLower = trimmed.lowercase()
-        val tokens = extractTokens(trimmed)
-        if (trimmed.isBlank()) {
+        val isBrowseAll = (trimmed.isBlank() && showAllWhenBlank) ||
+            rawLower in setOf("all", "shob", "sob", "sokol", "show all")
+        val tokens = if (isBrowseAll) emptyList() else extractTokens(trimmed)
+        if (trimmed.isBlank() && !showAllWhenBlank) {
             return DashboardSearchReport(
                 query = "",
                 effectiveTokens = emptyList(),
@@ -115,6 +117,9 @@ object DashboardUniversalSearch {
                 matchedContextForAi = ""
             )
         }
+
+        fun matchScore(searchableText: String): Int =
+            if (isBrowseAll) 1 else scoreTextMatch(searchableText, tokens, rawLower)
 
         val allMatches = mutableListOf<DashboardSearchResultItem>()
 
@@ -138,7 +143,7 @@ object DashboardUniversalSearch {
                         append(it.itemName).append(' ').append(it.itemSize).append(' ').append(it.brandType).append(' ')
                     }
                 }
-                val s = scoreTextMatch(text, tokens, rawLower)
+                val s = matchScore(text)
                 if (s > 0) {
                     val itemsLabel = o.effectiveItems.joinToString(", ") {
                         "${it.itemName} (${DateKeyUtils.formatQty(it.quantity)} ${it.unit})"
@@ -177,7 +182,7 @@ object DashboardUniversalSearch {
                         append(it.itemName).append(' ').append(it.itemSize).append(' ').append(it.brandType).append(' ')
                     }
                 }
-                val s = scoreTextMatch(text, tokens, rawLower)
+                val s = matchScore(text)
                 if (s > 0) {
                     val custPart = b.customerName.ifBlank { "Internal" }
                     allMatches.add(
@@ -202,7 +207,7 @@ object DashboardUniversalSearch {
         if (sectionFilter == null || sectionFilter == DashboardSearchSection.DAILY_PROD) {
             dashboard.allDailyProductions.forEach { log ->
                 val text = "daily production ${log.itemName} ${log.customerName} ${log.itemSize} ${log.brandType} ${log.dateKey} ${log.shiftOrLine} ${log.supervisor} ${log.notes}"
-                val s = scoreTextMatch(text, tokens, rawLower)
+                val s = matchScore(text)
                 if (s > 0) {
                     allMatches.add(
                         DashboardSearchResultItem(
@@ -222,23 +227,23 @@ object DashboardUniversalSearch {
             }
         }
 
-        // 4. QC & Pack Records
-        if (sectionFilter == null || sectionFilter == DashboardSearchSection.QC) {
+        // 4. QC & Pack Records (integrated under Daily Prod & QC)
+        if (sectionFilter == null || sectionFilter == DashboardSearchSection.DAILY_PROD) {
             dashboard.allQcRecords.forEach { qc ->
-                val text = "qc pack ${qc.itemName} ${qc.customerName} ${qc.itemSize} ${qc.brandType} ${qc.dateKey} ${qc.packBatchNo} ${qc.inspectorName} ${qc.notes}"
-                val s = scoreTextMatch(text, tokens, rawLower)
+                val text = "daily prod qc pack ${qc.itemName} ${qc.customerName} ${qc.itemSize} ${qc.brandType} ${qc.dateKey} ${qc.packBatchNo} ${qc.inspectorName} ${qc.notes}"
+                val s = matchScore(text)
                 if (s > 0) {
                     allMatches.add(
                         DashboardSearchResultItem(
                             id = "sr_qc_${qc.id}",
-                            section = DashboardSearchSection.QC,
+                            section = DashboardSearchSection.DAILY_PROD,
                             title = "QC: ${qc.itemName}${qc.customerName.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()}",
                             subtitle = "${qc.dateKey} • Packed ${DateKeyUtils.formatQty(qc.packedQty)} • Ready ${DateKeyUtils.formatQty(qc.readyAvailableQty)} ${qc.unit}",
-                            metricBadge = "Passed ${DateKeyUtils.formatQty(qc.qcPassedQty)} ${qc.unit}",
+                            metricBadge = "Pass ${DateKeyUtils.formatQty(qc.qcPassedQty)} ${qc.unit}",
                             secondaryBadge = qc.packBatchNo.ifBlank { qc.brandType },
                             dateKey = qc.dateKey,
                             score = s,
-                            tableColumns = listOf("QC", qc.dateKey, qc.customerName.ifBlank { qc.brandType }, qc.itemName, "Pass ${DateKeyUtils.formatQty(qc.qcPassedQty)}", "Ready ${DateKeyUtils.formatQty(qc.readyAvailableQty)}"),
+                            tableColumns = listOf("Daily Prod & QC", qc.dateKey, qc.customerName.ifBlank { qc.brandType }, "QC: ${qc.itemName}", "Pass ${DateKeyUtils.formatQty(qc.qcPassedQty)}", "Ready ${DateKeyUtils.formatQty(qc.readyAvailableQty)}"),
                             action = DashboardSearchAction.EditQc(qc)
                         )
                     )
@@ -250,7 +255,7 @@ object DashboardUniversalSearch {
         if (sectionFilter == null || sectionFilter == DashboardSearchSection.RAW_MATERIAL) {
             dashboard.rawMaterialSummary.balances.forEach { bal ->
                 val text = "raw material stock balance ${bal.materialName} ${bal.materialSize} ${bal.unit} ${bal.materialNature.label}"
-                val s = scoreTextMatch(text, tokens, rawLower)
+                val s = matchScore(text)
                 if (s > 0) {
                     val sizePart = if (bal.materialSize.isNotBlank()) " (${bal.materialSize})" else ""
                     allMatches.add(
@@ -271,7 +276,7 @@ object DashboardUniversalSearch {
             }
             dashboard.allRawMaterialEntries.forEach { entry ->
                 val text = "raw material entry ${entry.materialName} ${entry.materialSize} ${entry.unit} ${entry.dateKey} ${entry.type.name} ${entry.referenceNo}"
-                val s = scoreTextMatch(text, tokens, rawLower)
+                val s = matchScore(text)
                 if (s > 0) {
                     val sizePart = if (entry.materialSize.isNotBlank()) " (${entry.materialSize})" else ""
                     allMatches.add(
@@ -310,7 +315,7 @@ object DashboardUniversalSearch {
                     append(d.lastChequeNumber).append(' ')
                     if (d.hasAnyReceivableDue) append("due cod condition ")
                 }
-                val s = scoreTextMatch(text, tokens, rawLower)
+                val s = matchScore(text)
                 if (s > 0) {
                     allMatches.add(
                         DashboardSearchResultItem(
@@ -334,7 +339,7 @@ object DashboardUniversalSearch {
         if (sectionFilter == null || sectionFilter == DashboardSearchSection.EXPENSE) {
             dashboard.allExpenses.forEach { exp ->
                 val text = "expense cost ${exp.title} ${exp.category} ${exp.dateKey} ${exp.paymentMethod} ${exp.chequeNumber} ${exp.chequePersonName} ${exp.notes}"
-                val s = scoreTextMatch(text, tokens, rawLower)
+                val s = matchScore(text)
                 if (s > 0) {
                     allMatches.add(
                         DashboardSearchResultItem(
@@ -358,7 +363,7 @@ object DashboardUniversalSearch {
         if (sectionFilter == null || sectionFilter == DashboardSearchSection.CUSTOMER) {
             dashboard.allCustomers.forEach { c ->
                 val text = "customer client ${c.name} ${c.phone} ${c.businessType} ${c.address} ${c.notes}"
-                val s = scoreTextMatch(text, tokens, rawLower)
+                val s = matchScore(text)
                 if (s > 0) {
                     allMatches.add(
                         DashboardSearchResultItem(
@@ -385,7 +390,7 @@ object DashboardUniversalSearch {
         if (sectionFilter == null || sectionFilter == DashboardSearchSection.ITEM_CATALOG) {
             dashboard.allRegularPrices.forEach { rp ->
                 val text = "price regular item ${rp.itemName} ${rp.itemSize} ${rp.brandType} ${rp.itemColor} ${rp.unit}"
-                val s = scoreTextMatch(text, tokens, rawLower)
+                val s = matchScore(text)
                 if (s > 0) {
                     allMatches.add(
                         DashboardSearchResultItem(
@@ -404,7 +409,7 @@ object DashboardUniversalSearch {
             }
             dashboard.savedItems.forEach { si ->
                 val text = "saved item catalog ${si.name} ${si.defaultSize} ${si.defaultBrandType} ${si.unit}"
-                val s = scoreTextMatch(text, tokens, rawLower)
+                val s = matchScore(text)
                 if (s > 0) {
                     allMatches.add(
                         DashboardSearchResultItem(
@@ -431,7 +436,7 @@ object DashboardUniversalSearch {
         if (sectionFilter == null || sectionFilter == DashboardSearchSection.BANK_MOBILE) {
             dashboard.bankMobileStatementSummary.entriesNewestFirst.forEach { bm ->
                 val text = "bank mobile ${bm.methodName} ${bm.customerOrPayee} ${bm.particulars} ${bm.dateKey} ${bm.direction.label} ${bm.chequeNumber} ${bm.chequePersonName} ${bm.collectedBy}"
-                val s = scoreTextMatch(text, tokens, rawLower)
+                val s = matchScore(text)
                 if (s > 0) {
                     allMatches.add(
                         DashboardSearchResultItem(

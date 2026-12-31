@@ -3254,7 +3254,7 @@ class ExampleUnitTest {
     assertTrue(banglishDueQuery.totalMatchedCount >= 4)
     assertTrue(banglishDueQuery.sectionCounts.containsKey(DashboardSearchSection.ORDER))
     assertTrue(banglishDueQuery.sectionCounts.containsKey(DashboardSearchSection.PRODUCTION))
-    assertTrue(banglishDueQuery.sectionCounts.containsKey(DashboardSearchSection.QC))
+    assertTrue(banglishDueQuery.sectionCounts.containsKey(DashboardSearchSection.DAILY_PROD))
     assertTrue(banglishDueQuery.sectionCounts.containsKey(DashboardSearchSection.CUSTOMER))
 
     val rawQuery = DashboardUniversalSearch.search(
@@ -3262,5 +3262,76 @@ class ExampleUnitTest {
       dashboard = dashboard
     )
     assertTrue(rawQuery.results.any { it.section == DashboardSearchSection.RAW_MATERIAL })
+
+    val hiddenWhenBlank = DashboardUniversalSearch.search(
+      query = "",
+      dashboard = dashboard,
+      showAllWhenBlank = false
+    )
+    assertEquals(0, hiddenWhenBlank.totalMatchedCount)
+
+    val browseTableOnOpen = DashboardUniversalSearch.search(
+      query = "",
+      dashboard = dashboard,
+      showAllWhenBlank = true
+    )
+    assertTrue(browseTableOnOpen.totalMatchedCount >= 6)
+    assertTrue(browseTableOnOpen.sectionCounts.containsKey(DashboardSearchSection.EXPENSE))
+
+    val explicitAllQuery = DashboardUniversalSearch.search(
+      query = "All",
+      dashboard = dashboard
+    )
+    assertEquals(browseTableOnOpen.totalMatchedCount, explicitAllQuery.totalMatchedCount)
+  }
+
+  @Test
+  fun dailyProductionInlineQcHelpers_linkAndRouteCorrectly() {
+    val logId = "dprod_abc123"
+    val qcDocId = ProductionQcSyncHelper.buildDeterministicDailyProdQcDocId(logId)
+    assertEquals("dprodqc_dprod_abc123", qcDocId)
+    assertEquals(logId, ProductionQcSyncHelper.extractDailyLogIdFromQcDoc(qcDocId))
+    assertNull(ProductionQcSyncHelper.extractDailyLogIdFromQcDoc("prodqc_batch1_0"))
+    assertEquals("batch1", ProductionQcSyncHelper.extractBatchIdFromQcDoc("prodqc_batch1_0"))
+
+    val linkedDailyQc = QcRecord(
+      id = qcDocId,
+      dateKey = "2026-12-20",
+      customerName = "Rahim Traders",
+      itemName = "Printed Box",
+      qcPassedQty = 180.0,
+      packedQty = 160.0
+    )
+    val linkedProdQc = QcRecord(
+      id = "prodqc_batch1_0",
+      dateKey = "2026-12-20",
+      customerName = "Rahim Traders",
+      itemName = "Cup Sleeve",
+      qcPassedQty = 100.0
+    )
+    val legacyStandaloneQc = QcRecord(
+      id = "legacy_qc_99",
+      dateKey = "2026-12-19",
+      customerName = "Karim Store",
+      itemName = "Lid",
+      qcPassedQty = 50.0
+    )
+
+    assertTrue(ProductionQcSyncHelper.isLinkedToDailyProdLog(linkedDailyQc, logId))
+    assertFalse(ProductionQcSyncHelper.isLinkedToDailyProdLog(linkedProdQc, logId))
+
+    val allRecords = listOf(linkedDailyQc, linkedProdQc, legacyStandaloneQc)
+    assertEquals(
+      linkedDailyQc,
+      ProductionQcSyncHelper.findLinkedQcRecordForDailyLog(logId, allRecords)
+    )
+    val byLogMap = ProductionQcSyncHelper.buildQcRecordByDailyLogId(allRecords)
+    assertEquals(1, byLogMap.size)
+    assertEquals(linkedDailyQc, byLogMap[logId])
+
+    assertFalse(ProductionQcSyncHelper.isStandaloneLegacyQcRecord(linkedDailyQc))
+    assertFalse(ProductionQcSyncHelper.isStandaloneLegacyQcRecord(linkedProdQc))
+    assertTrue(ProductionQcSyncHelper.isStandaloneLegacyQcRecord(legacyStandaloneQc))
   }
 }
+
